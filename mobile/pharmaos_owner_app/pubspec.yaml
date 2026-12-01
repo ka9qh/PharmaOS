@@ -1,7 +1,7 @@
 name: pharmaos_owner_app
 description: "PharmaOS Owner Mobile App - تطبيق إدارة ومراقبة الصيدلية للمدير والروشتات الفورية"
 publish_to: 'none'
-version: 1.0.0+1
+version: 1.0.3+3
 
 environment:
   sdk: '>=3.3.0 <4.0.0'

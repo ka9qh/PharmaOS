@@ -53,8 +53,8 @@ class OwnerAppUpdateInfo {
 
 class AppUpdaterService {
   // الإصدار الحالي لتطبيق المدير
-  static const String currentVersion = '1.0.0';
-  static const int currentBuildNumber = 1;
+  static const String currentVersion = '1.0.3';
+  static const int currentBuildNumber = 3;
 
   // رابط ملف بيان التحديثات من GitHub
   static const String manifestUrl =
