@@ -464,6 +464,7 @@ class _NewPaymentDialogState extends ConsumerState<_NewPaymentDialog> {
                     final success = await ref.read(vendorPaymentsNotifierProvider.notifier).recordPayment(
                           purchaseId: _selectedInvoice!.id,
                           amount: amount,
+                          paymentMethod: _paymentMethod,
                           notes: _notesController.text.trim().isEmpty ? null : _notesController.text.trim(),
                         );
 

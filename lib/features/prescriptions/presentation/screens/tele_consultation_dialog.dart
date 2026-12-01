@@ -2,8 +2,10 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:file_picker/file_picker.dart';
+import 'package:image/image.dart' as img;
 import '../../../../core/services/tele_pharmacy_service.dart';
 import '../../../../core/services/license_service.dart';
 
@@ -65,6 +67,23 @@ class _TeleConsultationDialogState extends State<TeleConsultationDialog> with Si
     }
   }
 
+  static Uint8List _compressPrescriptionImageBytes(Uint8List rawBytes) {
+    final decoded = img.decodeImage(rawBytes);
+    if (decoded == null) return rawBytes;
+    var processed = decoded;
+    if (processed.width > 1024) {
+      processed = img.copyResize(processed, width: 1024);
+    }
+    var jpg = Uint8List.fromList(img.encodeJpg(processed, quality: 70));
+    if (jpg.length > 120 * 1024) {
+      if (processed.width > 800) {
+        processed = img.copyResize(processed, width: 800);
+      }
+      jpg = Uint8List.fromList(img.encodeJpg(processed, quality: 55));
+    }
+    return jpg;
+  }
+
   Future<void> _pickImage() async {
     final result = await FilePicker.platform.pickFiles(
       type: FileType.custom,
@@ -73,7 +92,9 @@ class _TeleConsultationDialogState extends State<TeleConsultationDialog> with Si
 
     if (result != null && result.files.single.path != null) {
       final file = File(result.files.single.path!);
-      final bytes = await file.readAsBytes();
+      final rawBytes = await file.readAsBytes();
+      final bytes = await compute(_compressPrescriptionImageBytes, rawBytes);
+      if (!mounted) return;
       setState(() {
         _selectedImageBase64 = base64Encode(bytes);
         _selectedImageName = result.files.single.name;

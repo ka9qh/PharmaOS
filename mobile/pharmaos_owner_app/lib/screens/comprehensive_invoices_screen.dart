@@ -1,17 +1,15 @@
-// شاشة الفواتير الشاملة والرقابة المالية (مبيعات، مشتريات، مرتجعات مع تفاصيل الأصناف) - PharmaOS Owner App
-import 'dart:async';
+// شاشة الفواتير والمالية الشاملة (المبيعات، المشتريات، المرتجعات، المصاريف، إغلاق اليوميات)
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart' hide TextDirection;
 import '../models/models.dart';
 import '../services/owner_api_service.dart';
 import '../theme/owner_theme.dart';
-import '../widgets/luxury_background.dart';
 import 'remote_purchases_screen.dart';
 
-enum InvoiceFilterType { all, sales, purchases, returns }
-
 class ComprehensiveInvoicesScreen extends StatefulWidget {
-  const ComprehensiveInvoicesScreen({super.key});
+  final OwnerConfig config;
+
+  const ComprehensiveInvoicesScreen({super.key, required this.config});
 
   @override
   State<ComprehensiveInvoicesScreen> createState() =>
@@ -19,823 +17,572 @@ class ComprehensiveInvoicesScreen extends StatefulWidget {
 }
 
 class _ComprehensiveInvoicesScreenState
-    extends State<ComprehensiveInvoicesScreen> {
-  List<CloudSale> _allInvoices = [];
-  List<CloudSupplier> _suppliers = [];
-  List<CloudMedicine> _medicines = [];
-  bool _isLoading = true;
-  String _searchQuery = '';
-  InvoiceFilterType _selectedFilter = InvoiceFilterType.all;
-  Timer? _refreshTimer;
+    extends State<ComprehensiveInvoicesScreen>
+    with SingleTickerProviderStateMixin {
+  late final TabController _tabController;
+  final _searchCtrl = TextEditingController();
+  final _fmt = NumberFormat('#,##0.##', 'en');
+
+  bool _loading = true;
+  List<CloudSale> _sales = [];
+  List<CloudPurchase> _purchases = [];
+  List<CloudReturn> _returns = [];
+  List<CloudExpense> _expenses = [];
+  List<CloudDayClosing> _closings = [];
 
   @override
   void initState() {
     super.initState();
-    _loadData();
-    _refreshTimer = Timer.periodic(const Duration(seconds: 12), (_) {
-      if (mounted) _loadData(silent: true);
-    });
+    _tabController = TabController(length: 5, vsync: this);
+    _loadAll();
   }
 
   @override
   void dispose() {
-    _refreshTimer?.cancel();
+    _tabController.dispose();
+    _searchCtrl.dispose();
     super.dispose();
   }
 
-  Future<void> _loadData({bool silent = false}) async {
-    if (!silent && _allInvoices.isEmpty) setState(() => _isLoading = true);
+  Future<void> _loadAll() async {
+    if (mounted) setState(() => _loading = true);
     try {
       final results = await Future.wait([
-        OwnerApiService.fetchSales(limit: 200),
-        OwnerApiService.fetchSuppliers(),
-        OwnerApiService.fetchMedicinesCatalog(),
+        OwnerApiService.fetchSales(widget.config, limit: 250),
+        OwnerApiService.fetchPurchases(widget.config, limit: 180),
+        OwnerApiService.fetchReturns(widget.config, limit: 150),
+        OwnerApiService.fetchExpenses(widget.config, limit: 150),
+        OwnerApiService.fetchDayClosings(widget.config, limit: 60),
       ]);
-
-      final sales = results[0] as List<CloudSale>;
-      final sups = results[1] as List<CloudSupplier>;
-      final meds = results[2] as List<CloudMedicine>;
-
-      if (mounted) {
-        setState(() {
-          _allInvoices = sales;
-          _suppliers = sups;
-          _medicines = meds;
-          _isLoading = false;
-        });
-      }
+      if (!mounted) return;
+      setState(() {
+        _sales = (results[0] as ({List<CloudSale> items, bool fromCache})).items;
+        _purchases = results[1] as List<CloudPurchase>;
+        _returns = results[2] as List<CloudReturn>;
+        _expenses = results[3] as List<CloudExpense>;
+        _closings = results[4] as List<CloudDayClosing>;
+        _loading = false;
+      });
     } catch (_) {
-      if (mounted) setState(() => _isLoading = false);
+      if (mounted) setState(() => _loading = false);
     }
   }
 
-  InvoiceFilterType _detectInvoiceType(CloudSale invoice) {
-    final invNum = invoice.invoiceNumber.toUpperCase();
-    if (invNum.startsWith('PUR') ||
-        (invoice.cashierName != null &&
-            invoice.cashierName!.contains('مورد'))) {
-      return InvoiceFilterType.purchases;
-    }
-    if (invNum.startsWith('RET') ||
-        (invoice.cashierName != null &&
-            invoice.cashierName!.contains('مرتجع')) ||
-        (invoice.customerName != null &&
-            invoice.customerName!.contains('مرتجع'))) {
-      return InvoiceFilterType.returns;
-    }
-    return InvoiceFilterType.sales;
-  }
-
-  List<CloudSale> get _filteredInvoices {
-    return _allInvoices.where((inv) {
-      final type = _detectInvoiceType(inv);
-      if (_selectedFilter == InvoiceFilterType.sales &&
-          type != InvoiceFilterType.sales) {
-        return false;
-      }
-      if (_selectedFilter == InvoiceFilterType.purchases &&
-          type != InvoiceFilterType.purchases) {
-        return false;
-      }
-      if (_selectedFilter == InvoiceFilterType.returns &&
-          type != InvoiceFilterType.returns) {
-        return false;
-      }
-
-      if (_searchQuery.trim().isNotEmpty) {
-        final query = _searchQuery.trim().toLowerCase();
-        final numMatch = inv.invoiceNumber.toLowerCase().contains(query);
-        final cashierMatch =
-            (inv.cashierName ?? '').toLowerCase().contains(query);
-        final custMatch = (inv.customerName ?? '').toLowerCase().contains(query);
-        final payMatch = inv.paymentMethod.toLowerCase().contains(query);
-        return numMatch || cashierMatch || custMatch || payMatch;
-      }
-      return true;
-    }).toList();
-  }
-
-  void _showInvoiceDetails(CloudSale invoice) {
-    InvoiceDetailsSheet.show(context, invoice, type: _detectInvoiceType(invoice));
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final filtered = _filteredInvoices;
-    final currencyFormat = NumberFormat('#,##0.00', 'en_US');
-
-    // إحصائيات سريعة
-    double totalSales = 0;
-    double totalPurchases = 0;
-    double totalReturns = 0;
-    for (final inv in _allInvoices) {
-      final t = _detectInvoiceType(inv);
-      if (t == InvoiceFilterType.sales) totalSales += inv.netAmount;
-      if (t == InvoiceFilterType.purchases) totalPurchases += inv.netAmount;
-      if (t == InvoiceFilterType.returns) totalReturns += inv.netAmount;
-    }
-
-    return LuxuryBackground(
-      child: Directionality(
-        textDirection: TextDirection.rtl,
-        child: Scaffold(
-          backgroundColor: Colors.transparent,
-          appBar: AppBar(
-            backgroundColor: const Color(0xFF0C1322).withOpacity(0.9),
-            elevation: 0,
-            title: const Text('الفواتير والرقابة المالية الشاملة 🧾'),
-            actions: [
-              IconButton(
-                tooltip: 'أوامر التوريد والشراء',
-                icon: const Icon(Icons.add_shopping_cart_rounded, color: Colors.orangeAccent),
-                onPressed: () {
-                  Navigator.push(
-                    context,
-                    MaterialPageRoute(builder: (_) => const RemotePurchasesScreen()),
-                  );
-                },
-              ),
-              IconButton(
-                tooltip: 'تحديث البيانات من السيرفر',
-                icon: const Icon(Icons.refresh_rounded, color: Colors.cyanAccent),
-                onPressed: () => _loadData(),
-              ),
-            ],
-          ),
-          body: Column(
-            children: [
-              // 1. بطاقات الإحصائيات السريعة
-              Container(
-                padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
-                child: Row(
-                  children: [
-                    _buildKpiCard(
-                      title: 'المبيعات',
-                      value: currencyFormat.format(totalSales),
-                      color: const Color(0xFF10B981),
-                      icon: Icons.point_of_sale_rounded,
-                    ),
-                    const SizedBox(width: 8),
-                    _buildKpiCard(
-                      title: 'المشتريات',
-                      value: currencyFormat.format(totalPurchases),
-                      color: const Color(0xFFF59E0B),
-                      icon: Icons.shopping_bag_rounded,
-                    ),
-                    const SizedBox(width: 8),
-                    _buildKpiCard(
-                      title: 'المرتجعات',
-                      value: currencyFormat.format(totalReturns),
-                      color: const Color(0xFFEF4444),
-                      icon: Icons.replay_rounded,
-                    ),
-                  ],
-                ),
-              ),
-
-              // 2. شريط البحث والفلاتر
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
-                child: TextField(
-                  style: const TextStyle(color: Colors.white, fontSize: 13),
-                  decoration: InputDecoration(
-                    hintText: 'ابحث برقم الفاتورة، اسم المورد، العميل، الكاشير...',
-                    hintStyle: const TextStyle(color: Colors.white38, fontSize: 12),
-                    prefixIcon: const Icon(Icons.search_rounded,
-                        color: Colors.cyanAccent, size: 20),
-                    filled: true,
-                    fillColor: const Color(0xFF1E293B).withOpacity(0.7),
-                    contentPadding: const EdgeInsets.symmetric(vertical: 10),
-                    border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(12),
-                      borderSide: BorderSide.none,
-                    ),
-                  ),
-                  onChanged: (val) => setState(() => _searchQuery = val),
-                ),
-              ),
-
-              // 3. رقائق الفلاتر (Filter Chips)
-              SingleChildScrollView(
-                scrollDirection: Axis.horizontal,
-                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
-                child: Row(
-                  children: [
-                    _buildFilterChip(
-                      label: 'الكل (${_allInvoices.length})',
-                      type: InvoiceFilterType.all,
-                      color: Colors.blueGrey,
-                    ),
-                    const SizedBox(width: 8),
-                    _buildFilterChip(
-                      label: 'المبيعات 💰',
-                      type: InvoiceFilterType.sales,
-                      color: const Color(0xFF10B981),
-                    ),
-                    const SizedBox(width: 8),
-                    _buildFilterChip(
-                      label: 'فواتير الشراء 📦',
-                      type: InvoiceFilterType.purchases,
-                      color: const Color(0xFFF59E0B),
-                    ),
-                    const SizedBox(width: 8),
-                    _buildFilterChip(
-                      label: 'المرتجعات 🔄',
-                      type: InvoiceFilterType.returns,
-                      color: const Color(0xFFEF4444),
-                    ),
-                  ],
-                ),
-              ),
-
-              const SizedBox(height: 6),
-
-              // 4. قائمة الفواتير
-              Expanded(
-                child: _isLoading
-                    ? const Center(
-                        child: CircularProgressIndicator(color: Colors.cyanAccent),
-                      )
-                    : filtered.isEmpty
-                        ? Center(
-                            child: Column(
-                              mainAxisAlignment: MainAxisAlignment.center,
-                              children: [
-                                Icon(Icons.receipt_long_rounded,
-                                    size: 54, color: Colors.white24),
-                                const SizedBox(height: 12),
-                                const Text(
-                                  'لا توجد فواتير مطابقة',
-                                  style: TextStyle(
-                                      color: Colors.white60, fontSize: 15),
-                                ),
-                              ],
-                            ),
-                          )
-                        : RefreshIndicator(
-                            onRefresh: () => _loadData(),
-                            child: ListView.separated(
-                              padding: const EdgeInsets.fromLTRB(16, 8, 16, 80),
-                              itemCount: filtered.length,
-                              separatorBuilder: (_, __) =>
-                                  const SizedBox(height: 8),
-                              itemBuilder: (ctx, i) {
-                                final inv = filtered[i];
-                                return _buildInvoiceCard(inv, currencyFormat);
-                              },
-                            ),
-                          ),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget _buildKpiCard({
-    required String title,
-    required String value,
-    required Color color,
-    required IconData icon,
-  }) {
-    return Expanded(
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
-        decoration: BoxDecoration(
-          color: const Color(0xFF1E293B).withOpacity(0.8),
-          borderRadius: BorderRadius.circular(12),
-          border: Border.all(color: color.withOpacity(0.25)),
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                Icon(icon, size: 14, color: color),
-                const SizedBox(width: 4),
-                Text(
-                  title,
-                  style: TextStyle(fontSize: 11, color: Colors.white70),
-                ),
-              ],
-            ),
-            const SizedBox(height: 4),
-            FittedBox(
-              fit: BoxFit.scaleDown,
-              child: Text(
-                '$value ر.ي',
-                style: TextStyle(
-                  fontSize: 14,
-                  fontWeight: FontWeight.bold,
-                  color: color,
-                ),
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _buildFilterChip({
-    required String label,
-    required InvoiceFilterType type,
-    required Color color,
-  }) {
-    final isSelected = _selectedFilter == type;
-    return InkWell(
-      borderRadius: BorderRadius.circular(20),
-      onTap: () => setState(() => _selectedFilter = type),
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 200),
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
-        decoration: BoxDecoration(
-          color: isSelected ? color.withOpacity(0.25) : const Color(0xFF1E293B),
-          borderRadius: BorderRadius.circular(20),
-          border: Border.all(
-            color: isSelected ? color : Colors.white12,
-            width: isSelected ? 1.5 : 1.0,
-          ),
-        ),
-        child: Text(
-          label,
-          style: TextStyle(
-            color: isSelected ? Colors.white : Colors.white60,
-            fontSize: 12,
-            fontWeight: isSelected ? FontWeight.bold : FontWeight.normal,
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget _buildInvoiceCard(CloudSale invoice, NumberFormat format) {
-    final type = _detectInvoiceType(invoice);
-    final isSale = type == InvoiceFilterType.sales;
-    final isPur = type == InvoiceFilterType.purchases;
-    final isRet = type == InvoiceFilterType.returns;
-
-    final badgeColor = isSale
-        ? const Color(0xFF10B981)
-        : (isPur ? const Color(0xFFF59E0B) : const Color(0xFFEF4444));
-    final badgeLabel = isSale ? 'فاتورة بيع' : (isPur ? 'فاتورة شراء' : 'مرتجع');
-    final badgeIcon = isSale
-        ? Icons.arrow_downward_rounded
-        : (isPur ? Icons.arrow_upward_rounded : Icons.replay_rounded);
-
-    final dateStr =
-        DateFormat('yyyy-MM-dd • hh:mm a').format(invoice.createdAt);
-
-    return InkWell(
-      borderRadius: BorderRadius.circular(14),
-      onTap: () => _showInvoiceDetails(invoice),
-      child: Container(
-        padding: const EdgeInsets.all(12),
-        decoration: BoxDecoration(
-          color: const Color(0xFF1E293B),
-          borderRadius: BorderRadius.circular(14),
-          border: Border.all(color: Colors.white.withOpacity(0.06)),
-        ),
-        child: Row(
-          children: [
-            // أيقونة نوع الفاتورة
-            Container(
-              padding: const EdgeInsets.all(10),
-              decoration: BoxDecoration(
-                color: badgeColor.withOpacity(0.15),
-                borderRadius: BorderRadius.circular(10),
-              ),
-              child: Icon(badgeIcon, color: badgeColor, size: 20),
-            ),
-            const SizedBox(width: 12),
-
-            // البيانات الأساسية
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    children: [
-                      Text(
-                        '#${invoice.invoiceNumber}',
-                        style: const TextStyle(
-                          color: Colors.white,
-                          fontSize: 14,
-                          fontWeight: FontWeight.bold,
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                            horizontal: 6, vertical: 2),
-                        decoration: BoxDecoration(
-                          color: badgeColor.withOpacity(0.2),
-                          borderRadius: BorderRadius.circular(6),
-                        ),
-                        child: Text(
-                          badgeLabel,
-                          style: TextStyle(
-                            color: badgeColor,
-                            fontSize: 10,
-                            fontWeight: FontWeight.bold,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 4),
-                  Text(
-                    '${invoice.cashierName ?? "كاشير الصيدلية"}${invoice.customerName != null && invoice.customerName!.isNotEmpty ? " • ${invoice.customerName}" : ""}',
-                    style: const TextStyle(color: Colors.white70, fontSize: 11),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                  const SizedBox(height: 2),
-                  Text(
-                    dateStr,
-                    style: const TextStyle(color: Colors.white38, fontSize: 10),
-                  ),
-                ],
-              ),
-            ),
-
-            // المبلغ وزر السهم
-            Column(
-              crossAxisAlignment: CrossAxisAlignment.end,
-              children: [
-                Text(
-                  '${format.format(invoice.netAmount)} ر.ي',
-                  style: TextStyle(
-                    color: badgeColor,
-                    fontSize: 14,
-                    fontWeight: FontWeight.bold,
-                  ),
-                ),
-                const SizedBox(height: 3),
-                Container(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                  decoration: BoxDecoration(
-                    color: Colors.white.withOpacity(0.05),
-                    borderRadius: BorderRadius.circular(4),
-                  ),
-                  child: Text(
-                    invoice.paymentMethod,
-                    style:
-                        const TextStyle(color: Colors.white60, fontSize: 10),
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(width: 4),
-            const Icon(Icons.chevron_left_rounded,
-                color: Colors.white24, size: 20),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-// ورقة تفاصيل الفاتورة وقائمة الأصناف الشاملة
-class InvoiceDetailsSheet extends StatefulWidget {
-  final CloudSale invoice;
-  final InvoiceFilterType type;
-
-  const InvoiceDetailsSheet({
-    super.key,
-    required this.invoice,
-    required this.type,
-  });
-
-  static void show(
-    BuildContext context,
-    CloudSale invoice, {
-    InvoiceFilterType? type,
-  }) {
-    final invNum = invoice.invoiceNumber.toUpperCase();
-    final resolvedType = type ??
-        (invNum.startsWith('PUR') ||
-                (invoice.cashierName != null &&
-                    invoice.cashierName!.contains('مورد'))
-            ? InvoiceFilterType.purchases
-            : (invNum.startsWith('RET') ||
-                    (invoice.cashierName != null &&
-                        invoice.cashierName!.contains('مرتجع')) ||
-                    (invoice.customerName != null &&
-                        invoice.customerName!.contains('مرتجع'))
-                ? InvoiceFilterType.returns
-                : InvoiceFilterType.sales));
-
+  Future<void> _showSaleDetails(CloudSale sale) async {
+    final items = await OwnerApiService.fetchSaleItems(widget.config, sale.invoiceNumber);
+    if (!mounted) return;
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
-      backgroundColor: Colors.transparent,
-      builder: (ctx) => InvoiceDetailsSheet(
-        invoice: invoice,
-        type: resolvedType,
+      backgroundColor: OwnerTheme.cardBg,
+      builder: (_) => Directionality(
+        textDirection: TextDirection.rtl,
+        child: DraggableScrollableSheet(
+          expand: false,
+          initialChildSize: 0.65,
+          builder: (_, sc) => Padding(
+            padding: const EdgeInsets.all(14),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'تفاصيل فاتورة مبيعات: ${sale.invoiceNumber}',
+                  style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w800),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  'العميل: ${sale.customerName}  •  الكاشير: ${sale.cashierName}  •  الدفع: ${sale.paymentMethod}',
+                  style: const TextStyle(fontSize: 12, color: OwnerTheme.textSecondary),
+                ),
+                Text(
+                  'الإجمالي: ${_fmt.format(sale.totalAmount)} ر.ي  •  الخصم: ${_fmt.format(sale.discount)} ر.ي',
+                  style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: OwnerTheme.primaryTeal),
+                ),
+                const Divider(height: 18),
+                Expanded(
+                  child: items.isEmpty
+                      ? const Center(child: Text('لا توجد بنود تفصيلية متزامنة لهذه الفاتورة بعد'))
+                      : ListView(
+                          controller: sc,
+                          children: [
+                            SingleChildScrollView(
+                              scrollDirection: Axis.horizontal,
+                              child: DataTable(
+                                columns: const [
+                                  DataColumn(label: Text('الصنف')),
+                                  DataColumn(label: Text('الوحدة')),
+                                  DataColumn(label: Text('الكمية')),
+                                  DataColumn(label: Text('السعر')),
+                                  DataColumn(label: Text('الإجمالي')),
+                                ],
+                                rows: items
+                                    .map((it) => DataRow(cells: [
+                                          DataCell(Text(it.medicineName, style: const TextStyle(fontWeight: FontWeight.w600))),
+                                          DataCell(Text(it.unit)),
+                                          DataCell(Text('${it.quantity}')),
+                                          DataCell(Text('${_fmt.format(it.unitPrice)} ر.ي')),
+                                          DataCell(Text('${_fmt.format(it.totalPrice)} ر.ي')),
+                                        ]))
+                                    .toList(),
+                              ),
+                            ),
+                          ],
+                        ),
+                ),
+              ],
+            ),
+          ),
+        ),
       ),
     );
   }
 
-  @override
-  State<InvoiceDetailsSheet> createState() => _InvoiceDetailsSheetState();
-}
-
-class _InvoiceDetailsSheetState extends State<InvoiceDetailsSheet> {
-  List<Map<String, dynamic>> _items = [];
-  bool _isLoadingItems = true;
-
-  @override
-  void initState() {
-    super.initState();
-    _fetchItems();
-  }
-
-  Future<void> _fetchItems() async {
-    final items = await OwnerApiService.fetchSaleItems(widget.invoice.id);
-    if (mounted) {
-      setState(() {
-        _items = items;
-        _isLoadingItems = false;
-      });
-    }
+  Future<void> _showPurchaseDetails(CloudPurchase p) async {
+    final items = await OwnerApiService.fetchPurchaseItems(widget.config, p.purchaseNumber);
+    if (!mounted) return;
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: OwnerTheme.cardBg,
+      builder: (_) => Directionality(
+        textDirection: TextDirection.rtl,
+        child: DraggableScrollableSheet(
+          expand: false,
+          initialChildSize: 0.65,
+          builder: (_, sc) => Padding(
+            padding: const EdgeInsets.all(14),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'تفاصيل فاتورة شراء: ${p.purchaseNumber}',
+                  style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w800),
+                ),
+                Text(
+                  'المورد: ${p.supplierName}  •  مرجع المورد: ${p.supplierInvoiceRef}',
+                  style: const TextStyle(fontSize: 12, color: OwnerTheme.textSecondary),
+                ),
+                Text(
+                  'الإجمالي: ${_fmt.format(p.totalAmount)}  •  المدفوع: ${_fmt.format(p.paidAmount)}  •  المتبقي: ${_fmt.format(p.remainingAmount)} ر.ي',
+                  style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: OwnerTheme.accentBlue),
+                ),
+                const Divider(height: 18),
+                Expanded(
+                  child: items.isEmpty
+                      ? const Center(child: Text('لا توجد بنود تفصيلية متزامنة لهذه الفاتورة بعد'))
+                      : ListView(
+                          controller: sc,
+                          children: [
+                            SingleChildScrollView(
+                              scrollDirection: Axis.horizontal,
+                              child: DataTable(
+                                columns: const [
+                                  DataColumn(label: Text('الصنف')),
+                                  DataColumn(label: Text('التشغيلة')),
+                                  DataColumn(label: Text('الانتهاء')),
+                                  DataColumn(label: Text('الكمية')),
+                                  DataColumn(label: Text('سعر التكلفة')),
+                                  DataColumn(label: Text('سعر البيع')),
+                                  DataColumn(label: Text('الإجمالي')),
+                                ],
+                                rows: items
+                                    .map((it) => DataRow(cells: [
+                                          DataCell(Text(it.medicineName, style: const TextStyle(fontWeight: FontWeight.w600))),
+                                          DataCell(Text(it.batchNumber)),
+                                          DataCell(Text(it.expiryDate)),
+                                          DataCell(Text('${it.quantity}')),
+                                          DataCell(Text('${_fmt.format(it.unitCost)}')),
+                                          DataCell(Text('${_fmt.format(it.sellingPrice)}')),
+                                          DataCell(Text('${_fmt.format(it.totalCost)} ر.ي')),
+                                        ]))
+                                    .toList(),
+                              ),
+                            ),
+                          ],
+                        ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
   }
 
   @override
   Widget build(BuildContext context) {
-    final currencyFormat = NumberFormat('#,##0.00', 'en_US');
-    final isSale = widget.type == InvoiceFilterType.sales;
-    final isPur = widget.type == InvoiceFilterType.purchases;
-    final badgeColor = isSale
-        ? const Color(0xFF10B981)
-        : (isPur ? const Color(0xFFF59E0B) : const Color(0xFFEF4444));
-    final badgeLabel = isSale ? 'فاتورة مبيعات' : (isPur ? 'فاتورة شراء' : 'فاتورة مرتجع');
-
-    final dateStr = DateFormat('yyyy-MM-dd • hh:mm a')
-        .format(widget.invoice.createdAt);
-
-    return Directionality(
-      textDirection: TextDirection.rtl,
-      child: Container(
-        height: MediaQuery.of(context).size.height * 0.82,
-        decoration: const BoxDecoration(
-          color: Color(0xFF0F172A),
-          borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
-          border: Border(top: BorderSide(color: Color(0xFF334155), width: 1.5)),
-        ),
-        child: Column(
-          children: [
-            // مؤشر السحب
-            Container(
-              margin: const EdgeInsets.only(top: 10, bottom: 6),
-              width: 40,
-              height: 4,
-              decoration: BoxDecoration(
-                color: Colors.white24,
-                borderRadius: BorderRadius.circular(2),
-              ),
-            ),
-
-            // ترويسة الفاتورة
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  Row(
-                    children: [
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                            horizontal: 10, vertical: 4),
-                        decoration: BoxDecoration(
-                          color: badgeColor.withOpacity(0.2),
-                          borderRadius: BorderRadius.circular(8),
-                          border: Border.all(color: badgeColor.withOpacity(0.4)),
-                        ),
-                        child: Text(
-                          badgeLabel,
-                          style: TextStyle(
-                            color: badgeColor,
-                            fontWeight: FontWeight.bold,
-                            fontSize: 12,
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      Text(
-                        '#${widget.invoice.invoiceNumber}',
-                        style: const TextStyle(
-                          color: Colors.white,
-                          fontSize: 16,
-                          fontWeight: FontWeight.bold,
-                        ),
-                      ),
-                    ],
-                  ),
-                  IconButton(
-                    icon: const Icon(Icons.close_rounded, color: Colors.white54),
-                    onPressed: () => Navigator.pop(context),
-                  ),
-                ],
-              ),
-            ),
-
-            const Divider(color: Colors.white12, height: 1),
-
-            // ملخص الحقول
-            Container(
-              margin: const EdgeInsets.all(16),
-              padding: const EdgeInsets.all(14),
-              decoration: BoxDecoration(
-                color: const Color(0xFF1E293B),
-                borderRadius: BorderRadius.circular(16),
-              ),
-              child: Column(
-                children: [
-                  _buildDetailRow('التاريخ والوقت:', dateStr),
-                  const SizedBox(height: 6),
-                  _buildDetailRow('طريقة الدفع:', widget.invoice.paymentMethod),
-                  const SizedBox(height: 6),
-                  _buildDetailRow(
-                      'المسؤول / الكاشير:', widget.invoice.cashierName ?? 'المناوب'),
-                  if (widget.invoice.customerName != null &&
-                      widget.invoice.customerName!.isNotEmpty) ...[
-                    const SizedBox(height: 6),
-                    _buildDetailRow(
-                        isPur ? 'اسم المورد:' : 'اسم العميل:',
-                        widget.invoice.customerName!),
-                  ],
-                  const Divider(color: Colors.white10, height: 16),
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      _buildAmountCol('المبلغ الإجمالي',
-                          widget.invoice.totalAmount, currencyFormat),
-                      _buildAmountCol('الخصم',
-                          widget.invoice.discountAmount, currencyFormat,
-                          color: Colors.orangeAccent),
-                      _buildAmountCol(
-                          'المبلغ الصافي', widget.invoice.netAmount, currencyFormat,
-                          color: badgeColor, isBold: true),
-                    ],
-                  ),
-                ],
-              ),
-            ),
-
-            // عنوان قائمة الأصناف
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 4),
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  const Text(
-                    'الأصناف المشمولة في الفاتورة',
-                    style: TextStyle(
-                      color: Colors.white,
-                      fontSize: 14,
-                      fontWeight: FontWeight.bold,
-                    ),
-                  ),
-                  Text(
-                    '${_items.length} أصناف',
-                    style: const TextStyle(color: Colors.cyanAccent, fontSize: 12),
-                  ),
-                ],
-              ),
-            ),
-
-            const SizedBox(height: 6),
-
-            // محتوى الأصناف
-            Expanded(
-              child: _isLoadingItems
-                  ? const Center(
-                      child: CircularProgressIndicator(color: Colors.cyanAccent),
-                    )
-                  : _items.isEmpty
-                      ? Center(
-                          child: Column(
-                            mainAxisAlignment: MainAxisAlignment.center,
-                            children: [
-                              Icon(Icons.inventory_2_outlined,
-                                  size: 40, color: Colors.white24),
-                              const SizedBox(height: 8),
-                              const Text(
-                                'لم يتم إرفاق تفاصيل الأصناف لهذه الفاتورة',
-                                style: TextStyle(
-                                    color: Colors.white54, fontSize: 13),
-                              ),
-                            ],
-                          ),
-                        )
-                      : ListView.separated(
-                          padding: const EdgeInsets.symmetric(
-                              horizontal: 16, vertical: 8),
-                          itemCount: _items.length,
-                          separatorBuilder: (_, __) =>
-                              const SizedBox(height: 6),
-                          itemBuilder: (ctx, i) {
-                            final item = _items[i];
-                            final medName = item['medicine_name'] ?? 'صنف';
-                            final qty = item['quantity'] ?? 1;
-                            final uName = item['unit_name'] ?? 'وحدة';
-                            final unitPrice = (item['unit_price'] != null)
-                                ? (double.tryParse(item['unit_price'].toString()) ?? 0.0)
-                                : 0.0;
-                            final totalPrice = (item['total_price'] != null)
-                                ? (double.tryParse(item['total_price'].toString()) ?? (qty * unitPrice))
-                                : (qty * unitPrice);
-
-                            return Container(
-                              padding: const EdgeInsets.all(10),
-                              decoration: BoxDecoration(
-                                color: const Color(0xFF1E293B).withOpacity(0.6),
-                                borderRadius: BorderRadius.circular(10),
-                                border: Border.all(color: Colors.white10),
-                              ),
-                              child: Row(
-                                children: [
-                                  CircleAvatar(
-                                    radius: 14,
-                                    backgroundColor: Colors.cyanAccent.withOpacity(0.15),
-                                    child: Text(
-                                      '${i + 1}',
-                                      style: const TextStyle(
-                                          color: Colors.cyanAccent, fontSize: 11),
-                                    ),
-                                  ),
-                                  const SizedBox(width: 10),
-                                  Expanded(
-                                    child: Column(
-                                      crossAxisAlignment: CrossAxisAlignment.start,
-                                      children: [
-                                        Text(
-                                          medName,
-                                          style: const TextStyle(
-                                              color: Colors.white,
-                                              fontSize: 13,
-                                              fontWeight: FontWeight.bold),
-                                        ),
-                                        const SizedBox(height: 2),
-                                        Text(
-                                          'الكمية: $qty $uName • سعر الوحدة: ${currencyFormat.format(unitPrice)} ر.ي',
-                                          style: const TextStyle(
-                                              color: Colors.white60,
-                                              fontSize: 11),
-                                        ),
-                                      ],
-                                    ),
-                                  ),
-                                  Text(
-                                    '${currencyFormat.format(totalPrice)} ر.ي',
-                                    style: const TextStyle(
-                                      color: Colors.cyanAccent,
-                                      fontSize: 13,
-                                      fontWeight: FontWeight.bold,
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            );
-                          },
-                        ),
-            ),
+    return Scaffold(
+      backgroundColor: OwnerTheme.lightBg,
+      appBar: AppBar(
+        title: const Text('الفواتير والحركة المالية'),
+        actions: [
+          TextButton.icon(
+            onPressed: () async {
+              await Navigator.of(context).push(
+                MaterialPageRoute(
+                  builder: (_) => RemotePurchasesScreen(config: widget.config),
+                ),
+              );
+              _loadAll();
+            },
+            icon: const Icon(Icons.add_circle_outline, size: 18),
+            label: const Text('إضافة مشتريات'),
+          ),
+          IconButton(
+            tooltip: 'تحديث',
+            onPressed: _loadAll,
+            icon: const Icon(Icons.refresh_rounded),
+          ),
+        ],
+        bottom: TabBar(
+          controller: _tabController,
+          isScrollable: true,
+          labelColor: OwnerTheme.primaryTeal,
+          unselectedLabelColor: OwnerTheme.textSecondary,
+          indicatorColor: OwnerTheme.primaryTeal,
+          tabs: [
+            Tab(text: 'المبيعات (${_sales.length})'),
+            Tab(text: 'المشتريات (${_purchases.length})'),
+            Tab(text: 'المرتجعات (${_returns.length})'),
+            Tab(text: 'المصاريف (${_expenses.length})'),
+            Tab(text: 'إغلاق اليوميات (${_closings.length})'),
           ],
+        ),
+      ),
+      body: Column(
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(12, 10, 12, 4),
+            child: TextField(
+              controller: _searchCtrl,
+              onChanged: (_) => setState(() {}),
+              decoration: InputDecoration(
+                hintText: 'ابحث برقم الفاتورة، العميل، المورد، الصنف، أو التاريخ...',
+                prefixIcon: const Icon(Icons.search_rounded),
+                suffixIcon: _searchCtrl.text.isNotEmpty
+                    ? IconButton(
+                        icon: const Icon(Icons.clear),
+                        onPressed: () => setState(() => _searchCtrl.clear()),
+                      )
+                    : null,
+              ),
+            ),
+          ),
+          Expanded(
+            child: _loading && _sales.isEmpty && _purchases.isEmpty
+                ? const Center(child: CircularProgressIndicator())
+                : TabBarView(
+                    controller: _tabController,
+                    children: [
+                      _buildSalesTable(),
+                      _buildPurchasesTable(),
+                      _buildReturnsTable(),
+                      _buildExpensesTable(),
+                      _buildClosingsTable(),
+                    ],
+                  ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildSalesTable() {
+    final q = _searchCtrl.text.trim().toLowerCase();
+    final rows = _sales.where((s) {
+      if (q.isEmpty) return true;
+      return s.invoiceNumber.toLowerCase().contains(q) ||
+          s.customerName.toLowerCase().contains(q) ||
+          s.cashierName.toLowerCase().contains(q) ||
+          s.paymentMethod.toLowerCase().contains(q);
+    }).toList();
+
+    if (rows.isEmpty) {
+      return const Center(child: Text('لا توجد فواتير مبيعات', style: TextStyle(color: OwnerTheme.textMuted)));
+    }
+
+    return Container(
+      margin: const EdgeInsets.all(10),
+      decoration: OwnerTheme.cardDecoration(),
+      child: Scrollbar(
+        child: SingleChildScrollView(
+          scrollDirection: Axis.vertical,
+          child: SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: DataTable(
+              columnSpacing: 16,
+              horizontalMargin: 12,
+              columns: const [
+                DataColumn(label: Text('رقم الفاتورة')),
+                DataColumn(label: Text('التاريخ والوقت')),
+                DataColumn(label: Text('العميل')),
+                DataColumn(label: Text('الكاشير')),
+                DataColumn(label: Text('الدفع')),
+                DataColumn(label: Text('الأصناف')),
+                DataColumn(label: Text('الخصم')),
+                DataColumn(label: Text('الإجمالي')),
+                DataColumn(label: Text('التفاصيل')),
+              ],
+              rows: rows.map((s) {
+                return DataRow(
+                  onSelectChanged: (_) => _showSaleDetails(s),
+                  cells: [
+                    DataCell(Text(s.invoiceNumber, style: const TextStyle(fontWeight: FontWeight.w700))),
+                    DataCell(Text(DateFormat('yyyy/MM/dd HH:mm').format(s.createdAt))),
+                    DataCell(Text(s.customerName)),
+                    DataCell(Text(s.cashierName)),
+                    DataCell(Text(s.paymentMethod)),
+                    DataCell(Text('${s.itemsCount}')),
+                    DataCell(Text('${_fmt.format(s.discount)} ر.ي')),
+                    DataCell(Text('${_fmt.format(s.totalAmount)} ر.ي', style: const TextStyle(color: OwnerTheme.primaryTeal, fontWeight: FontWeight.w700))),
+                    DataCell(
+                      IconButton(
+                        icon: const Icon(Icons.list_alt_rounded, color: OwnerTheme.primaryTeal, size: 19),
+                        onPressed: () => _showSaleDetails(s),
+                      ),
+                    ),
+                  ],
+                );
+              }).toList(),
+            ),
+          ),
         ),
       ),
     );
   }
 
-  Widget _buildDetailRow(String label, String value) {
-    return Row(
-      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-      children: [
-        Text(label, style: const TextStyle(color: Colors.white60, fontSize: 12)),
-        Text(value,
-            style: const TextStyle(
-                color: Colors.white, fontSize: 12, fontWeight: FontWeight.bold)),
-      ],
+  Widget _buildPurchasesTable() {
+    final q = _searchCtrl.text.trim().toLowerCase();
+    final rows = _purchases.where((p) {
+      if (q.isEmpty) return true;
+      return p.purchaseNumber.toLowerCase().contains(q) ||
+          p.supplierName.toLowerCase().contains(q) ||
+          p.supplierInvoiceRef.toLowerCase().contains(q);
+    }).toList();
+
+    if (rows.isEmpty) {
+      return const Center(child: Text('لا توجد فواتير شراء', style: TextStyle(color: OwnerTheme.textMuted)));
+    }
+
+    return Container(
+      margin: const EdgeInsets.all(10),
+      decoration: OwnerTheme.cardDecoration(),
+      child: Scrollbar(
+        child: SingleChildScrollView(
+          scrollDirection: Axis.vertical,
+          child: SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: DataTable(
+              columnSpacing: 16,
+              horizontalMargin: 12,
+              columns: const [
+                DataColumn(label: Text('رقم الفاتورة')),
+                DataColumn(label: Text('التاريخ')),
+                DataColumn(label: Text('المورد')),
+                DataColumn(label: Text('مرجع المورد')),
+                DataColumn(label: Text('الأصناف')),
+                DataColumn(label: Text('الإجمالي')),
+                DataColumn(label: Text('المدفوع')),
+                DataColumn(label: Text('المتبقي')),
+                DataColumn(label: Text('التفاصيل')),
+              ],
+              rows: rows.map((p) {
+                return DataRow(
+                  onSelectChanged: (_) => _showPurchaseDetails(p),
+                  cells: [
+                    DataCell(Text(p.purchaseNumber, style: const TextStyle(fontWeight: FontWeight.w700))),
+                    DataCell(Text(DateFormat('yyyy/MM/dd HH:mm').format(p.createdAt))),
+                    DataCell(Text(p.supplierName)),
+                    DataCell(Text(p.supplierInvoiceRef)),
+                    DataCell(Text('${p.itemsCount}')),
+                    DataCell(Text('${_fmt.format(p.totalAmount)} ر.ي')),
+                    DataCell(Text('${_fmt.format(p.paidAmount)} ر.ي', style: const TextStyle(color: OwnerTheme.successGreen))),
+                    DataCell(
+                      Text(
+                        '${_fmt.format(p.remainingAmount)} ر.ي',
+                        style: TextStyle(
+                          color: p.remainingAmount > 0 ? OwnerTheme.dangerRed : OwnerTheme.textSecondary,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ),
+                    DataCell(
+                      IconButton(
+                        icon: const Icon(Icons.list_alt_rounded, color: OwnerTheme.accentBlue, size: 19),
+                        onPressed: () => _showPurchaseDetails(p),
+                      ),
+                    ),
+                  ],
+                );
+              }).toList(),
+            ),
+          ),
+        ),
+      ),
     );
   }
 
-  Widget _buildAmountCol(String label, double amount, NumberFormat format,
-      {Color color = Colors.white, bool isBold = false}) {
-    return Column(
-      children: [
-        Text(label, style: const TextStyle(color: Colors.white54, fontSize: 10)),
-        const SizedBox(height: 2),
-        Text(
-          '${format.format(amount)} ر.ي',
-          style: TextStyle(
-            color: color,
-            fontSize: isBold ? 14 : 12,
-            fontWeight: isBold ? FontWeight.bold : FontWeight.w500,
+  Widget _buildReturnsTable() {
+    final q = _searchCtrl.text.trim().toLowerCase();
+    final rows = _returns.where((r) {
+      if (q.isEmpty) return true;
+      return r.medicineName.toLowerCase().contains(q) ||
+          r.referenceNumber.toLowerCase().contains(q) ||
+          r.customerOrSupplier.toLowerCase().contains(q);
+    }).toList();
+
+    if (rows.isEmpty) {
+      return const Center(child: Text('لا توجد مرتجعات مسجلة', style: TextStyle(color: OwnerTheme.textMuted)));
+    }
+
+    return Container(
+      margin: const EdgeInsets.all(10),
+      decoration: OwnerTheme.cardDecoration(),
+      child: Scrollbar(
+        child: SingleChildScrollView(
+          scrollDirection: Axis.vertical,
+          child: SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: DataTable(
+              columnSpacing: 16,
+              horizontalMargin: 12,
+              columns: const [
+                DataColumn(label: Text('نوع المرتجع')),
+                DataColumn(label: Text('المرجع')),
+                DataColumn(label: Text('الطرف')),
+                DataColumn(label: Text('الدواء')),
+                DataColumn(label: Text('الكمية')),
+                DataColumn(label: Text('القيمة')),
+                DataColumn(label: Text('التسوية')),
+                DataColumn(label: Text('السبب')),
+                DataColumn(label: Text('التاريخ')),
+              ],
+              rows: rows.map((r) {
+                return DataRow(
+                  cells: [
+                    DataCell(Text(r.returnType, style: const TextStyle(fontWeight: FontWeight.w700, color: OwnerTheme.accentAmber))),
+                    DataCell(Text(r.referenceNumber)),
+                    DataCell(Text(r.customerOrSupplier)),
+                    DataCell(Text(r.medicineName)),
+                    DataCell(Text('${r.quantity}')),
+                    DataCell(Text('${_fmt.format(r.totalAmount)} ر.ي', style: const TextStyle(fontWeight: FontWeight.w700))),
+                    DataCell(Text(r.paymentMethod)),
+                    DataCell(Text(r.reason.isEmpty ? '-' : r.reason)),
+                    DataCell(Text(DateFormat('yyyy/MM/dd HH:mm').format(r.createdAt))),
+                  ],
+                );
+              }).toList(),
+            ),
           ),
         ),
-      ],
+      ),
+    );
+  }
+
+  Widget _buildExpensesTable() {
+    final q = _searchCtrl.text.trim().toLowerCase();
+    final rows = _expenses.where((e) {
+      if (q.isEmpty) return true;
+      return e.title.toLowerCase().contains(q) ||
+          e.category.toLowerCase().contains(q);
+    }).toList();
+
+    if (rows.isEmpty) {
+      return const Center(child: Text('لا توجد مصاريف متزامنة', style: TextStyle(color: OwnerTheme.textMuted)));
+    }
+
+    return Container(
+      margin: const EdgeInsets.all(10),
+      decoration: OwnerTheme.cardDecoration(),
+      child: Scrollbar(
+        child: SingleChildScrollView(
+          scrollDirection: Axis.vertical,
+          child: SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: DataTable(
+              columnSpacing: 16,
+              horizontalMargin: 12,
+              columns: const [
+                DataColumn(label: Text('البيان')),
+                DataColumn(label: Text('التصنيف')),
+                DataColumn(label: Text('المبلغ')),
+                DataColumn(label: Text('طريقة الصرف')),
+                DataColumn(label: Text('ملاحظات')),
+                DataColumn(label: Text('التاريخ')),
+              ],
+              rows: rows.map((e) {
+                return DataRow(
+                  cells: [
+                    DataCell(Text(e.title, style: const TextStyle(fontWeight: FontWeight.w700))),
+                    DataCell(Text(e.category)),
+                    DataCell(Text('${_fmt.format(e.amount)} ر.ي', style: const TextStyle(color: OwnerTheme.dangerRed, fontWeight: FontWeight.w700))),
+                    DataCell(Text(e.paymentMethod)),
+                    DataCell(Text(e.notes.isEmpty ? '-' : e.notes)),
+                    DataCell(Text(DateFormat('yyyy/MM/dd HH:mm').format(e.createdAt))),
+                  ],
+                );
+              }).toList(),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildClosingsTable() {
+    if (_closings.isEmpty) {
+      return const Center(child: Text('لا توجد تقارير إغلاق يومية متزامنة', style: TextStyle(color: OwnerTheme.textMuted)));
+    }
+
+    return Container(
+      margin: const EdgeInsets.all(10),
+      decoration: OwnerTheme.cardDecoration(),
+      child: Scrollbar(
+        child: SingleChildScrollView(
+          scrollDirection: Axis.vertical,
+          child: SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: DataTable(
+              columnSpacing: 16,
+              horizontalMargin: 12,
+              columns: const [
+                DataColumn(label: Text('تاريخ الإغلاق')),
+                DataColumn(label: Text('المبيعات')),
+                DataColumn(label: Text('المرتجعات')),
+                DataColumn(label: Text('المصاريف')),
+                DataColumn(label: Text('سداد الموردين')),
+                DataColumn(label: Text('التكلفة COGS')),
+                DataColumn(label: Text('صافي الربح')),
+                DataColumn(label: Text('النقدية بالدرج')),
+                DataColumn(label: Text('المستخدم')),
+              ],
+              rows: _closings.map((c) {
+                return DataRow(
+                  cells: [
+                    DataCell(Text(c.closingDate.length >= 16 ? c.closingDate.substring(0, 16) : c.closingDate, style: const TextStyle(fontWeight: FontWeight.w700))),
+                    DataCell(Text('${_fmt.format(c.totalSales)}')),
+                    DataCell(Text('${_fmt.format(c.totalReturns)}')),
+                    DataCell(Text('${_fmt.format(c.totalExpenses)}')),
+                    DataCell(Text('${_fmt.format(c.totalVendorPayments)}')),
+                    DataCell(Text('${_fmt.format(c.costOfGoodsSold)}')),
+                    DataCell(
+                      Text(
+                        '${_fmt.format(c.netProfit)} ر.ي',
+                        style: TextStyle(
+                          fontWeight: FontWeight.w800,
+                          color: c.netProfit >= 0 ? OwnerTheme.successGreen : OwnerTheme.dangerRed,
+                        ),
+                      ),
+                    ),
+                    DataCell(Text('${_fmt.format(c.cashInDrawer)} ر.ي')),
+                    DataCell(Text(c.closingUser)),
+                  ],
+                );
+              }).toList(),
+            ),
+          ),
+        ),
+      ),
     );
   }
 }

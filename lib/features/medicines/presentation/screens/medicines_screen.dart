@@ -11,6 +11,7 @@ import '../widgets/assign_box_barcode_dialog.dart';
 import 'medicine_form_screen.dart';
 import '../../../barcode/presentation/widgets/barcode_widget.dart';
 import '../../../../core/hardware/label_printer_service.dart';
+import '../../../../core/utils/unit_converter.dart';
 import '../../../inventory/presentation/widgets/receive_stock_dialog.dart';
 import '../../../settings/presentation/screens/medicine_import_screen.dart';
 import '../../../../core/security/role_guard.dart';
@@ -42,6 +43,16 @@ class _MedicinesScreenState extends ConsumerState<MedicinesScreen> {
   }
 
   void _showBarcodeDialog(BuildContext context, dynamic medicine) {
+    final code = (medicine.barcode as String).trim();
+    if (code.isEmpty || code.startsWith('CLR-')) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          backgroundColor: Colors.orange,
+          content: Text('هذا الصنف لا يملك باركود محفوظاً بعد — استخدم زر الماسح لربط باركود الشركة أولاً'),
+        ),
+      );
+      return;
+    }
     final copiesController = TextEditingController(text: '1');
     showDialog(
       context: context,
@@ -84,10 +95,25 @@ class _MedicinesScreenState extends ConsumerState<MedicinesScreen> {
             onPressed: () async {
               final copies = int.tryParse(copiesController.text) ?? 1;
               for (int i = 0; i < copies; i++) {
+                final pricing = UnitConverter.resolvePricing(
+                  medicineType: medicine.medicineType,
+                  unit: medicine.unit,
+                  purchasePrice: medicine.purchasePrice,
+                  sellingPrice: medicine.sellingPrice,
+                  qtyPerCarton: medicine.qtyPerCarton,
+                  qtyPerPack: medicine.qtyPerPack,
+                  qtyPerStrip: medicine.qtyPerStrip,
+                  cartonPurchasePrice: medicine.cartonPurchasePrice,
+                  cartonSellingPrice: medicine.cartonSellingPrice,
+                  packPurchasePrice: medicine.packPurchasePrice,
+                  packSellingPrice: medicine.packSellingPrice,
+                  stripPurchasePrice: medicine.stripPurchasePrice,
+                  stripSellingPrice: medicine.stripSellingPrice,
+                );
                 await LabelPrinterService.printMedicineLabel(
                   medicineName: medicine.nameAr,
                   barcodeValue: medicine.barcode,
-                  price: medicine.sellingPrice,
+                  price: pricing.packSell ?? pricing.unitSell,
                 );
               }
               if (context.mounted) {
@@ -119,9 +145,9 @@ class _MedicinesScreenState extends ConsumerState<MedicinesScreen> {
           SizedBox(width: 200, child: Text('الاسم العلمي', style: TextStyle(fontWeight: FontWeight.bold, color: Colors.white))),
           SizedBox(width: 160, child: Text('الشركة المصنعة', style: TextStyle(fontWeight: FontWeight.bold, color: Colors.white))),
           SizedBox(width: 160, child: Text('المورد / الوكيل', style: TextStyle(fontWeight: FontWeight.bold, color: Colors.white))),
-          SizedBox(width: 110, child: Text('الوحدة والتعبئة', style: TextStyle(fontWeight: FontWeight.bold, color: Colors.white))),
-          SizedBox(width: 100, child: Text('سعر الشراء', style: TextStyle(fontWeight: FontWeight.bold, color: Colors.white))),
-          SizedBox(width: 100, child: Text('سعر البيع', style: TextStyle(fontWeight: FontWeight.bold, color: Colors.white))),
+          SizedBox(width: 145, child: Text('الوحدة والتعبئة', style: TextStyle(fontWeight: FontWeight.bold, color: Colors.white))),
+          SizedBox(width: 110, child: Text('سعر الشراء', style: TextStyle(fontWeight: FontWeight.bold, color: Colors.white))),
+          SizedBox(width: 110, child: Text('سعر البيع', style: TextStyle(fontWeight: FontWeight.bold, color: Colors.white))),
           SizedBox(width: 220, child: Text('الإجراءات', textAlign: TextAlign.center, style: TextStyle(fontWeight: FontWeight.bold, color: Colors.white))),
         ],
       ),
@@ -130,9 +156,37 @@ class _MedicinesScreenState extends ConsumerState<MedicinesScreen> {
 
   Widget _buildTableRow(BuildContext context, WidgetRef ref, dynamic medicine, int index) {
     final isEven = index % 2 == 0;
-    final packStr = medicine.qtyPerPack != null && medicine.qtyPerPack! > 0 ? '${medicine.qtyPerPack} باكت' : '';
-    final stripStr = medicine.qtyPerStrip != null && medicine.qtyPerStrip! > 0 ? '${medicine.qtyPerStrip} شريط' : '';
-    final packing = [packStr, stripStr].where((s) => s.isNotEmpty).join(' / ');
+    final pricing = UnitConverter.resolvePricing(
+      medicineType: medicine.medicineType,
+      unit: medicine.unit,
+      purchasePrice: medicine.purchasePrice,
+      sellingPrice: medicine.sellingPrice,
+      qtyPerCarton: medicine.qtyPerCarton,
+      qtyPerPack: medicine.qtyPerPack,
+      qtyPerStrip: medicine.qtyPerStrip,
+      cartonPurchasePrice: medicine.cartonPurchasePrice,
+      cartonSellingPrice: medicine.cartonSellingPrice,
+      packPurchasePrice: medicine.packPurchasePrice,
+      packSellingPrice: medicine.packSellingPrice,
+      stripPurchasePrice: medicine.stripPurchasePrice,
+      stripSellingPrice: medicine.stripSellingPrice,
+    );
+    final packing = UnitConverter.formatPacking(
+      qtyPerCarton: medicine.qtyPerCarton,
+      qtyPerPack: medicine.qtyPerPack,
+      qtyPerStrip: medicine.qtyPerStrip,
+      medicineType: medicine.medicineType,
+      fallbackUnit: medicine.unit ?? 'باكت',
+    );
+    final hasPackDiff = (medicine.medicineType == 1 || medicine.medicineType == 2) &&
+        pricing.packSell != null &&
+        pricing.packSell! > pricing.unitSell;
+    final purchaseText = hasPackDiff
+        ? 'باكت: ${UnitConverter.formatPrice(pricing.packPurchase ?? pricing.unitPurchase)}\nحبة: ${UnitConverter.formatPrice(pricing.unitPurchase)}'
+        : '${UnitConverter.formatPrice(pricing.unitPurchase)} ر.ي';
+    final sellingText = hasPackDiff
+        ? 'باكت: ${UnitConverter.formatPrice(pricing.packSell!)}\nحبة: ${UnitConverter.formatPrice(pricing.unitSell)}'
+        : '${UnitConverter.formatPrice(pricing.unitSell)} ر.ي';
 
     final hasMissingData = (medicine.nameEn == null || medicine.nameEn!.isEmpty) ||
         (medicine.nameScientific == null || medicine.nameScientific!.isEmpty) ||
@@ -162,7 +216,9 @@ class _MedicinesScreenState extends ConsumerState<MedicinesScreen> {
                 const SizedBox(width: 4),
                 Expanded(
                   child: Text(
-                    medicine.barcode,
+                    (medicine.barcode.isEmpty || medicine.barcode.startsWith('CLR-'))
+                        ? 'بدون باركود'
+                        : medicine.barcode,
                     style: const TextStyle(fontSize: 12, fontFamily: 'monospace'),
                     overflow: TextOverflow.ellipsis,
                   ),
@@ -230,25 +286,25 @@ class _MedicinesScreenState extends ConsumerState<MedicinesScreen> {
             ),
           ),
           SizedBox(
-            width: 110,
+            width: 145,
             child: Text(
-              packing.isNotEmpty ? packing : (medicine.unit ?? 'باكت'),
+              packing,
               style: const TextStyle(fontSize: 12),
               overflow: TextOverflow.ellipsis,
             ),
           ),
           SizedBox(
-            width: 100,
+            width: 110,
             child: Text(
-              '${medicine.purchasePrice.toStringAsFixed(0)} ر.ي',
-              style: const TextStyle(fontSize: 12, color: Colors.blueGrey),
+              purchaseText,
+              style: const TextStyle(fontSize: 11, color: Colors.blueGrey),
             ),
           ),
           SizedBox(
-            width: 100,
+            width: 110,
             child: Text(
-              '${medicine.sellingPrice.toStringAsFixed(0)} ر.ي',
-              style: const TextStyle(fontSize: 13, fontWeight: FontWeight.bold, color: Colors.green),
+              sellingText,
+              style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Colors.green),
             ),
           ),
           SizedBox(
@@ -281,7 +337,7 @@ class _MedicinesScreenState extends ConsumerState<MedicinesScreen> {
                     MaterialPageRoute(
                       builder: (_) => MedicineFormScreen(existing: medicine),
                     ),
-                  ),
+                  ).then((_) => ref.read(medicinesNotifierProvider.notifier).loadAll()),
                 ),
                 IconButton(
                   icon: const Icon(Icons.qr_code_scanner_rounded, color: Color(0xFF3B82F6), size: 20),
@@ -556,7 +612,7 @@ class _MedicinesScreenState extends ConsumerState<MedicinesScreen> {
                             child: SingleChildScrollView(
                               scrollDirection: Axis.horizontal,
                               child: SizedBox(
-                                width: 1760,
+                                width: 1815,
                                 child: Column(
                                   children: [
                                     _buildTableHeader(),

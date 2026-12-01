@@ -5,6 +5,7 @@ import 'package:drift/drift.dart';
 import '../../../../core/database/app_database.dart';
 import '../../../accounting/domain/repositories/general_ledger_repository.dart';
 import '../../../accounting/domain/entities/accounting_entities.dart';
+import '../../../../core/services/cloud_sync_service.dart';
 
 abstract class PurchasesDataSource {
   Future<PurchaseRow> createPurchaseTransactional({
@@ -16,6 +17,15 @@ abstract class PurchasesDataSource {
   });
 
   Future<List<PurchaseRow>> listRecent({int limit = 50});
+
+  Future<void> addPaymentToPurchase({
+    required int purchaseId,
+    required double amount,
+    required String paymentMethod,
+    int? walletId,
+    String? notes,
+    int? recordedBy,
+  });
 }
 
 class PurchasesDataSourceImpl implements PurchasesDataSource {
@@ -65,12 +75,7 @@ class PurchasesDataSourceImpl implements PurchasesDataSource {
         },
       );
       
-      var finalPaidAmount = paidAmount;
-      if (finalPaidAmount > totalAmount) {
-        finalPaidAmount = totalAmount; // Cap paid amount to total amount
-      }
-
-      // جلب إعدادات الضريبة
+      // جلب إعدادات الضريبة أولاً لتحديد الإجمالي النهائي قبل تقييد المبلغ المدفوع
       final taxEnabledStr = await (_db.select(_db.settings)..where((s) => s.key.equals('tax_enabled'))).getSingleOrNull();
       final taxRateStr = await (_db.select(_db.settings)..where((s) => s.key.equals('tax_rate'))).getSingleOrNull();
       
@@ -79,6 +84,11 @@ class PurchasesDataSourceImpl implements PurchasesDataSource {
       
       final double taxAmount = totalAmount * (taxRate / 100);
       final double finalTotalAmount = totalAmount + taxAmount;
+
+      var finalPaidAmount = paidAmount;
+      if (finalPaidAmount > finalTotalAmount) {
+        finalPaidAmount = finalTotalAmount;
+      }
 
       final purchaseNumber = await _generatePurchaseNumber();
 
@@ -196,6 +206,7 @@ class PurchasesDataSourceImpl implements PurchasesDataSource {
       print('Error posting purchase journal entry: $e');
     }
 
+    CloudSyncService.scheduleSync(reason: 'purchase_${purchaseResult.purchaseNumber}');
     return purchaseResult;
   }
 
@@ -205,5 +216,105 @@ class PurchasesDataSourceImpl implements PurchasesDataSource {
           ..orderBy([(p) => OrderingTerm.desc(p.createdAt)])
           ..limit(limit))
         .get();
+  }
+
+  @override
+  Future<void> addPaymentToPurchase({
+    required int purchaseId,
+    required double amount,
+    required String paymentMethod,
+    int? walletId,
+    String? notes,
+    int? recordedBy,
+  }) async {
+    if (amount <= 0) {
+      throw const FormatException('المبلغ المسدد يجب أن يكون أكبر من صفر.');
+    }
+
+    late final PurchaseRow updatedPurchase;
+    late final int paymentId;
+    late final double effectiveAmount;
+
+    await _db.transaction(() async {
+      final purchase = await (_db.select(_db.purchases)..where((p) => p.id.equals(purchaseId))).getSingle();
+      final remaining = (purchase.totalAmount - purchase.paidAmount).clamp(0.0, double.infinity);
+      if (remaining <= 0) {
+        throw Exception('هذه الفاتورة مسددة بالكامل مسبقاً.');
+      }
+      effectiveAmount = amount > remaining ? remaining : amount;
+
+      paymentId = await _db.into(_db.vendorPayments).insert(
+            VendorPaymentsCompanion.insert(
+              supplierId: purchase.supplierId,
+              amount: effectiveAmount,
+              paymentMethod: Value(paymentMethod),
+              walletId: Value(walletId),
+              notes: Value(
+                (notes != null && notes.trim().isNotEmpty)
+                    ? notes.trim()
+                    : 'سداد فاتورة مشتريات #${purchase.purchaseNumber}',
+              ),
+              recordedBy: Value(recordedBy),
+            ),
+          );
+
+      await (_db.update(_db.purchases)..where((p) => p.id.equals(purchaseId))).write(
+        PurchasesCompanion(
+          paidAmount: Value(purchase.paidAmount + effectiveAmount),
+        ),
+      );
+      updatedPurchase = purchase;
+    });
+
+    try {
+      final isElectronic = paymentMethod == 'محفظة إلكترونية' ||
+          paymentMethod == 'محفظة' ||
+          paymentMethod == 'تحويل بنكي';
+      var creditAccId = await _glRepo.getAccountIdByCode(isElectronic ? '1104' : '1101');
+      if (creditAccId == null && isElectronic) {
+        try {
+          creditAccId = await _glRepo.addAccount(
+            code: '1104',
+            name: 'البنك والمحافظ الإلكترونية',
+            type: 'Asset',
+          );
+        } catch (_) {}
+      }
+      creditAccId ??= await _glRepo.getAccountIdByCode('1101');
+      final apAccId = await _glRepo.getAccountIdByCode('2101-${updatedPurchase.supplierId}') ??
+          await _glRepo.getAccountIdByCode('2101');
+
+      if (creditAccId != null && apAccId != null) {
+        await _glRepo.postJournalEntry(
+          referenceNumber: 'V-PAY-$paymentId',
+          date: DateTime.now(),
+          description: 'سداد فاتورة مشتريات #${updatedPurchase.purchaseNumber}',
+          source: 'VendorPayment',
+          sourceId: paymentId,
+          createdBy: recordedBy ?? 1,
+          lines: [
+            JournalEntryLineEntity(
+              id: 0,
+              journalEntryId: 0,
+              accountId: apAccId,
+              accountName: '',
+              debit: effectiveAmount,
+              credit: 0,
+              description: 'تخفيض ذمة المورد',
+            ),
+            JournalEntryLineEntity(
+              id: 0,
+              journalEntryId: 0,
+              accountId: creditAccId,
+              accountName: '',
+              debit: 0,
+              credit: effectiveAmount,
+              description: 'صرف سداد ($paymentMethod)',
+            ),
+          ],
+        );
+      }
+    } catch (_) {}
+    CloudSyncService.scheduleSync(reason: 'purchase_payment_$purchaseId');
   }
 }

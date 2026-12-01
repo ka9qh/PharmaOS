@@ -24,7 +24,7 @@ class CustomerLedgerDataSource {
         date: s.createdAt,
         description: 'فاتورة مبيعات آجلة',
         referenceNumber: s.invoiceNumber,
-        debit: s.totalAmount - s.discount, // مدين (عليه)
+        debit: s.totalAmount, // مدين (عليه) — totalAmount يحمل الخصم والضريبة مسبقاً
         credit: 0.0,
         balance: 0.0,
       ));

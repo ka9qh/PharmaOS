@@ -151,7 +151,13 @@ class DailyClosingService {
       paymentMethods[s.paymentMethod] = (paymentMethods[s.paymentMethod] ?? 0) + s.totalAmount;
     }
 
-    // 2. تكلفة البضاعة المباعة والأرباح
+    // المرتجعات في اليوم
+    final returns = await (db.select(db.returns)
+          ..where((r) => r.createdAt.isBiggerOrEqualValue(startOfToday) & r.saleId.isNotNull()))
+        .get();
+    final totalReturns = returns.fold<double>(0, (sum, r) => sum + r.totalAmount);
+
+    // 2. تكلفة البضاعة المباعة والأرباح (نطرح تكلفة المرتجعات والمصروفات)
     final saleIds = sales.map((s) => s.id).toList();
     double totalCost = 0;
     if (saleIds.isNotEmpty) {
@@ -169,7 +175,21 @@ class DailyClosingService {
         }
       }
     }
-    final netProfit = totalSales - totalCost;
+    for (final ret in returns) {
+      final retItems = await (db.select(db.returnItems)..where((ri) => ri.returnId.equals(ret.id))).get();
+      for (final ri in retItems) {
+        double unitCost = 0.0;
+        if (ri.originalSaleItemId != null) {
+          final si = await (db.select(db.saleItems)..where((x) => x.id.equals(ri.originalSaleItemId!))).getSingleOrNull();
+          if (si?.batchId != null) {
+            final b = await (db.select(db.batches)..where((x) => x.id.equals(si!.batchId!))).getSingleOrNull();
+            unitCost = b?.purchasePrice ?? 0.0;
+          }
+        }
+        totalCost -= (unitCost * ri.quantity);
+      }
+    }
+    if (totalCost < 0) totalCost = 0;
 
     // 3. المشتريات
     final purchases = await (db.select(db.purchases)
@@ -183,6 +203,8 @@ class DailyClosingService {
         .get();
     final totalExpenses = expenses.fold<double>(0, (sum, e) => sum + e.amount);
 
+    final netProfit = (totalSales - totalReturns) - totalCost - totalExpenses;
+
     // 5. تسديدات الموردين
     final vendorPayments = await (db.select(db.vendorPayments)
           ..where((vp) => vp.createdAt.isBiggerOrEqualValue(startOfToday)))
@@ -191,9 +213,16 @@ class DailyClosingService {
 
     // 6. النقدية في الصندوق
     final cashSales = paymentMethods['نقدي'] ?? 0;
-    final cashExpenses = expenses.where((e) => e.paymentMethod == 'نقدي').fold<double>(0, (sum, e) => sum + e.amount);
-    final cashVendorPayments = vendorPayments.where((vp) => vp.paymentMethod == 'نقدي').fold<double>(0, (sum, vp) => sum + vp.amount);
-    final cashInDrawer = cashSales - cashExpenses - cashVendorPayments;
+    final cashReturns = returns
+        .where((r) => (r.settlementMethod == 'refund' || r.settlementMethod == 'نقدي') && r.paymentMethod == 'نقدي')
+        .fold<double>(0, (sum, r) => sum + r.totalAmount);
+    final cashExpenses = expenses
+        .where((e) => e.paymentMethod == 'نقدي' && e.category != 'فوارق وتسويات افتتاحية')
+        .fold<double>(0, (sum, e) => sum + e.amount);
+    final cashVendorPayments = vendorPayments
+        .where((vp) => vp.paymentMethod == 'نقدي' && vp.paymentMethod != 'مرتجع أدوية')
+        .fold<double>(0, (sum, vp) => sum + vp.amount);
+    final cashInDrawer = cashSales - cashReturns - cashExpenses - cashVendorPayments;
 
     return DailyClosingSummary(
       totalSales: totalSales,
@@ -201,7 +230,7 @@ class DailyClosingService {
       totalExpenses: totalExpenses,
       totalVendorPayments: totalVendorPayments,
       costOfGoodsSold: totalCost,
-      netProfit: netProfit > 0 ? netProfit : 0,
+      netProfit: netProfit,
       cashInDrawer: cashInDrawer > 0 ? cashInDrawer : 0,
       salesCount: sales.length,
       purchasesCount: purchases.length,
@@ -262,20 +291,37 @@ class DailyClosingService {
       }
     }
 
-    final grossProfit = totalSales - costOfGoodsSold;
-    final grossProfitMargin = totalSales > 0 ? (grossProfit / totalSales) * 100 : 0.0;
-
     // المصاريف
     final expenses = await (db.select(db.expenses)
           ..where((e) => e.createdAt.isBiggerOrEqualValue(startDate) & e.createdAt.isSmallerOrEqualValue(endInclusive)))
         .get();
     final totalExpenses = expenses.fold<double>(0, (sum, e) => sum + e.amount);
 
-    // المرتجعات
+    // المرتجعات (مرتجعات العملاء في الفترة) مع خصم تكلفتها من COGS
     final returns = await (db.select(db.returns)
-          ..where((r) => r.createdAt.isBiggerOrEqualValue(startDate) & r.createdAt.isSmallerOrEqualValue(endInclusive)))
+          ..where((r) => r.saleId.isNotNull() & r.createdAt.isBiggerOrEqualValue(startDate) & r.createdAt.isSmallerOrEqualValue(endInclusive)))
         .get();
     final totalReturns = returns.fold<double>(0, (sum, r) => sum + r.totalAmount);
+
+    for (final ret in returns) {
+      final rItems = await (db.select(db.returnItems)..where((ri) => ri.returnId.equals(ret.id))).get();
+      for (final ri in rItems) {
+        double unitCost = 0.0;
+        if (ri.originalSaleItemId != null) {
+          final si = await (db.select(db.saleItems)..where((x) => x.id.equals(ri.originalSaleItemId!))).getSingleOrNull();
+          if (si?.batchId != null) {
+            final b = await (db.select(db.batches)..where((x) => x.id.equals(si!.batchId!))).getSingleOrNull();
+            unitCost = b?.purchasePrice ?? 0.0;
+          }
+        }
+        costOfGoodsSold -= (unitCost * ri.quantity);
+      }
+    }
+    if (costOfGoodsSold < 0) costOfGoodsSold = 0;
+
+    final netSales = totalSales - totalReturns;
+    final grossProfit = netSales - costOfGoodsSold;
+    final grossProfitMargin = netSales > 0 ? (grossProfit / netSales) * 100 : 0.0;
 
     // تسديدات الموردين
     final vendorPayments = await (db.select(db.vendorPayments)
@@ -283,9 +329,9 @@ class DailyClosingService {
         .get();
     final totalVendorPayments = vendorPayments.fold<double>(0, (sum, vp) => sum + vp.amount);
 
-    // صافي الأرباح
+    // صافي الأرباح الحقيقي (بعد طرح المرتجعات وتكلفتها الصافية والمصاريف)
     final netProfit = grossProfit - totalExpenses;
-    final netProfitMargin = totalSales > 0 ? (netProfit / totalSales) * 100 : 0.0;
+    final netProfitMargin = netSales > 0 ? (netProfit / netSales) * 100 : 0.0;
 
     // تجميع الأصناف الأكثر ربحية
     final List<ProfitableMedicineItem> topProfitable = [];
@@ -359,20 +405,48 @@ class DailyClosingService {
       }
     }
 
-    // مصاريف الوردية النقدية
+    // مصاريف الوردية النقدية (باستثناء تسوية الافتتاح)
     final expenses = await (db.select(db.expenses)
           ..where((e) => e.createdAt.isBiggerOrEqualValue(shiftStart) & e.createdAt.isSmallerOrEqualValue(shiftEnd)))
         .get();
-    final shiftExpenses = expenses.where((e) => e.paymentMethod == 'نقدي').fold<double>(0, (sum, e) => sum + e.amount);
+    final shiftExpenses = expenses
+        .where((e) => (e.paymentMethod == 'نقدي' || e.paymentMethod.toLowerCase() == 'cash') && e.category != 'فوارق وتسويات افتتاحية')
+        .fold<double>(0, (sum, e) => sum + e.amount);
 
-    // مرتجعات الوردية النقدية
+    // تسديدات الموردين النقدية وتحصيلات العملاء النقدية في الوردية
+    final vendorPayments = await (db.select(db.vendorPayments)
+          ..where((v) => v.createdAt.isBiggerOrEqualValue(shiftStart) & v.createdAt.isSmallerOrEqualValue(shiftEnd)))
+        .get();
+    final shiftVendorPayments = vendorPayments
+        .where((v) => v.paymentMethod == 'نقدي' || v.paymentMethod.toLowerCase() == 'cash')
+        .fold<double>(0, (sum, v) => sum + v.amount);
+
+    final custPayments = await (db.select(db.customerPayments)
+          ..where((c) => c.createdAt.isBiggerOrEqualValue(shiftStart) & c.createdAt.isSmallerOrEqualValue(shiftEnd)))
+        .get();
+    final shiftCustomerCash = custPayments
+        .where((c) => c.paymentMethod == 'نقدي' || c.paymentMethod.toLowerCase() == 'cash')
+        .fold<double>(0, (sum, c) => sum + c.amount);
+
+    // مرتجعات الوردية المستردة نقداً فقط
     final returns = await (db.select(db.returns)
           ..where((r) => r.createdAt.isBiggerOrEqualValue(shiftStart) & r.createdAt.isSmallerOrEqualValue(shiftEnd)))
         .get();
-    final shiftReturns = returns.fold<double>(0, (sum, r) => sum + r.totalAmount);
+    final shiftReturns = returns
+        .where((r) => r.saleId != null && (r.settlementMethod == 'refund' || r.settlementMethod == 'نقدي') && (r.paymentMethod == 'نقدي' || r.paymentMethod.toLowerCase() == 'cash'))
+        .fold<double>(0, (sum, r) => sum + r.totalAmount);
+    final shiftVendorReturnsCash = returns
+        .where((r) => r.purchaseId != null && r.settlementMethod == 'refund' && (r.paymentMethod == 'نقدي' || r.paymentMethod.toLowerCase() == 'cash'))
+        .fold<double>(0, (sum, r) => sum + r.totalAmount);
 
-    // النقد المتوقع في الدرج = العهدة الافتتاحية + المبيعات النقدية - المصاريف النقدية - المرتجعات
-    final expectedCashInDrawer = openingCash + cashSales - shiftExpenses - shiftReturns;
+    // النقد المتوقع في الدرج = العهدة الافتتاحية + المبيعات النقدية + تحصيلات العملاء + مرتجعات الموردين النقدية - المصاريف النقدية - دفعات الموردين - المرتجعات النقدية
+    final expectedCashInDrawer = openingCash +
+        cashSales +
+        shiftCustomerCash +
+        shiftVendorReturnsCash -
+        shiftExpenses -
+        shiftVendorPayments -
+        shiftReturns;
     final cashVariance = actualCashCount - expectedCashInDrawer;
 
     return ShiftHandoverSummary(
@@ -616,9 +690,34 @@ class DailyClosingService {
     );
   }
 
-  /// حفظ تقفيل الوردية في قاعدة البيانات وسجل الإغلاقات
+  /// حفظ تقفيل الوردية في قاعدة البيانات وسجل الإغلاقات بتكلفة وصافي ربح حقيقيين
   static Future<void> saveShiftHandoverRecord(ShiftHandoverSummary summary, {String? reportPath}) async {
     final db = sl<AppDatabase>();
+    final soldCogsRow = await db.customSelect(
+      'SELECT IFNULL(SUM(si.quantity * IFNULL(b.purchase_price, IFNULL(m.purchase_price, 0))), 0) AS cogs '
+      'FROM sale_items si '
+      'JOIN sales s ON s.id = si.sale_id '
+      'LEFT JOIN batches b ON b.id = si.batch_id '
+      'LEFT JOIN medicines m ON m.id = si.medicine_id '
+      'WHERE s.status NOT IN (\'cancelled\', \'void\') AND s.created_at BETWEEN ? AND ?',
+      variables: [Variable.withDateTime(summary.shiftStart), Variable.withDateTime(summary.shiftEnd)],
+      readsFrom: {db.saleItems, db.sales, db.batches, db.medicines},
+    ).getSingle();
+    final retCogsRow = await db.customSelect(
+      'SELECT IFNULL(SUM(ri.quantity * IFNULL(b.purchase_price, IFNULL(m.purchase_price, 0))), 0) AS ret_cogs '
+      'FROM return_items ri '
+      'JOIN returns r ON r.id = ri.return_id '
+      'LEFT JOIN sale_items si ON si.id = ri.original_sale_item_id '
+      'LEFT JOIN batches b ON b.id = si.batch_id '
+      'LEFT JOIN medicines m ON m.id = ri.medicine_id '
+      'WHERE r.sale_id IS NOT NULL AND r.created_at BETWEEN ? AND ?',
+      variables: [Variable.withDateTime(summary.shiftStart), Variable.withDateTime(summary.shiftEnd)],
+      readsFrom: {db.returnItems, db.returns, db.saleItems, db.batches, db.medicines},
+    ).getSingle();
+    final realCogs = (soldCogsRow.read<double>('cogs') - retCogsRow.read<double>('ret_cogs')).clamp(0.0, double.infinity);
+    final realNetSales = summary.totalSales - summary.shiftReturns;
+    final realNetProfit = realNetSales - realCogs - summary.shiftExpenses;
+
     await db.into(db.dayClosings).insert(
           DayClosingsCompanion.insert(
             date: summary.shiftEnd,
@@ -627,8 +726,8 @@ class DailyClosingService {
             totalReturns: summary.shiftReturns,
             totalExpenses: summary.shiftExpenses,
             totalVendorPayments: 0,
-            costOfGoodsSold: summary.totalSales * 0.8,
-            netProfit: (summary.totalSales * 0.2) - summary.shiftExpenses,
+            costOfGoodsSold: realCogs,
+            netProfit: realNetProfit,
             cashInDrawer: summary.actualCashCount,
             reportPdfPath: Value(reportPath),
           ),

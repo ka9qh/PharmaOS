@@ -102,16 +102,20 @@ class InventoryNotifier extends AutoDisposeNotifier<InventoryState> {
 
   Future<bool> writeOffStock({
     required int medicineId,
+    int? batchId,
     required int quantity,
     required String reason,
     String? notes,
+    int? recordedBy,
   }) async {
     try {
       await WriteOffStockUseCase(sl<InventoryRepository>()).call(
         medicineId: medicineId,
+        batchId: batchId,
         quantity: quantity,
         reason: reason,
         notes: notes,
+        recordedBy: recordedBy,
       );
       await loadAll();
       return true;
@@ -140,6 +144,33 @@ class InventoryNotifier extends AutoDisposeNotifier<InventoryState> {
       return true;
     } catch (e) {
       state = state.copyWith(errorMessage: 'تعذر حفظ التسوية الجردية: $e');
+      return false;
+    }
+  }
+
+  Future<bool> updateBatchDetails({
+    required int batchId,
+    required int medicineId,
+    int? newQuantity,
+    DateTime? expiryDate,
+    String? batchNumber,
+    double? purchasePrice,
+    int? userId,
+  }) async {
+    try {
+      await sl<InventoryRepository>().updateBatchDetails(
+        batchId: batchId,
+        medicineId: medicineId,
+        newQuantity: newQuantity,
+        expiryDate: expiryDate,
+        batchNumber: batchNumber,
+        purchasePrice: purchasePrice,
+        userId: userId,
+      );
+      await loadAll();
+      return true;
+    } catch (e) {
+      state = state.copyWith(errorMessage: 'تعذر تحديث بيانات الدفعة: $e');
       return false;
     }
   }

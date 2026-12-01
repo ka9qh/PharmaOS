@@ -1,26 +1,35 @@
 // شاشة إضافة/تعديل دواء
 //
-// تم إعادة التصميم لتكون احترافية وتشمل الوحدات الثلاث (باكت، شريط، حبة)
-// وأسعارها بشكل تلقائي وتفاعلي، تماماً كشاشة إضافة المخزون.
+// تم إعادة التصميم لتكون احترافية وتشمل الوحدات المختلفة (كرتون، باكت، شريط، حبة)
+// وأسعارها بشكل تلقائي وتفاعلي متبادل، مع مطابقة كاملة ومباشرة مع شاشة المخزون.
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:intl/intl.dart' hide TextDirection;
 
 import '../providers/medicines_provider.dart';
 import '../controllers/medicines_controller.dart';
 import '../../domain/entities/medicines_entity.dart';
+import '../../../inventory/domain/entities/inventory_entity.dart';
+import '../../../inventory/presentation/providers/inventory_provider.dart';
 import '../../../categories/presentation/providers/categories_provider.dart';
 import '../../../companies/presentation/providers/companies_provider.dart';
 import '../../../suppliers/presentation/providers/suppliers_provider.dart';
 import '../../../auth/presentation/providers/auth_provider.dart';
 import '../../../../core/security/role_guard.dart';
 import '../../../../core/services/medicine_clinical_helper.dart';
+import '../../../../core/utils/unit_converter.dart';
 import '../widgets/medicine_clinical_details_dialog.dart';
 
 class MedicineFormScreen extends ConsumerStatefulWidget {
   final MedicineEntity? existing;
+  final StockSummary? stockContext;
 
-  const MedicineFormScreen({super.key, this.existing});
+  const MedicineFormScreen({
+    super.key,
+    this.existing,
+    this.stockContext,
+  });
 
   @override
   ConsumerState<MedicineFormScreen> createState() => _MedicineFormScreenState();
@@ -31,7 +40,7 @@ class _MedicineFormScreenState extends ConsumerState<MedicineFormScreen> {
   late final TextEditingController _nameEnController;
   late final TextEditingController _scientificController;
   late final TextEditingController _unitController;
-  
+
   // الأسعار
   late final TextEditingController _cartonPurchasePriceController;
   late final TextEditingController _cartonSellingPriceController;
@@ -46,7 +55,16 @@ class _MedicineFormScreenState extends ConsumerState<MedicineFormScreen> {
   late final TextEditingController _qtyPerCartonController;
   late final TextEditingController _qtyPerPackController;
   late final TextEditingController _qtyPerStripController;
-  
+
+  // حقول تعديل كمية وبيانات الدفعة بالمخزون (عند الفتح من شاشة المخزون)
+  late final TextEditingController _stockCartonsController;
+  late final TextEditingController _stockPacksController;
+  late final TextEditingController _stockStripsController;
+  late final TextEditingController _stockPillsController;
+  late final TextEditingController _batchNumberController;
+  DateTime? _batchExpiryDate;
+  bool _userEditedStockQty = false;
+
   late final TextEditingController _reorderLevelController;
   late final TextEditingController _reserve1Controller;
   late final TextEditingController _reserve2Controller;
@@ -61,6 +79,7 @@ class _MedicineFormScreenState extends ConsumerState<MedicineFormScreen> {
   String? _nameError, _purchaseError, _sellingError, _reorderError;
 
   bool get _isEditMode => widget.existing != null;
+  bool get _hasStockContext => widget.stockContext != null;
 
   @override
   void initState() {
@@ -69,130 +88,395 @@ class _MedicineFormScreenState extends ConsumerState<MedicineFormScreen> {
     _nameController = TextEditingController(text: e?.nameAr ?? '');
     _nameEnController = TextEditingController(text: e?.nameEn ?? '');
     _scientificController = TextEditingController(text: e?.nameScientific ?? '');
-    _unitController = TextEditingController(text: e?.unit ?? 'حبة');
-    
-    _medicineType = e?.medicineType != 0 ? (e?.medicineType ?? 1) : 1;
 
-    final defaultCartonQty = e?.qtyPerCarton != null
-        ? e!.qtyPerCarton.toString()
-        : (_medicineType == 2 ? '10' : (_medicineType == 3 ? '12' : (_medicineType == 4 ? '100' : '')));
-    _qtyPerCartonController = TextEditingController(text: defaultCartonQty);
-    _qtyPerPackController = TextEditingController(text: e?.qtyPerPack != null ? e!.qtyPerPack.toString() : (_medicineType == 2 ? '5' : '1'));
-    _qtyPerStripController = TextEditingController(text: e?.qtyPerStrip != null ? e!.qtyPerStrip.toString() : (_medicineType == 1 ? '10' : '1'));
+    if (e != null) {
+      // الحفاظ على نوع الدواء الحقيقي كما هو مسجل دون تحويل قسري
+      _medicineType = e.medicineType == 5 ? 0 : e.medicineType;
 
-    final packSell = e?.packSellingPrice ?? (e?.sellingPrice ?? 100.0) * (_qtyPerPack() * _qtyPerStrip());
-    final packPurch = e?.packPurchasePrice ?? (e?.purchasePrice ?? (packSell * 0.8)) * (_qtyPerPack() * _qtyPerStrip());
+      final pricing = UnitConverter.resolvePricing(
+        medicineType: _medicineType,
+        unit: e.unit,
+        purchasePrice: e.purchasePrice,
+        sellingPrice: e.sellingPrice,
+        qtyPerCarton: e.qtyPerCarton,
+        qtyPerPack: e.qtyPerPack,
+        qtyPerStrip: e.qtyPerStrip,
+        cartonPurchasePrice: e.cartonPurchasePrice,
+        cartonSellingPrice: e.cartonSellingPrice,
+        packPurchasePrice: e.packPurchasePrice,
+        packSellingPrice: e.packSellingPrice,
+        stripPurchasePrice: e.stripPurchasePrice,
+        stripSellingPrice: e.stripSellingPrice,
+      );
 
-    _packSellingPriceController = TextEditingController(text: e?.packSellingPrice?.toStringAsFixed(0) ?? packSell.toStringAsFixed(0));
-    _packPurchasePriceController = TextEditingController(text: e?.packPurchasePrice?.toStringAsFixed(0) ?? packPurch.toStringAsFixed(0));
+      _unitController = TextEditingController(text: pricing.effectiveUnitName);
 
-    final cartonSell = e?.cartonSellingPrice ?? (packSell * (_qtyPerCarton() > 0 ? _qtyPerCarton() : 1));
-    final cartonPurch = e?.cartonPurchasePrice ?? (packPurch * (_qtyPerCarton() > 0 ? _qtyPerCarton() : 1));
+      final cartonText = (_medicineType == 1 || _medicineType == 0)
+          ? (e.qtyPerCarton != null && e.qtyPerCarton! > 0 ? e.qtyPerCarton.toString() : '')
+          : pricing.qtyPerCarton.toString();
 
-    _cartonSellingPriceController = TextEditingController(text: e?.cartonSellingPrice?.toStringAsFixed(0) ?? cartonSell.toStringAsFixed(0));
-    _cartonPurchasePriceController = TextEditingController(text: e?.cartonPurchasePrice?.toStringAsFixed(0) ?? cartonPurch.toStringAsFixed(0));
-    
-    _stripPurchasePriceController = TextEditingController(text: e?.stripPurchasePrice?.toStringAsFixed(1) ?? '');
-    _stripSellingPriceController = TextEditingController(text: e?.stripSellingPrice?.toStringAsFixed(1) ?? '');
-    _unitPurchasePriceController = TextEditingController(text: e?.purchasePrice.toStringAsFixed(1) ?? '');
-    _unitSellingPriceController = TextEditingController(text: e?.sellingPrice.toStringAsFixed(1) ?? '');
+      _qtyPerCartonController = TextEditingController(text: cartonText);
+      _qtyPerPackController = TextEditingController(text: pricing.qtyPerPack.toString());
+      _qtyPerStripController = TextEditingController(text: pricing.qtyPerStrip.toString());
 
-    if (e == null) {
-      _recalculatePrices();
+      _packSellingPriceController = TextEditingController(
+        text: UnitConverter.formatPrice(pricing.packSell ?? pricing.unitSell),
+      );
+      _packPurchasePriceController = TextEditingController(
+        text: UnitConverter.formatPrice(pricing.packPurchase ?? pricing.unitPurchase),
+      );
+      _stripSellingPriceController = TextEditingController(
+        text: pricing.stripSell != null ? UnitConverter.formatPrice(pricing.stripSell!) : '',
+      );
+      _stripPurchasePriceController = TextEditingController(
+        text: pricing.stripPurchase != null ? UnitConverter.formatPrice(pricing.stripPurchase!) : '',
+      );
+      _unitSellingPriceController = TextEditingController(
+        text: UnitConverter.formatPrice(pricing.unitSell),
+      );
+      _unitPurchasePriceController = TextEditingController(
+        text: UnitConverter.formatPrice(pricing.unitPurchase),
+      );
+      _cartonSellingPriceController = TextEditingController(
+        text: pricing.cartonSell != null ? UnitConverter.formatPrice(pricing.cartonSell!) : '',
+      );
+      _cartonPurchasePriceController = TextEditingController(
+        text: pricing.cartonPurchase != null ? UnitConverter.formatPrice(pricing.cartonPurchase!) : '',
+      );
+    } else {
+      _medicineType = 1;
+      _unitController = TextEditingController(text: 'حبة');
+      _qtyPerCartonController = TextEditingController(text: '');
+      _qtyPerPackController = TextEditingController(text: '1');
+      _qtyPerStripController = TextEditingController(text: '10');
+      _packPurchasePriceController = TextEditingController(text: '80');
+      _packSellingPriceController = TextEditingController(text: '100');
+      _stripPurchasePriceController = TextEditingController();
+      _stripSellingPriceController = TextEditingController();
+      _unitPurchasePriceController = TextEditingController();
+      _unitSellingPriceController = TextEditingController();
+      _cartonPurchasePriceController = TextEditingController();
+      _cartonSellingPriceController = TextEditingController();
+      _recalculateFromPack(notify: false);
+    }
+
+    // تهيئة حقول الدفعة بالمخزون إن تم الفتح من شاشة المخزون
+    final stock = widget.stockContext;
+    if (stock != null) {
+      final parts = UnitConverter.decomposeQuantity(
+        totalPills: stock.totalQuantity,
+        qtyPerCarton: _qtyPerCartonOrNull(),
+        qtyPerPack: _qtyPerPack(),
+        qtyPerStrip: _qtyPerStrip(),
+        medicineType: _medicineType,
+      );
+      _stockCartonsController = TextEditingController(text: parts.cartons.toString());
+      _stockPacksController = TextEditingController(text: parts.packs.toString());
+      _stockStripsController = TextEditingController(text: parts.strips.toString());
+      _stockPillsController = TextEditingController(text: parts.pills.toString());
+      _batchNumberController = TextEditingController(text: stock.batchNumber ?? '');
+      _batchExpiryDate = stock.expiryDate;
+    } else {
+      _stockCartonsController = TextEditingController(text: '0');
+      _stockPacksController = TextEditingController(text: '0');
+      _stockStripsController = TextEditingController(text: '0');
+      _stockPillsController = TextEditingController(text: '0');
+      _batchNumberController = TextEditingController();
     }
 
     _reorderLevelController = TextEditingController(text: e != null ? e.reorderLevel.toString() : '5');
     _reserve1Controller = TextEditingController(text: e?.reserveField1 ?? '');
     _reserve2Controller = TextEditingController(text: e?.reserveField2 ?? '');
     _reserve3Controller = TextEditingController(text: e?.reserveField3 ?? '');
-    
+
     _categoryId = e?.categoryId;
     _companyId = e?.companyId;
     _supplierId = e?.supplierId;
   }
 
   int _qtyPerCarton() => int.tryParse(_qtyPerCartonController.text) ?? 0;
-  int _qtyPerPack() => int.tryParse(_qtyPerPackController.text) ?? 1;
-  int _qtyPerStrip() => int.tryParse(_qtyPerStripController.text) ?? 1;
+  int? _qtyPerCartonOrNull() {
+    final val = int.tryParse(_qtyPerCartonController.text);
+    return (val != null && val > 0) ? val : null;
+  }
 
-  void _recalculatePrices() {
+  int _qtyPerPack() {
+    final v = int.tryParse(_qtyPerPackController.text) ?? 1;
+    return v > 0 ? v : 1;
+  }
+
+  int _qtyPerStrip() {
+    final v = int.tryParse(_qtyPerStripController.text) ?? 1;
+    return v > 0 ? v : 1;
+  }
+
+  void _syncStockBreakdownOnPackingChange() {
+    final stock = widget.stockContext;
+    if (stock == null || _userEditedStockQty) return;
+    final parts = UnitConverter.decomposeQuantity(
+      totalPills: stock.totalQuantity,
+      qtyPerCarton: _qtyPerCartonOrNull(),
+      qtyPerPack: _qtyPerPack(),
+      qtyPerStrip: _qtyPerStrip(),
+      medicineType: _medicineType,
+    );
+    _stockCartonsController.text = parts.cartons.toString();
+    _stockPacksController.text = parts.packs.toString();
+    _stockStripsController.text = parts.strips.toString();
+    _stockPillsController.text = parts.pills.toString();
+  }
+
+  int get _computedStockTotal {
+    return UnitConverter.toTotalPills(
+      cartons: int.tryParse(_stockCartonsController.text) ?? 0,
+      packs: int.tryParse(_stockPacksController.text) ?? 0,
+      strips: int.tryParse(_stockStripsController.text) ?? 0,
+      pills: int.tryParse(_stockPillsController.text) ?? 0,
+      qtyPerCarton: _qtyPerCartonOrNull(),
+      qtyPerPack: _qtyPerPack(),
+      qtyPerStrip: _qtyPerStrip(),
+      medicineType: _medicineType,
+    );
+  }
+
+  void _recalculateFromPack({bool notify = true}) {
     if (_medicineType == 2) {
-      // إبر وحقن: كرتون + باكت + حبة (إبرة/أمبولة)
       final packSell = double.tryParse(_packSellingPriceController.text) ?? 0;
       final packPurch = double.tryParse(_packPurchasePriceController.text) ?? (packSell * 0.8);
-      
-      final pillsPerPack = _qtyPerPack() > 0 ? _qtyPerPack() : 1;
-      final packsPerCarton = _qtyPerCarton() > 0 ? _qtyPerCarton() : 1;
 
-      final needleSell = pillsPerPack > 0 ? (packSell / pillsPerPack) : packSell;
-      final needlePurch = pillsPerPack > 0 ? (packPurch / pillsPerPack) : packPurch;
-      final cartonSell = packSell * packsPerCarton;
-      final cartonPurch = packPurch * packsPerCarton;
+      final needlesPerPack = _qtyPerPack();
+      final packsPerCarton = _qtyPerCarton();
 
-      _unitSellingPriceController.text = needleSell.toStringAsFixed(1);
-      _unitPurchasePriceController.text = needlePurch.toStringAsFixed(1);
-      _cartonSellingPriceController.text = cartonSell.toStringAsFixed(1);
-      _cartonPurchasePriceController.text = cartonPurch.toStringAsFixed(1);
-      _stripSellingPriceController.text = needleSell.toStringAsFixed(1);
-      _stripPurchasePriceController.text = needlePurch.toStringAsFixed(1);
+      final needleSell = packSell / needlesPerPack;
+      final needlePurch = packPurch / needlesPerPack;
+
+      _unitSellingPriceController.text = UnitConverter.formatPrice(needleSell);
+      _unitPurchasePriceController.text = UnitConverter.formatPrice(needlePurch);
+      if (packsPerCarton > 0) {
+        _cartonSellingPriceController.text = UnitConverter.formatPrice(packSell * packsPerCarton);
+        _cartonPurchasePriceController.text = UnitConverter.formatPrice(packPurch * packsPerCarton);
+      } else {
+        _cartonSellingPriceController.text = '';
+        _cartonPurchasePriceController.text = '';
+      }
+      _stripSellingPriceController.text = '';
+      _stripPurchasePriceController.text = '';
       _unitController.text = 'حبة (إبرة)';
-
-    } else if (_medicineType == 3) {
-      // علب ومعلبات وزجاج ومغذيات: كرتون + علبة
-      final cartonSell = double.tryParse(_cartonSellingPriceController.text) ?? 0;
-      final cartonPurch = double.tryParse(_cartonPurchasePriceController.text) ?? (cartonSell * 0.8);
-      final bottlesPerCarton = _qtyPerCarton() > 0 ? _qtyPerCarton() : 1;
-
-      final bottleSell = bottlesPerCarton > 0 ? (cartonSell / bottlesPerCarton) : cartonSell;
-      final bottlePurch = bottlesPerCarton > 0 ? (cartonPurch / bottlesPerCarton) : cartonPurch;
-
-      _unitSellingPriceController.text = bottleSell.toStringAsFixed(1);
-      _unitPurchasePriceController.text = bottlePurch.toStringAsFixed(1);
-      _packSellingPriceController.text = bottleSell.toStringAsFixed(1);
-      _packPurchasePriceController.text = bottlePurch.toStringAsFixed(1);
-      _unitController.text = 'علبة';
-
-    } else if (_medicineType == 4) {
-      // فراشات وشرنجات: كرتون + حبة
-      final cartonSell = double.tryParse(_cartonSellingPriceController.text) ?? 0;
-      final cartonPurch = double.tryParse(_cartonPurchasePriceController.text) ?? (cartonSell * 0.8);
-      final piecesPerCarton = _qtyPerCarton() > 0 ? _qtyPerCarton() : 1;
-
-      final pieceSell = piecesPerCarton > 0 ? (cartonSell / piecesPerCarton) : cartonSell;
-      final piecePurch = piecesPerCarton > 0 ? (cartonPurch / piecesPerCarton) : cartonPurch;
-
-      _unitSellingPriceController.text = pieceSell.toStringAsFixed(1);
-      _unitPurchasePriceController.text = piecePurch.toStringAsFixed(1);
-      _packSellingPriceController.text = pieceSell.toStringAsFixed(1);
-      _packPurchasePriceController.text = piecePurch.toStringAsFixed(1);
-      _unitController.text = 'حبة';
-
-    } else {
-      // حبوب وأقراص (1)
+    } else if (_medicineType == 1) {
       final packSell = double.tryParse(_packSellingPriceController.text) ?? 0;
       final packPurch = double.tryParse(_packPurchasePriceController.text) ?? (packSell * 0.8);
 
       final stripsPerPack = _qtyPerPack();
       final pillsPerStrip = _qtyPerStrip();
 
-      final stripSell = stripsPerPack > 0 ? (packSell / stripsPerPack) : packSell;
-      final stripPurch = stripsPerPack > 0 ? (packPurch / stripsPerPack) : packPurch;
+      final stripSell = packSell / stripsPerPack;
+      final stripPurch = packPurch / stripsPerPack;
+      final pillSell = stripSell / pillsPerStrip;
+      final pillPurch = stripPurch / pillsPerStrip;
 
-      final pillSell = pillsPerStrip > 0 ? (stripSell / pillsPerStrip) : stripSell;
-      final pillPurch = pillsPerStrip > 0 ? (stripPurch / pillsPerStrip) : stripPurch;
-
-      final packsPerCarton = _qtyPerCarton() > 0 ? _qtyPerCarton() : 0;
+      final packsPerCarton = _qtyPerCarton();
       if (packsPerCarton > 0) {
-        _cartonSellingPriceController.text = (packSell * packsPerCarton).toStringAsFixed(1);
-        _cartonPurchasePriceController.text = (packPurch * packsPerCarton).toStringAsFixed(1);
+        _cartonSellingPriceController.text = UnitConverter.formatPrice(packSell * packsPerCarton);
+        _cartonPurchasePriceController.text = UnitConverter.formatPrice(packPurch * packsPerCarton);
+      } else {
+        _cartonSellingPriceController.text = '';
+        _cartonPurchasePriceController.text = '';
       }
 
-      _stripSellingPriceController.text = stripSell.toStringAsFixed(1);
-      _stripPurchasePriceController.text = stripPurch.toStringAsFixed(1);
-      _unitSellingPriceController.text = pillSell.toStringAsFixed(1);
-      _unitPurchasePriceController.text = pillPurch.toStringAsFixed(1);
+      _stripSellingPriceController.text = UnitConverter.formatPrice(stripSell);
+      _stripPurchasePriceController.text = UnitConverter.formatPrice(stripPurch);
+      _unitSellingPriceController.text = UnitConverter.formatPrice(pillSell);
+      _unitPurchasePriceController.text = UnitConverter.formatPrice(pillPurch);
       _unitController.text = 'حبة';
     }
+    _syncStockBreakdownOnPackingChange();
+    if (notify && mounted) setState(() {});
+  }
+
+  void _recalculateFromStrip({required bool isPurchase}) {
+    if (_medicineType != 1) return;
+    final stripsPerPack = _qtyPerPack();
+    final pillsPerStrip = _qtyPerStrip();
+    final packsPerCarton = _qtyPerCarton();
+
+    if (isPurchase) {
+      final stripPurch = double.tryParse(_stripPurchasePriceController.text) ?? 0;
+      final packPurch = stripPurch * stripsPerPack;
+      final pillPurch = stripPurch / pillsPerStrip;
+      _packPurchasePriceController.text = UnitConverter.formatPrice(packPurch);
+      _unitPurchasePriceController.text = UnitConverter.formatPrice(pillPurch);
+      if (packsPerCarton > 0) {
+        _cartonPurchasePriceController.text = UnitConverter.formatPrice(packPurch * packsPerCarton);
+      }
+    } else {
+      final stripSell = double.tryParse(_stripSellingPriceController.text) ?? 0;
+      final packSell = stripSell * stripsPerPack;
+      final pillSell = stripSell / pillsPerStrip;
+      _packSellingPriceController.text = UnitConverter.formatPrice(packSell);
+      _unitSellingPriceController.text = UnitConverter.formatPrice(pillSell);
+      if (packsPerCarton > 0) {
+        _cartonSellingPriceController.text = UnitConverter.formatPrice(packSell * packsPerCarton);
+      }
+    }
+    if (mounted) setState(() {});
+  }
+
+  void _recalculateFromUnit({required bool isPurchase}) {
+    final qtyCarton = _qtyPerCarton();
+    if (_medicineType == 1) {
+      final stripsPerPack = _qtyPerPack();
+      final pillsPerStrip = _qtyPerStrip();
+      if (isPurchase) {
+        final pillPurch = double.tryParse(_unitPurchasePriceController.text) ?? 0;
+        final stripPurch = pillPurch * pillsPerStrip;
+        final packPurch = stripPurch * stripsPerPack;
+        _stripPurchasePriceController.text = UnitConverter.formatPrice(stripPurch);
+        _packPurchasePriceController.text = UnitConverter.formatPrice(packPurch);
+        if (qtyCarton > 0) {
+          _cartonPurchasePriceController.text = UnitConverter.formatPrice(packPurch * qtyCarton);
+        }
+      } else {
+        final pillSell = double.tryParse(_unitSellingPriceController.text) ?? 0;
+        final stripSell = pillSell * pillsPerStrip;
+        final packSell = stripSell * stripsPerPack;
+        _stripSellingPriceController.text = UnitConverter.formatPrice(stripSell);
+        _packSellingPriceController.text = UnitConverter.formatPrice(packSell);
+        if (qtyCarton > 0) {
+          _cartonSellingPriceController.text = UnitConverter.formatPrice(packSell * qtyCarton);
+        }
+      }
+    } else if (_medicineType == 2) {
+      final needlesPerPack = _qtyPerPack();
+      if (isPurchase) {
+        final needlePurch = double.tryParse(_unitPurchasePriceController.text) ?? 0;
+        final packPurch = needlePurch * needlesPerPack;
+        _packPurchasePriceController.text = UnitConverter.formatPrice(packPurch);
+        if (qtyCarton > 0) {
+          _cartonPurchasePriceController.text = UnitConverter.formatPrice(packPurch * qtyCarton);
+        }
+      } else {
+        final needleSell = double.tryParse(_unitSellingPriceController.text) ?? 0;
+        final packSell = needleSell * needlesPerPack;
+        _packSellingPriceController.text = UnitConverter.formatPrice(packSell);
+        if (qtyCarton > 0) {
+          _cartonSellingPriceController.text = UnitConverter.formatPrice(packSell * qtyCarton);
+        }
+      }
+    } else if (_medicineType == 3 || _medicineType == 4) {
+      final unitsPerCarton = qtyCarton > 0 ? qtyCarton : 1;
+      if (isPurchase) {
+        final unitPurch = double.tryParse(_unitPurchasePriceController.text) ?? 0;
+        _cartonPurchasePriceController.text = UnitConverter.formatPrice(unitPurch * unitsPerCarton);
+      } else {
+        final unitSell = double.tryParse(_unitSellingPriceController.text) ?? 0;
+        _cartonSellingPriceController.text = UnitConverter.formatPrice(unitSell * unitsPerCarton);
+      }
+    }
+    if (mounted) setState(() {});
+  }
+
+  void _recalculateFromCarton({bool updateBoth = false}) {
+    final qtyCarton = _qtyPerCarton() > 0 ? _qtyPerCarton() : 1;
+    if (_medicineType == 3 || _medicineType == 4) {
+      final cartonSell = double.tryParse(_cartonSellingPriceController.text) ?? 0;
+      final cartonPurch = double.tryParse(_cartonPurchasePriceController.text) ?? (cartonSell * 0.8);
+      _unitSellingPriceController.text = UnitConverter.formatPrice(cartonSell / qtyCarton);
+      _unitPurchasePriceController.text = UnitConverter.formatPrice(cartonPurch / qtyCarton);
+      _unitController.text = _medicineType == 3 ? 'علبة' : 'حبة';
+    } else if (_medicineType == 2) {
+      final cartonSell = double.tryParse(_cartonSellingPriceController.text) ?? 0;
+      final packSell = cartonSell / qtyCarton;
+      _packSellingPriceController.text = UnitConverter.formatPrice(packSell);
+      if (updateBoth) {
+        final cartonPurch = double.tryParse(_cartonPurchasePriceController.text) ?? (cartonSell * 0.8);
+        _packPurchasePriceController.text = UnitConverter.formatPrice(cartonPurch / qtyCarton);
+      }
+      _recalculateFromPack(notify: false);
+    } else if (_medicineType == 1) {
+      if (_qtyPerCarton() > 0) {
+        final cartonSell = double.tryParse(_cartonSellingPriceController.text) ?? 0;
+        _packSellingPriceController.text = UnitConverter.formatPrice(cartonSell / qtyCarton);
+        if (updateBoth) {
+          final cartonPurch = double.tryParse(_cartonPurchasePriceController.text) ?? (cartonSell * 0.8);
+          _packPurchasePriceController.text = UnitConverter.formatPrice(cartonPurch / qtyCarton);
+        }
+        _recalculateFromPack(notify: false);
+      }
+    }
+    _syncStockBreakdownOnPackingChange();
+    if (mounted) setState(() {});
+  }
+
+  void _onMedicineTypeChanged(int nextType) {
+    final prevType = _medicineType;
+    setState(() {
+      _medicineType = nextType;
+      if (_medicineType == 1) {
+        if (_qtyPerPackController.text.isEmpty || (int.tryParse(_qtyPerPackController.text) ?? 0) <= 0) {
+          _qtyPerPackController.text = '1';
+        }
+        if (_qtyPerStripController.text.isEmpty || (int.tryParse(_qtyPerStripController.text) ?? 0) <= 0) {
+          _qtyPerStripController.text = '10';
+        }
+        if (prevType == 0 || (double.tryParse(_packSellingPriceController.text) ?? 0) <= 0) {
+          if ((double.tryParse(_unitSellingPriceController.text) ?? 0) > 0) {
+            _packSellingPriceController.text = _unitSellingPriceController.text;
+          }
+          if ((double.tryParse(_unitPurchasePriceController.text) ?? 0) > 0 &&
+              (double.tryParse(_packPurchasePriceController.text) ?? 0) <= 0) {
+            _packPurchasePriceController.text = _unitPurchasePriceController.text;
+          }
+        }
+        _recalculateFromPack(notify: false);
+      } else if (_medicineType == 2) {
+        if (_qtyPerPackController.text == '1' || _qtyPerPackController.text.isEmpty) {
+          _qtyPerPackController.text = '5';
+        }
+        if (_qtyPerCartonController.text.isEmpty || (int.tryParse(_qtyPerCartonController.text) ?? 0) <= 0) {
+          _qtyPerCartonController.text = '10';
+        }
+        if ((double.tryParse(_packSellingPriceController.text) ?? 0) <= 0 &&
+            (double.tryParse(_unitSellingPriceController.text) ?? 0) > 0) {
+          _packSellingPriceController.text = _unitSellingPriceController.text;
+          _packPurchasePriceController.text = _unitPurchasePriceController.text;
+        }
+        _recalculateFromPack(notify: false);
+      } else if (_medicineType == 3) {
+        if (_qtyPerCartonController.text.isEmpty || (int.tryParse(_qtyPerCartonController.text) ?? 0) <= 0) {
+          _qtyPerCartonController.text = '12';
+        }
+        _unitController.text = 'علبة';
+        if ((double.tryParse(_unitSellingPriceController.text) ?? 0) > 0) {
+          final qC = _qtyPerCarton() > 0 ? _qtyPerCarton() : 12;
+          final uS = double.tryParse(_unitSellingPriceController.text) ?? 0;
+          final uP = double.tryParse(_unitPurchasePriceController.text) ?? (uS * 0.8);
+          _cartonSellingPriceController.text = UnitConverter.formatPrice(uS * qC);
+          _cartonPurchasePriceController.text = UnitConverter.formatPrice(uP * qC);
+        } else {
+          _recalculateFromCarton(updateBoth: true);
+        }
+      } else if (_medicineType == 4) {
+        if (_qtyPerCartonController.text.isEmpty || (int.tryParse(_qtyPerCartonController.text) ?? 0) <= 0) {
+          _qtyPerCartonController.text = '100';
+        }
+        _unitController.text = 'حبة';
+        if ((double.tryParse(_unitSellingPriceController.text) ?? 0) > 0) {
+          final qC = _qtyPerCarton() > 0 ? _qtyPerCarton() : 100;
+          final uS = double.tryParse(_unitSellingPriceController.text) ?? 0;
+          final uP = double.tryParse(_unitPurchasePriceController.text) ?? (uS * 0.8);
+          _cartonSellingPriceController.text = UnitConverter.formatPrice(uS * qC);
+          _cartonPurchasePriceController.text = UnitConverter.formatPrice(uP * qC);
+        } else {
+          _recalculateFromCarton(updateBoth: true);
+        }
+      } else {
+        // نوع 0: مراهم وأخرى
+        if (_unitController.text.trim().isEmpty || _unitController.text == 'حبة' || _unitController.text == 'حبة (إبرة)') {
+          _unitController.text = widget.existing?.unit.isNotEmpty == true ? widget.existing!.unit : 'علبة';
+        }
+      }
+      _syncStockBreakdownOnPackingChange();
+    });
   }
 
   @override
@@ -212,6 +496,11 @@ class _MedicineFormScreenState extends ConsumerState<MedicineFormScreen> {
     _qtyPerCartonController.dispose();
     _qtyPerPackController.dispose();
     _qtyPerStripController.dispose();
+    _stockCartonsController.dispose();
+    _stockPacksController.dispose();
+    _stockStripsController.dispose();
+    _stockPillsController.dispose();
+    _batchNumberController.dispose();
     _reorderLevelController.dispose();
     _reserve1Controller.dispose();
     _reserve2Controller.dispose();
@@ -232,39 +521,107 @@ class _MedicineFormScreenState extends ConsumerState<MedicineFormScreen> {
       _sellingError = result.sellingPriceError;
       _reorderError = result.reorderLevelError;
     });
-    if (!result.isValid) return;
+    if (!result.isValid) {
+      final firstMsg = result.nameError ??
+          result.sellingPriceError ??
+          result.purchasePriceError ??
+          result.reorderLevelError ??
+          'يرجى مراجعة البيانات المدخلة';
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(backgroundColor: Colors.red, content: Text(firstMsg)),
+      );
+      return;
+    }
 
     setState(() => _isSaving = true);
 
+    final unitPurchase = double.parse(_unitPurchasePriceController.text);
+    final unitSelling = double.parse(_unitSellingPriceController.text);
+
+    final int? qCarton = (_medicineType == 1 || _medicineType == 2 || _medicineType == 3 || _medicineType == 4)
+        ? _qtyPerCartonOrNull()
+        : null;
+    final int qPack = (_medicineType == 1 || _medicineType == 2) ? _qtyPerPack() : 1;
+    final int qStrip = (_medicineType == 1) ? _qtyPerStrip() : 1;
+
+    final double? cartonPurchase =
+        (qCarton != null && qCarton > 0) ? double.tryParse(_cartonPurchasePriceController.text) : null;
+    final double? cartonSelling =
+        (qCarton != null && qCarton > 0) ? double.tryParse(_cartonSellingPriceController.text) : null;
+    final double? packPurchase =
+        (_medicineType == 1 || _medicineType == 2) ? double.tryParse(_packPurchasePriceController.text) : null;
+    final double? packSelling =
+        (_medicineType == 1 || _medicineType == 2) ? double.tryParse(_packSellingPriceController.text) : null;
+    final double? stripPurchase =
+        (_medicineType == 1) ? double.tryParse(_stripPurchasePriceController.text) : null;
+    final double? stripSelling =
+        (_medicineType == 1) ? double.tryParse(_stripSellingPriceController.text) : null;
+
     final bool ok;
     if (_isEditMode) {
-      ok = await ref.read(medicinesNotifierProvider.notifier).updateMedicine(
-            widget.existing!.copyWith(
-              nameAr: _nameController.text,
-              nameEn: _nameEnController.text.isEmpty ? null : _nameEnController.text,
-              nameScientific: _scientificController.text.isEmpty ? null : _scientificController.text,
-              categoryId: _categoryId,
-              companyId: _companyId,
-              supplierId: _supplierId,
-              unit: _unitController.text,
-              purchasePrice: double.parse(_unitPurchasePriceController.text),
-              sellingPrice: double.parse(_unitSellingPriceController.text),
-              qtyPerCarton: int.tryParse(_qtyPerCartonController.text),
-              qtyPerPack: int.tryParse(_qtyPerPackController.text),
-              qtyPerStrip: int.tryParse(_qtyPerStripController.text),
-              cartonPurchasePrice: double.tryParse(_cartonPurchasePriceController.text),
-              cartonSellingPrice: double.tryParse(_cartonSellingPriceController.text),
-              packPurchasePrice: double.tryParse(_packPurchasePriceController.text),
-              packSellingPrice: double.tryParse(_packSellingPriceController.text),
-              stripPurchasePrice: double.tryParse(_stripPurchasePriceController.text),
-              stripSellingPrice: double.tryParse(_stripSellingPriceController.text),
-              reorderLevel: int.parse(_reorderLevelController.text),
-              reserveField1: _reserve1Controller.text,
-              reserveField2: _reserve2Controller.text,
-              reserveField3: _reserve3Controller.text,
-              medicineType: _medicineType,
-            ),
-          );
+      final existing = widget.existing!;
+      final updatedEntity = MedicineEntity(
+        id: existing.id,
+        nameAr: _nameController.text.trim(),
+        nameEn: _nameEnController.text.trim().isEmpty ? null : _nameEnController.text.trim(),
+        nameScientific: _scientificController.text.trim().isEmpty ? null : _scientificController.text.trim(),
+        categoryId: _categoryId,
+        categoryName: existing.categoryName,
+        companyId: _companyId,
+        companyName: existing.companyName,
+        supplierId: _supplierId,
+        supplierName: existing.supplierName,
+        sku: existing.sku,
+        barcode: existing.barcode,
+        unit: _unitController.text.trim().isEmpty ? 'حبة' : _unitController.text.trim(),
+        purchasePrice: unitPurchase,
+        sellingPrice: unitSelling,
+        qtyPerPack: qPack,
+        qtyPerStrip: qStrip,
+        qtyPerCarton: qCarton,
+        packPurchasePrice: packPurchase,
+        packSellingPrice: packSelling,
+        stripPurchasePrice: stripPurchase,
+        stripSellingPrice: stripSelling,
+        cartonPurchasePrice: cartonPurchase,
+        cartonSellingPrice: cartonSelling,
+        reorderLevel: int.parse(_reorderLevelController.text),
+        isActive: existing.isActive,
+        reserveField1: _reserve1Controller.text.trim().isEmpty ? null : _reserve1Controller.text.trim(),
+        reserveField2: _reserve2Controller.text.trim().isEmpty ? null : _reserve2Controller.text.trim(),
+        reserveField3: _reserve3Controller.text.trim().isEmpty ? null : _reserve3Controller.text.trim(),
+        medicineType: _medicineType,
+      );
+
+      ok = await ref.read(medicinesNotifierProvider.notifier).updateMedicine(updatedEntity);
+
+      // تحديث كمية وبيانات الدفعة في المخزون عند الفتح من المخزون
+      final stock = widget.stockContext;
+      if (ok && stock != null && stock.batchId != null) {
+        final currentUser = ref.read(authNotifierProvider).user;
+        final canEditInventory = currentUser?.can(AppPermission.editInventory) ?? false;
+        final canEditPrice = currentUser?.can(AppPermission.editPrices) ?? false;
+
+        final newQty = _userEditedStockQty ? _computedStockTotal : stock.totalQuantity;
+        final newBatchNumber = _batchNumberController.text.trim().isEmpty ? null : _batchNumberController.text.trim();
+        final qtyChanged = canEditInventory && newQty != stock.totalQuantity;
+        final metaChanged = canEditInventory &&
+            (_batchExpiryDate != stock.expiryDate || newBatchNumber != stock.batchNumber);
+        final batchCostMismatch = canEditPrice &&
+            (stock.batchPurchasePrice == null || (stock.batchPurchasePrice! - unitPurchase).abs() > 0.01);
+
+        if (qtyChanged || metaChanged || batchCostMismatch) {
+          await ref.read(inventoryNotifierProvider.notifier).updateBatchDetails(
+                batchId: stock.batchId!,
+                medicineId: stock.medicineId,
+                newQuantity: qtyChanged ? newQty : stock.totalQuantity,
+                expiryDate: canEditInventory ? _batchExpiryDate : stock.expiryDate,
+                batchNumber: canEditInventory ? newBatchNumber : stock.batchNumber,
+                purchasePrice: canEditPrice ? unitPurchase : stock.batchPurchasePrice,
+                userId: currentUser?.id,
+              );
+        }
+      }
     } else {
       ok = await ref.read(medicinesNotifierProvider.notifier).addMedicine(
             nameAr: _nameController.text,
@@ -274,17 +631,17 @@ class _MedicineFormScreenState extends ConsumerState<MedicineFormScreen> {
             companyId: _companyId,
             supplierId: _supplierId,
             unit: _unitController.text,
-            purchasePrice: double.parse(_unitPurchasePriceController.text),
-            sellingPrice: double.parse(_unitSellingPriceController.text),
-            qtyPerCarton: int.tryParse(_qtyPerCartonController.text),
-            qtyPerPack: int.tryParse(_qtyPerPackController.text),
-            qtyPerStrip: int.tryParse(_qtyPerStripController.text),
-            cartonPurchasePrice: double.tryParse(_cartonPurchasePriceController.text),
-            cartonSellingPrice: double.tryParse(_cartonSellingPriceController.text),
-            packPurchasePrice: double.tryParse(_packPurchasePriceController.text),
-            packSellingPrice: double.tryParse(_packSellingPriceController.text),
-            stripPurchasePrice: double.tryParse(_stripPurchasePriceController.text),
-            stripSellingPrice: double.tryParse(_stripSellingPriceController.text),
+            purchasePrice: unitPurchase,
+            sellingPrice: unitSelling,
+            qtyPerCarton: qCarton,
+            qtyPerPack: qPack,
+            qtyPerStrip: qStrip,
+            cartonPurchasePrice: cartonPurchase,
+            cartonSellingPrice: cartonSelling,
+            packPurchasePrice: packPurchase,
+            packSellingPrice: packSelling,
+            stripPurchasePrice: stripPurchase,
+            stripSellingPrice: stripSelling,
             reorderLevel: int.parse(_reorderLevelController.text),
             reserveField1: _reserve1Controller.text,
             reserveField2: _reserve2Controller.text,
@@ -305,6 +662,7 @@ class _MedicineFormScreenState extends ConsumerState<MedicineFormScreen> {
     final currentUser = ref.watch(authNotifierProvider).user;
 
     final canEditPrice = !_isEditMode || (currentUser?.can(AppPermission.editPrices) ?? false);
+    final canEditInventory = currentUser?.can(AppPermission.editInventory) ?? false;
 
     return Directionality(
       textDirection: TextDirection.rtl,
@@ -387,7 +745,7 @@ class _MedicineFormScreenState extends ConsumerState<MedicineFormScreen> {
                   ],
                 ),
               ),
-              
+
               const SizedBox(height: 24),
               const Text('2. تصنيف وشكل الدواء:', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
               const SizedBox(height: 12),
@@ -400,32 +758,11 @@ class _MedicineFormScreenState extends ConsumerState<MedicineFormScreen> {
                   ButtonSegment(value: 0, label: Text('مراهم وأخرى'), icon: Icon(Icons.more_horiz)),
                 ],
                 selected: {_medicineType},
-                onSelectionChanged: (newSet) {
-                  setState(() {
-                    _medicineType = newSet.first;
-                    if (_medicineType == 2) {
-                      if (_qtyPerPackController.text == '1' || _qtyPerPackController.text.isEmpty) {
-                        _qtyPerPackController.text = '5';
-                      }
-                      if (_qtyPerCartonController.text.isEmpty) {
-                        _qtyPerCartonController.text = '10';
-                      }
-                    } else if (_medicineType == 3) {
-                      if (_qtyPerCartonController.text.isEmpty) {
-                        _qtyPerCartonController.text = '12';
-                      }
-                    } else if (_medicineType == 4) {
-                      if (_qtyPerCartonController.text.isEmpty) {
-                        _qtyPerCartonController.text = '100';
-                      }
-                    }
-                    _recalculatePrices();
-                  });
-                },
+                onSelectionChanged: (newSet) => _onMedicineTypeChanged(newSet.first),
               ),
 
               const SizedBox(height: 24),
-              const Text('3. التعبئة والتسعير (محاسبة ذكية تلقائية):', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
+              const Text('3. التعبئة والتسعير (محاسبة ذكية تلقائية متطابقة):', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
               const SizedBox(height: 12),
               Container(
                 padding: const EdgeInsets.all(16),
@@ -454,7 +791,7 @@ class _MedicineFormScreenState extends ConsumerState<MedicineFormScreen> {
                               controller: _qtyPerPackController,
                               keyboardType: TextInputType.number,
                               decoration: const InputDecoration(labelText: 'كم شريط داخل الباكت؟', border: OutlineInputBorder(), isDense: true),
-                              onChanged: (_) => _recalculatePrices(),
+                              onChanged: (_) => _recalculateFromPack(),
                             ),
                           ),
                           const SizedBox(width: 12),
@@ -463,7 +800,7 @@ class _MedicineFormScreenState extends ConsumerState<MedicineFormScreen> {
                               controller: _qtyPerStripController,
                               keyboardType: TextInputType.number,
                               decoration: const InputDecoration(labelText: 'كم حبة داخل الشريط؟', border: OutlineInputBorder(), isDense: true),
-                              onChanged: (_) => _recalculatePrices(),
+                              onChanged: (_) => _recalculateFromPack(),
                             ),
                           ),
                           const SizedBox(width: 12),
@@ -472,7 +809,7 @@ class _MedicineFormScreenState extends ConsumerState<MedicineFormScreen> {
                               controller: _qtyPerCartonController,
                               keyboardType: TextInputType.number,
                               decoration: const InputDecoration(labelText: 'كم باكت داخل الكرتون؟ (اختياري)', border: OutlineInputBorder(), isDense: true),
-                              onChanged: (_) => _recalculatePrices(),
+                              onChanged: (_) => _recalculateFromPack(),
                             ),
                           ),
                         ],
@@ -486,7 +823,7 @@ class _MedicineFormScreenState extends ConsumerState<MedicineFormScreen> {
                               enabled: canEditPrice,
                               keyboardType: const TextInputType.numberWithOptions(decimal: true),
                               decoration: const InputDecoration(labelText: 'سعر شراء الباكت', border: OutlineInputBorder(), isDense: true, suffixText: 'ر.ي'),
-                              onChanged: (_) => _recalculatePrices(),
+                              onChanged: (_) => _recalculateFromPack(),
                             ),
                           ),
                           const SizedBox(width: 12),
@@ -496,7 +833,7 @@ class _MedicineFormScreenState extends ConsumerState<MedicineFormScreen> {
                               enabled: canEditPrice,
                               keyboardType: const TextInputType.numberWithOptions(decimal: true),
                               decoration: const InputDecoration(labelText: 'سعر بيع الباكت', border: OutlineInputBorder(), isDense: true, suffixText: 'ر.ي'),
-                              onChanged: (_) => _recalculatePrices(),
+                              onChanged: (_) => _recalculateFromPack(),
                             ),
                           ),
                         ],
@@ -510,6 +847,7 @@ class _MedicineFormScreenState extends ConsumerState<MedicineFormScreen> {
                               enabled: canEditPrice,
                               keyboardType: const TextInputType.numberWithOptions(decimal: true),
                               decoration: const InputDecoration(labelText: 'سعر بيع الشريط (تلقائي)', border: OutlineInputBorder(), isDense: true, suffixText: 'ر.ي'),
+                              onChanged: (_) => _recalculateFromStrip(isPurchase: false),
                             ),
                           ),
                           const SizedBox(width: 12),
@@ -518,11 +856,74 @@ class _MedicineFormScreenState extends ConsumerState<MedicineFormScreen> {
                               controller: _unitSellingPriceController,
                               enabled: canEditPrice,
                               keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                              decoration: const InputDecoration(labelText: 'سعر بيع الحبة (تلقائي)', border: OutlineInputBorder(), isDense: true, suffixText: 'ر.ي'),
+                              decoration: InputDecoration(
+                                labelText: 'سعر بيع الحبة (تلقائي)',
+                                errorText: _sellingError,
+                                border: const OutlineInputBorder(),
+                                isDense: true,
+                                suffixText: 'ر.ي',
+                              ),
+                              onChanged: (_) => _recalculateFromUnit(isPurchase: false),
                             ),
                           ),
                         ],
                       ),
+                      const SizedBox(height: 12),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: TextField(
+                              controller: _stripPurchasePriceController,
+                              enabled: canEditPrice,
+                              keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                              decoration: const InputDecoration(labelText: 'سعر شراء الشريط (تلقائي)', border: OutlineInputBorder(), isDense: true, suffixText: 'ر.ي'),
+                              onChanged: (_) => _recalculateFromStrip(isPurchase: true),
+                            ),
+                          ),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: TextField(
+                              controller: _unitPurchasePriceController,
+                              enabled: canEditPrice,
+                              keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                              decoration: InputDecoration(
+                                labelText: 'سعر شراء الحبة (تلقائي)',
+                                errorText: _purchaseError,
+                                border: const OutlineInputBorder(),
+                                isDense: true,
+                                suffixText: 'ر.ي',
+                              ),
+                              onChanged: (_) => _recalculateFromUnit(isPurchase: true),
+                            ),
+                          ),
+                        ],
+                      ),
+                      if (_qtyPerCarton() > 0) ...[
+                        const SizedBox(height: 12),
+                        Row(
+                          children: [
+                            Expanded(
+                              child: TextField(
+                                controller: _cartonPurchasePriceController,
+                                enabled: canEditPrice,
+                                keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                                decoration: const InputDecoration(labelText: 'سعر شراء الكرتون (تلقائي)', border: OutlineInputBorder(), isDense: true, suffixText: 'ر.ي'),
+                                onChanged: (_) => _recalculateFromCarton(updateBoth: true),
+                              ),
+                            ),
+                            const SizedBox(width: 12),
+                            Expanded(
+                              child: TextField(
+                                controller: _cartonSellingPriceController,
+                                enabled: canEditPrice,
+                                keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                                decoration: const InputDecoration(labelText: 'سعر بيع الكرتون (تلقائي)', border: OutlineInputBorder(), isDense: true, suffixText: 'ر.ي'),
+                                onChanged: (_) => _recalculateFromCarton(),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
                     ],
 
                     // 2. واجهة الإبر والحقن (2): كرتون + باكت + حبة إبرة
@@ -534,7 +935,7 @@ class _MedicineFormScreenState extends ConsumerState<MedicineFormScreen> {
                               controller: _qtyPerCartonController,
                               keyboardType: TextInputType.number,
                               decoration: const InputDecoration(labelText: 'كم باكت داخل الكرتون؟', border: OutlineInputBorder(), isDense: true),
-                              onChanged: (_) => _recalculatePrices(),
+                              onChanged: (_) => _recalculateFromPack(),
                             ),
                           ),
                           const SizedBox(width: 12),
@@ -543,7 +944,7 @@ class _MedicineFormScreenState extends ConsumerState<MedicineFormScreen> {
                               controller: _qtyPerPackController,
                               keyboardType: TextInputType.number,
                               decoration: const InputDecoration(labelText: 'كم حبة/إبرة داخل الباكت؟', border: OutlineInputBorder(), isDense: true),
-                              onChanged: (_) => _recalculatePrices(),
+                              onChanged: (_) => _recalculateFromPack(),
                             ),
                           ),
                         ],
@@ -557,7 +958,7 @@ class _MedicineFormScreenState extends ConsumerState<MedicineFormScreen> {
                               enabled: canEditPrice,
                               keyboardType: const TextInputType.numberWithOptions(decimal: true),
                               decoration: const InputDecoration(labelText: 'سعر شراء الباكت', border: OutlineInputBorder(), isDense: true, suffixText: 'ر.ي'),
-                              onChanged: (_) => _recalculatePrices(),
+                              onChanged: (_) => _recalculateFromPack(),
                             ),
                           ),
                           const SizedBox(width: 12),
@@ -567,7 +968,7 @@ class _MedicineFormScreenState extends ConsumerState<MedicineFormScreen> {
                               enabled: canEditPrice,
                               keyboardType: const TextInputType.numberWithOptions(decimal: true),
                               decoration: const InputDecoration(labelText: 'سعر بيع الباكت', border: OutlineInputBorder(), isDense: true, suffixText: 'ر.ي'),
-                              onChanged: (_) => _recalculatePrices(),
+                              onChanged: (_) => _recalculateFromPack(),
                             ),
                           ),
                         ],
@@ -577,10 +978,47 @@ class _MedicineFormScreenState extends ConsumerState<MedicineFormScreen> {
                         children: [
                           Expanded(
                             child: TextField(
+                              controller: _unitPurchasePriceController,
+                              enabled: canEditPrice,
+                              keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                              decoration: InputDecoration(
+                                labelText: 'سعر شراء الحبة/الإبرة (تلقائي)',
+                                errorText: _purchaseError,
+                                border: const OutlineInputBorder(),
+                                isDense: true,
+                                suffixText: 'ر.ي',
+                              ),
+                              onChanged: (_) => _recalculateFromUnit(isPurchase: true),
+                            ),
+                          ),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: TextField(
                               controller: _unitSellingPriceController,
                               enabled: canEditPrice,
                               keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                              decoration: const InputDecoration(labelText: 'سعر بيع الحبة (الإبرة) تلقائي', border: OutlineInputBorder(), isDense: true, suffixText: 'ر.ي'),
+                              decoration: InputDecoration(
+                                labelText: 'سعر بيع الحبة/الإبرة (تلقائي)',
+                                errorText: _sellingError,
+                                border: const OutlineInputBorder(),
+                                isDense: true,
+                                suffixText: 'ر.ي',
+                              ),
+                              onChanged: (_) => _recalculateFromUnit(isPurchase: false),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 12),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: TextField(
+                              controller: _cartonPurchasePriceController,
+                              enabled: canEditPrice,
+                              keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                              decoration: const InputDecoration(labelText: 'سعر شراء الكرتون (تلقائي)', border: OutlineInputBorder(), isDense: true, suffixText: 'ر.ي'),
+                              onChanged: (_) => _recalculateFromCarton(updateBoth: true),
                             ),
                           ),
                           const SizedBox(width: 12),
@@ -590,6 +1028,7 @@ class _MedicineFormScreenState extends ConsumerState<MedicineFormScreen> {
                               enabled: canEditPrice,
                               keyboardType: const TextInputType.numberWithOptions(decimal: true),
                               decoration: const InputDecoration(labelText: 'سعر بيع الكرتون (تلقائي)', border: OutlineInputBorder(), isDense: true, suffixText: 'ر.ي'),
+                              onChanged: (_) => _recalculateFromCarton(),
                             ),
                           ),
                         ],
@@ -605,7 +1044,7 @@ class _MedicineFormScreenState extends ConsumerState<MedicineFormScreen> {
                               controller: _qtyPerCartonController,
                               keyboardType: TextInputType.number,
                               decoration: const InputDecoration(labelText: 'كم علبة/زجاجة داخل الكرتون؟', border: OutlineInputBorder(), isDense: true),
-                              onChanged: (_) => _recalculatePrices(),
+                              onChanged: (_) => _recalculateFromCarton(updateBoth: true),
                             ),
                           ),
                         ],
@@ -619,7 +1058,7 @@ class _MedicineFormScreenState extends ConsumerState<MedicineFormScreen> {
                               enabled: canEditPrice,
                               keyboardType: const TextInputType.numberWithOptions(decimal: true),
                               decoration: const InputDecoration(labelText: 'سعر شراء الكرتون', border: OutlineInputBorder(), isDense: true, suffixText: 'ر.ي'),
-                              onChanged: (_) => _recalculatePrices(),
+                              onChanged: (_) => _recalculateFromCarton(updateBoth: true),
                             ),
                           ),
                           const SizedBox(width: 12),
@@ -629,7 +1068,7 @@ class _MedicineFormScreenState extends ConsumerState<MedicineFormScreen> {
                               enabled: canEditPrice,
                               keyboardType: const TextInputType.numberWithOptions(decimal: true),
                               decoration: const InputDecoration(labelText: 'سعر بيع الكرتون', border: OutlineInputBorder(), isDense: true, suffixText: 'ر.ي'),
-                              onChanged: (_) => _recalculatePrices(),
+                              onChanged: (_) => _recalculateFromCarton(),
                             ),
                           ),
                         ],
@@ -642,7 +1081,14 @@ class _MedicineFormScreenState extends ConsumerState<MedicineFormScreen> {
                               controller: _unitPurchasePriceController,
                               enabled: canEditPrice,
                               keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                              decoration: const InputDecoration(labelText: 'سعر شراء العلبة (تلقائي)', border: OutlineInputBorder(), isDense: true, suffixText: 'ر.ي'),
+                              decoration: InputDecoration(
+                                labelText: 'سعر شراء العلبة (تلقائي)',
+                                errorText: _purchaseError,
+                                border: const OutlineInputBorder(),
+                                isDense: true,
+                                suffixText: 'ر.ي',
+                              ),
+                              onChanged: (_) => _recalculateFromUnit(isPurchase: true),
                             ),
                           ),
                           const SizedBox(width: 12),
@@ -651,7 +1097,14 @@ class _MedicineFormScreenState extends ConsumerState<MedicineFormScreen> {
                               controller: _unitSellingPriceController,
                               enabled: canEditPrice,
                               keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                              decoration: const InputDecoration(labelText: 'سعر بيع العلبة (تلقائي)', border: OutlineInputBorder(), isDense: true, suffixText: 'ر.ي'),
+                              decoration: InputDecoration(
+                                labelText: 'سعر بيع العلبة (تلقائي)',
+                                errorText: _sellingError,
+                                border: const OutlineInputBorder(),
+                                isDense: true,
+                                suffixText: 'ر.ي',
+                              ),
+                              onChanged: (_) => _recalculateFromUnit(isPurchase: false),
                             ),
                           ),
                         ],
@@ -667,7 +1120,7 @@ class _MedicineFormScreenState extends ConsumerState<MedicineFormScreen> {
                               controller: _qtyPerCartonController,
                               keyboardType: TextInputType.number,
                               decoration: const InputDecoration(labelText: 'كم حبة داخل الكرتون؟', border: OutlineInputBorder(), isDense: true),
-                              onChanged: (_) => _recalculatePrices(),
+                              onChanged: (_) => _recalculateFromCarton(updateBoth: true),
                             ),
                           ),
                         ],
@@ -681,7 +1134,7 @@ class _MedicineFormScreenState extends ConsumerState<MedicineFormScreen> {
                               enabled: canEditPrice,
                               keyboardType: const TextInputType.numberWithOptions(decimal: true),
                               decoration: const InputDecoration(labelText: 'سعر شراء الكرتون', border: OutlineInputBorder(), isDense: true, suffixText: 'ر.ي'),
-                              onChanged: (_) => _recalculatePrices(),
+                              onChanged: (_) => _recalculateFromCarton(updateBoth: true),
                             ),
                           ),
                           const SizedBox(width: 12),
@@ -691,7 +1144,7 @@ class _MedicineFormScreenState extends ConsumerState<MedicineFormScreen> {
                               enabled: canEditPrice,
                               keyboardType: const TextInputType.numberWithOptions(decimal: true),
                               decoration: const InputDecoration(labelText: 'سعر بيع الكرتون', border: OutlineInputBorder(), isDense: true, suffixText: 'ر.ي'),
-                              onChanged: (_) => _recalculatePrices(),
+                              onChanged: (_) => _recalculateFromCarton(),
                             ),
                           ),
                         ],
@@ -704,7 +1157,14 @@ class _MedicineFormScreenState extends ConsumerState<MedicineFormScreen> {
                               controller: _unitPurchasePriceController,
                               enabled: canEditPrice,
                               keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                              decoration: const InputDecoration(labelText: 'سعر شراء الحبة (تلقائي)', border: OutlineInputBorder(), isDense: true, suffixText: 'ر.ي'),
+                              decoration: InputDecoration(
+                                labelText: 'سعر شراء الحبة (تلقائي)',
+                                errorText: _purchaseError,
+                                border: const OutlineInputBorder(),
+                                isDense: true,
+                                suffixText: 'ر.ي',
+                              ),
+                              onChanged: (_) => _recalculateFromUnit(isPurchase: true),
                             ),
                           ),
                           const SizedBox(width: 12),
@@ -713,7 +1173,14 @@ class _MedicineFormScreenState extends ConsumerState<MedicineFormScreen> {
                               controller: _unitSellingPriceController,
                               enabled: canEditPrice,
                               keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                              decoration: const InputDecoration(labelText: 'سعر بيع الحبة (تلقائي)', border: OutlineInputBorder(), isDense: true, suffixText: 'ر.ي'),
+                              decoration: InputDecoration(
+                                labelText: 'سعر بيع الحبة (تلقائي)',
+                                errorText: _sellingError,
+                                border: const OutlineInputBorder(),
+                                isDense: true,
+                                suffixText: 'ر.ي',
+                              ),
+                              onChanged: (_) => _recalculateFromUnit(isPurchase: false),
                             ),
                           ),
                         ],
@@ -726,10 +1193,23 @@ class _MedicineFormScreenState extends ConsumerState<MedicineFormScreen> {
                         children: [
                           Expanded(
                             child: TextField(
+                              controller: _unitController,
+                              decoration: const InputDecoration(labelText: 'اسم الوحدة (مثال: أنبوب / علبة)', border: OutlineInputBorder(), isDense: true),
+                            ),
+                          ),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: TextField(
                               controller: _unitPurchasePriceController,
                               enabled: canEditPrice,
                               keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                              decoration: const InputDecoration(labelText: 'سعر الشراء', border: OutlineInputBorder(), isDense: true, suffixText: 'ر.ي'),
+                              decoration: InputDecoration(
+                                labelText: 'سعر الشراء',
+                                errorText: _purchaseError,
+                                border: const OutlineInputBorder(),
+                                isDense: true,
+                                suffixText: 'ر.ي',
+                              ),
                             ),
                           ),
                           const SizedBox(width: 12),
@@ -738,7 +1218,13 @@ class _MedicineFormScreenState extends ConsumerState<MedicineFormScreen> {
                               controller: _unitSellingPriceController,
                               enabled: canEditPrice,
                               keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                              decoration: const InputDecoration(labelText: 'سعر البيع', border: OutlineInputBorder(), isDense: true, suffixText: 'ر.ي'),
+                              decoration: InputDecoration(
+                                labelText: 'سعر البيع',
+                                errorText: _sellingError,
+                                border: const OutlineInputBorder(),
+                                isDense: true,
+                                suffixText: 'ر.ي',
+                              ),
                             ),
                           ),
                         ],
@@ -748,8 +1234,165 @@ class _MedicineFormScreenState extends ConsumerState<MedicineFormScreen> {
                 ),
               ),
 
+              // قسم كمية وبيانات الدفعة بالمخزون (يظهر عند الفتح من المخزون لضمان التطابق التام)
+              if (_hasStockContext) ...[
+                const SizedBox(height: 24),
+                const Text('4. كمية الدفعة وتفاصيلها بالمخزون (متطابقة لحظياً):', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
+                const SizedBox(height: 12),
+                Container(
+                  padding: const EdgeInsets.all(16),
+                  decoration: BoxDecoration(
+                    color: Colors.white,
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: Colors.blue.shade200),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      if (!canEditInventory)
+                        const Padding(
+                          padding: EdgeInsets.only(bottom: 12),
+                          child: Text(
+                            'تعديل الكميات يتطلب صلاحية "تعديل المخزون" - للعرض فقط',
+                            style: TextStyle(color: Colors.orange, fontSize: 12, fontWeight: FontWeight.bold),
+                          ),
+                        ),
+                      Container(
+                        width: double.infinity,
+                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                        decoration: BoxDecoration(
+                          color: Colors.blue.shade50,
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        child: Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            Text(
+                              'الرصيد الفعلي المعروض بالمخزون: ${UnitConverter.formatQuantity(
+                                totalPills: _userEditedStockQty ? _computedStockTotal : widget.stockContext!.totalQuantity,
+                                qtyPerCarton: _qtyPerCartonOrNull(),
+                                qtyPerPack: _qtyPerPack(),
+                                qtyPerStrip: _qtyPerStrip(),
+                                medicineType: _medicineType,
+                              )}',
+                              style: TextStyle(fontWeight: FontWeight.bold, color: Colors.blue.shade900),
+                            ),
+                            Text(
+                              'الإجمالي: ${_userEditedStockQty ? _computedStockTotal : widget.stockContext!.totalQuantity} ${_unitController.text}',
+                              style: TextStyle(fontWeight: FontWeight.bold, color: Colors.indigo.shade800),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: 14),
+                      Row(
+                        children: [
+                          if (_medicineType == 2 || _medicineType == 3 || _medicineType == 4 || (_medicineType == 1 && _qtyPerCarton() > 0))
+                            Expanded(
+                              child: Padding(
+                                padding: const EdgeInsets.only(left: 8),
+                                child: TextField(
+                                  controller: _stockCartonsController,
+                                  enabled: canEditInventory,
+                                  keyboardType: TextInputType.number,
+                                  decoration: const InputDecoration(labelText: 'عدد الكراتين', border: OutlineInputBorder(), isDense: true),
+                                  onChanged: (_) => setState(() => _userEditedStockQty = true),
+                                ),
+                              ),
+                            ),
+                          if (_medicineType == 1 || _medicineType == 2)
+                            Expanded(
+                              child: Padding(
+                                padding: const EdgeInsets.only(left: 8),
+                                child: TextField(
+                                  controller: _stockPacksController,
+                                  enabled: canEditInventory,
+                                  keyboardType: TextInputType.number,
+                                  decoration: const InputDecoration(labelText: 'عدد البواكت', border: OutlineInputBorder(), isDense: true),
+                                  onChanged: (_) => setState(() => _userEditedStockQty = true),
+                                ),
+                              ),
+                            ),
+                          if (_medicineType == 1)
+                            Expanded(
+                              child: Padding(
+                                padding: const EdgeInsets.only(left: 8),
+                                child: TextField(
+                                  controller: _stockStripsController,
+                                  enabled: canEditInventory,
+                                  keyboardType: TextInputType.number,
+                                  decoration: const InputDecoration(labelText: 'عدد الأشرطة', border: OutlineInputBorder(), isDense: true),
+                                  onChanged: (_) => setState(() => _userEditedStockQty = true),
+                                ),
+                              ),
+                            ),
+                          Expanded(
+                            child: TextField(
+                              controller: _stockPillsController,
+                              enabled: canEditInventory,
+                              keyboardType: TextInputType.number,
+                              decoration: InputDecoration(
+                                labelText: _medicineType == 3
+                                    ? 'عدد العلب'
+                                    : (_medicineType == 2
+                                        ? 'عدد الإبر الفردية'
+                                        : (_medicineType == 0 ? 'الكمية (${_unitController.text})' : 'عدد الحبات الفردية')),
+                                border: const OutlineInputBorder(),
+                                isDense: true,
+                              ),
+                              onChanged: (_) => setState(() => _userEditedStockQty = true),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 12),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: TextField(
+                              controller: _batchNumberController,
+                              enabled: canEditInventory,
+                              decoration: const InputDecoration(labelText: 'رقم التشغيلة (Batch No)', border: OutlineInputBorder(), isDense: true),
+                            ),
+                          ),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: InkWell(
+                              onTap: !canEditInventory
+                                  ? null
+                                  : () async {
+                                      final picked = await showDatePicker(
+                                        context: context,
+                                        initialDate: _batchExpiryDate ?? DateTime.now().add(const Duration(days: 365)),
+                                        firstDate: DateTime(2020),
+                                        lastDate: DateTime(2100),
+                                      );
+                                      if (picked != null) {
+                                        setState(() => _batchExpiryDate = picked);
+                                      }
+                                    },
+                              child: InputDecorator(
+                                decoration: const InputDecoration(
+                                  labelText: 'تاريخ انتهاء الصلاحية',
+                                  border: OutlineInputBorder(),
+                                  isDense: true,
+                                  prefixIcon: Icon(Icons.calendar_today, size: 18),
+                                ),
+                                child: Text(
+                                  _batchExpiryDate != null ? DateFormat('yyyy-MM-dd').format(_batchExpiryDate!) : 'بدون تاريخ',
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+
               const SizedBox(height: 24),
-              const Text('4. إعدادات أخرى:', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
+              Text('${_hasStockContext ? "5" : "4"}. إعدادات أخرى:', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
               const SizedBox(height: 12),
               Container(
                 padding: const EdgeInsets.all(16),
@@ -782,7 +1425,7 @@ class _MedicineFormScreenState extends ConsumerState<MedicineFormScreen> {
               const SizedBox(height: 24),
               Row(
                 children: [
-                  const Text('5. الوصفة الطبية والجرعات السريرية المعتمدة:', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
+                  Text('${_hasStockContext ? "6" : "5"}. الوصفة الطبية والجرعات السريرية المعتمدة:', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
                   const Spacer(),
                   if (_isEditMode && widget.existing != null)
                     TextButton.icon(
@@ -872,4 +1515,3 @@ class _MedicineFormScreenState extends ConsumerState<MedicineFormScreen> {
     );
   }
 }
-

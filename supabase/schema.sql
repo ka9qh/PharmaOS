@@ -349,3 +349,151 @@ CREATE POLICY "Allow owner chat messages access to own pharmacy" ON public.owner
 CREATE POLICY "Allow stream frames access to own pharmacy" ON public.cloud_stream_frames FOR ALL USING (true);
 CREATE POLICY "Allow owner audit actions access to own pharmacy" ON public.owner_audit_actions FOR ALL USING (true);
 
+-- ============================================================================
+-- 19. التوسعات المحدثة (2026-12-01) للمبيعات والمشتريات والمرتجعات والورديات والكتالوج
+-- للتنفيذ الآمن على قواعد قائمة راجع أيضاً:
+-- supabase/migrations/20261201000000_full_realtime_sync_and_owner_tables.sql
+-- ============================================================================
+CREATE TABLE IF NOT EXISTS public.cloud_sale_items (
+    id BIGSERIAL PRIMARY KEY,
+    pharmacy_id BIGINT NOT NULL DEFAULT 2,
+    branch_id BIGINT NOT NULL DEFAULT 2,
+    invoice_number TEXT NOT NULL,
+    medicine_id BIGINT NOT NULL DEFAULT 0,
+    medicine_name TEXT NOT NULL,
+    barcode TEXT DEFAULT '',
+    quantity INTEGER NOT NULL DEFAULT 1,
+    unit TEXT DEFAULT 'حبة',
+    unit_price DOUBLE PRECISION NOT NULL DEFAULT 0,
+    total_price DOUBLE PRECISION NOT NULL DEFAULT 0,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS public.cloud_purchases (
+    id BIGSERIAL PRIMARY KEY,
+    pharmacy_id BIGINT NOT NULL DEFAULT 2,
+    branch_id BIGINT NOT NULL DEFAULT 2,
+    purchase_number TEXT NOT NULL,
+    supplier_id BIGINT,
+    supplier_name TEXT NOT NULL DEFAULT 'مورد',
+    supplier_invoice_ref TEXT DEFAULT '-',
+    total_amount DOUBLE PRECISION NOT NULL DEFAULT 0,
+    paid_amount DOUBLE PRECISION NOT NULL DEFAULT 0,
+    remaining_amount DOUBLE PRECISION NOT NULL DEFAULT 0,
+    items_count INTEGER NOT NULL DEFAULT 0,
+    status TEXT NOT NULL DEFAULT 'received',
+    notes TEXT DEFAULT '',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (pharmacy_id, branch_id, purchase_number)
+);
+
+CREATE TABLE IF NOT EXISTS public.cloud_purchase_items (
+    id BIGSERIAL PRIMARY KEY,
+    pharmacy_id BIGINT NOT NULL DEFAULT 2,
+    branch_id BIGINT NOT NULL DEFAULT 2,
+    purchase_number TEXT NOT NULL,
+    medicine_id BIGINT NOT NULL DEFAULT 0,
+    medicine_name TEXT NOT NULL,
+    batch_number TEXT DEFAULT '-',
+    expiry_date TEXT DEFAULT '-',
+    quantity INTEGER NOT NULL DEFAULT 0,
+    unit_cost DOUBLE PRECISION NOT NULL DEFAULT 0,
+    selling_price DOUBLE PRECISION NOT NULL DEFAULT 0,
+    total_cost DOUBLE PRECISION NOT NULL DEFAULT 0,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS public.cloud_returns (
+    id BIGSERIAL PRIMARY KEY,
+    pharmacy_id BIGINT NOT NULL DEFAULT 2,
+    branch_id BIGINT NOT NULL DEFAULT 2,
+    local_id BIGINT NOT NULL,
+    return_type TEXT NOT NULL DEFAULT 'مرتجع عميل',
+    reference_number TEXT NOT NULL DEFAULT '-',
+    customer_or_supplier TEXT DEFAULT '-',
+    medicine_name TEXT NOT NULL DEFAULT 'صنف',
+    quantity INTEGER NOT NULL DEFAULT 0,
+    total_amount DOUBLE PRECISION NOT NULL DEFAULT 0,
+    settlement_method TEXT DEFAULT 'refund',
+    payment_method TEXT DEFAULT 'نقدي',
+    reason TEXT DEFAULT '',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (pharmacy_id, branch_id, local_id)
+);
+
+CREATE TABLE IF NOT EXISTS public.cloud_shifts (
+    id BIGSERIAL PRIMARY KEY,
+    pharmacy_id BIGINT NOT NULL DEFAULT 2,
+    branch_id BIGINT NOT NULL DEFAULT 2,
+    shift_id TEXT NOT NULL,
+    shift_number INTEGER NOT NULL DEFAULT 0,
+    cashier_name TEXT NOT NULL DEFAULT 'الصندوق الرئيسي',
+    is_closed BOOLEAN NOT NULL DEFAULT false,
+    opening_cash DOUBLE PRECISION NOT NULL DEFAULT 0,
+    expected_cash_in_drawer DOUBLE PRECISION NOT NULL DEFAULT 0,
+    total_sales DOUBLE PRECISION NOT NULL DEFAULT 0,
+    cash_sales DOUBLE PRECISION NOT NULL DEFAULT 0,
+    wallet_sales DOUBLE PRECISION NOT NULL DEFAULT 0,
+    credit_sales DOUBLE PRECISION NOT NULL DEFAULT 0,
+    total_returns DOUBLE PRECISION NOT NULL DEFAULT 0,
+    total_expenses DOUBLE PRECISION NOT NULL DEFAULT 0,
+    started_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (pharmacy_id, branch_id, shift_id)
+);
+
+CREATE TABLE IF NOT EXISTS public.cloud_prescriptions (
+    id BIGSERIAL PRIMARY KEY,
+    pharmacy_id BIGINT NOT NULL DEFAULT 2,
+    branch_id BIGINT NOT NULL DEFAULT 2,
+    local_id BIGINT NOT NULL,
+    prescription_number TEXT NOT NULL,
+    customer_name TEXT DEFAULT 'مريض',
+    doctor_name TEXT DEFAULT '-',
+    doctor_specialty TEXT DEFAULT '',
+    diagnosis TEXT DEFAULT '',
+    notes TEXT DEFAULT '',
+    issue_date TIMESTAMPTZ NOT NULL DEFAULT now(),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (pharmacy_id, branch_id, local_id)
+);
+
+CREATE TABLE IF NOT EXISTS public.cloud_wallets (
+    id BIGSERIAL PRIMARY KEY,
+    pharmacy_id BIGINT NOT NULL DEFAULT 2,
+    branch_id BIGINT NOT NULL DEFAULT 2,
+    local_id BIGINT NOT NULL,
+    name TEXT NOT NULL,
+    is_active BOOLEAN NOT NULL DEFAULT true,
+    UNIQUE (pharmacy_id, branch_id, local_id)
+);
+
+CREATE TABLE IF NOT EXISTS public.cloud_wanted_items (
+    id BIGSERIAL PRIMARY KEY,
+    pharmacy_id BIGINT NOT NULL DEFAULT 2,
+    branch_id BIGINT NOT NULL DEFAULT 2,
+    local_id BIGINT NOT NULL,
+    medicine_name TEXT NOT NULL,
+    scientific_name TEXT DEFAULT '',
+    requested_qty INTEGER NOT NULL DEFAULT 1,
+    customer_name TEXT DEFAULT '',
+    customer_phone TEXT DEFAULT '',
+    notes TEXT DEFAULT '',
+    is_fulfilled BOOLEAN NOT NULL DEFAULT false,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (pharmacy_id, branch_id, local_id)
+);
+
+CREATE TABLE IF NOT EXISTS public.cloud_workers (
+    id BIGSERIAL PRIMARY KEY,
+    pharmacy_id BIGINT NOT NULL DEFAULT 2,
+    branch_id BIGINT NOT NULL DEFAULT 2,
+    local_id BIGINT NOT NULL,
+    name TEXT NOT NULL,
+    role TEXT DEFAULT 'صيدلي',
+    phone TEXT DEFAULT '',
+    base_salary DOUBLE PRECISION NOT NULL DEFAULT 0,
+    is_active BOOLEAN NOT NULL DEFAULT true,
+    UNIQUE (pharmacy_id, branch_id, local_id)
+);
+

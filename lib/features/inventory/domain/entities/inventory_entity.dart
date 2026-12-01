@@ -21,6 +21,7 @@ class StockSummary {
   final int? batchId;
   final String? batchNumber;
   final DateTime? expiryDate;
+  final double? batchPurchasePrice;
   final int? qtyPerPack;
   final int? qtyPerStrip;
   final int? qtyPerCarton;
@@ -53,6 +54,7 @@ class StockSummary {
     this.batchId,
     this.batchNumber,
     this.expiryDate,
+    this.batchPurchasePrice,
     this.qtyPerPack,
     this.qtyPerStrip,
     this.qtyPerCarton,
@@ -123,6 +125,7 @@ class StockSummary {
       batchId: batchId,
       batchNumber: batchNumber,
       expiryDate: expiryDate,
+      batchPurchasePrice: batchPurchasePrice,
       qtyPerPack: qtyPerPack,
       qtyPerStrip: qtyPerStrip,
       qtyPerCarton: qtyPerCarton,

@@ -53,8 +53,11 @@ class ReturnsRepositoryImpl implements ReturnsRepository {
       qtyPack: qtyPack,
       qtyStrip: qtyStrip,
       qtyPill: qtyPill,
+      settlementMethod: settlementMethod,
+      paymentMethod: paymentMethod,
+      walletId: walletId,
       reason: reason,
-      processedBy: null, // Since we removed it from interface, or we can inject AuthProvider. For now null.
+      processedBy: null,
     );
     await auditLogger.log(
       actionType: 'CUSTOMER_RETURN',
@@ -78,6 +81,9 @@ class ReturnsRepositoryImpl implements ReturnsRepository {
     await dataSource.processBulkCustomerReturn(
       saleId: saleId,
       returnQuantities: returnQuantities,
+      settlementMethod: settlementMethod,
+      paymentMethod: paymentMethod,
+      walletId: walletId,
       reason: reason,
       processedBy: null,
     );
@@ -111,6 +117,9 @@ class ReturnsRepositoryImpl implements ReturnsRepository {
       qtyPack: qtyPack,
       qtyStrip: qtyStrip,
       qtyPill: qtyPill,
+      settlementMethod: settlementMethod,
+      paymentMethod: paymentMethod,
+      walletId: walletId,
       reason: reason,
       processedBy: null,
     );

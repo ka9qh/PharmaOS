@@ -225,7 +225,7 @@ class _BulkReturnProcessDialogState extends State<_BulkReturnProcessDialog> {
     double total = 0;
     for (final item in widget.sale.items) {
       final qty = _returnQuantities[item.saleItemId] ?? 0;
-      total += qty * item.unitPrice;
+      total += qty * item.baseUnitRefundPrice;
     }
     return total;
   }
@@ -239,12 +239,18 @@ class _BulkReturnProcessDialogState extends State<_BulkReturnProcessDialog> {
     setState(() => _isProcessing = true);
     try {
       final repo = sl<ReturnsRepository>();
+      final firstItem = widget.sale.items.firstOrNull;
+      final origPayment = firstItem?.salePaymentMethod ?? 'نقدي';
+      final isCredit = origPayment == 'آجل';
+      final isWallet = origPayment == 'محفظة';
+
       await repo.processBulkCustomerReturn(
         saleId: widget.sale.saleId,
         returnQuantities: _returnQuantities,
         totalRefundAmount: _totalRefundAmount,
-        settlementMethod: 'نقدي',
-        paymentMethod: 'نقدي',
+        settlementMethod: isCredit ? 'deduction' : 'refund',
+        paymentMethod: isCredit ? 'آجل' : (isWallet ? 'محفظة' : 'نقدي'),
+        walletId: isWallet ? firstItem?.saleWalletId : null,
         reason: 'مرتجع عميل مباشر من نقطة البيع',
       );
 
@@ -298,7 +304,10 @@ class _BulkReturnProcessDialogState extends State<_BulkReturnProcessDialog> {
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
                               Text(item.medicineName, style: TextStyle(fontWeight: FontWeight.bold, decoration: isFullyReturned ? TextDecoration.lineThrough : null)),
-                              Text('السعر: ${item.unitPrice} | الكمية: ${item.originalQuantity} | مرتجع سابق: ${item.alreadyReturned}', style: const TextStyle(fontSize: 12, color: Colors.grey)),
+                              Text(
+                                'سعر الوحدة الصغرى: ${item.baseUnitRefundPrice.toStringAsFixed(2)} | الكمية: ${item.originalQuantity} | مرتجع سابق: ${item.alreadyReturned}',
+                                style: const TextStyle(fontSize: 12, color: Colors.grey),
+                              ),
                             ],
                           ),
                         ),

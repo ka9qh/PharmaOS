@@ -10,14 +10,26 @@ class SupplierLedgerDataSource {
   Future<List<LedgerEntryEntity>> getSupplierLedger(int supplierId, {DateTime? startDate, DateTime? endDate}) async {
     final List<LedgerEntryEntity> entries = [];
 
-    // 1. فواتير المشتريات (دائن / له) + الدفعات المسددة فورياً عند الشراء (مدين / عليه)
+    // 1. فواتير المشتريات (دائن / له) + الدفعات الفورية عند الشراء فقط
+    // (نطرح لاحقاً سندات vendorPayments المسجلة بعد الفواتير حتى لا يُخصم السداد مرتين)
     var purchasesQuery = _db.select(_db.purchases)
       ..where((t) => t.supplierId.equals(supplierId));
       
     if (startDate != null) purchasesQuery.where((t) => t.createdAt.isBiggerOrEqualValue(startDate));
     if (endDate != null) purchasesQuery.where((t) => t.createdAt.isSmallerOrEqualValue(endDate));
 
-    final purchases = await purchasesQuery.get();
+    var paymentsQuery = _db.select(_db.vendorPayments)
+      ..where((t) => t.supplierId.equals(supplierId));
+
+    if (startDate != null) paymentsQuery.where((t) => t.createdAt.isBiggerOrEqualValue(startDate));
+    if (endDate != null) paymentsQuery.where((t) => t.createdAt.isSmallerOrEqualValue(endDate));
+
+    final purchases = (await purchasesQuery.get())..sort((a, b) => a.createdAt.compareTo(b.createdAt));
+    final payments = (await paymentsQuery.get())..sort((a, b) => a.createdAt.compareTo(b.createdAt));
+
+    var remainingAllocatedVp = payments.fold<double>(0.0, (s, v) => s + v.amount);
+    final purchaseUpfrontEntries = <LedgerEntryEntity>[];
+
     for (final p in purchases) {
       // قيد الفاتورة الإجمالي
       entries.add(LedgerEntryEntity(
@@ -28,28 +40,33 @@ class SupplierLedgerDataSource {
         credit: p.totalAmount, // دائن (له)
         balance: 0.0,
       ));
+    }
 
-      // إذا تم دفع دفعة نقدية فورية عند الشراء
-      if (p.paidAmount > 0) {
-        entries.add(LedgerEntryEntity(
+    // استنزال الدفعات المستقلة من أحدث المبالغ المخصصة أو FIFO لحساب ما دُفع وقت الشراء فقط
+    for (final p in purchases) {
+      if (p.paidAmount <= 0) continue;
+      final vpAfterInvoice = payments
+          .where((v) => !v.createdAt.isBefore(p.createdAt))
+          .fold<double>(0.0, (s, v) => s + v.amount);
+      final deduct = (remainingAllocatedVp < vpAfterInvoice ? remainingAllocatedVp : vpAfterInvoice)
+          .clamp(0.0, p.paidAmount);
+      final upfrontCash = p.paidAmount - deduct;
+      remainingAllocatedVp -= deduct;
+
+      if (upfrontCash > 0.01) {
+        purchaseUpfrontEntries.add(LedgerEntryEntity(
           date: p.createdAt.add(const Duration(seconds: 1)),
-          description: 'سداد فوري لفاتورة #${p.purchaseNumber} (${p.paymentMethod ?? "نقدي"})',
+          description: 'سداد فوري لفاتورة #${p.purchaseNumber} (${p.paymentMethod})',
           referenceNumber: 'PAY-${p.purchaseNumber}',
-          debit: p.paidAmount, // مدين (عليه)
+          debit: upfrontCash, // مدين (عليه)
           credit: 0.0,
           balance: 0.0,
         ));
       }
     }
+    entries.addAll(purchaseUpfrontEntries);
 
     // 2. سندات السداد والدفع المستقلة (مدين / عليه)
-    var paymentsQuery = _db.select(_db.vendorPayments)
-      ..where((t) => t.supplierId.equals(supplierId));
-
-    if (startDate != null) paymentsQuery.where((t) => t.createdAt.isBiggerOrEqualValue(startDate));
-    if (endDate != null) paymentsQuery.where((t) => t.createdAt.isSmallerOrEqualValue(endDate));
-
-    final payments = await paymentsQuery.get();
     for (final pay in payments) {
       entries.add(LedgerEntryEntity(
         date: pay.createdAt,

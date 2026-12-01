@@ -242,7 +242,15 @@ class MedicinesRepositoryImpl implements MedicinesRepository {
   @override
   Future<bool> updateBarcode(int medicineId, String newBarcode, {bool forceOverride = false}) async {
     try {
+      final oldRow = await dataSource.getById(medicineId);
       await dataSource.updateBarcode(medicineId, newBarcode, forceOverride: forceOverride);
+      await auditLogger.log(
+        actionType: 'MEDICINE_BARCODE_CHANGED',
+        tableName: 'medicines',
+        recordId: medicineId.toString(),
+        oldValue: oldRow?.barcode ?? '',
+        newValue: newBarcode.trim(),
+      );
       return true;
     } catch (_) {
       return false;

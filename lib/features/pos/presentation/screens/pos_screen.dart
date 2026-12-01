@@ -21,6 +21,7 @@ import '../../../wallets/presentation/providers/wallets_provider.dart';
 import '../../../wallets/domain/entities/wallet_entity.dart';
 import '../../../wallets/presentation/widgets/wallets_management_widget.dart';
 import '../../../../core/di/service_locator.dart';
+import '../../../../core/utils/unit_converter.dart';
 import '../../../medicines/domain/repositories/medicines_repository.dart';
 import '../../../medicines/domain/entities/medicines_entity.dart';
 import '../../../inventory/domain/repositories/inventory_repository.dart';
@@ -30,6 +31,7 @@ import '../../../../core/widgets/floating_ai_assistant.dart';
 import '../../../../core/widgets/searchable_entity_picker.dart';
 import '../../../../core/database/app_database.dart';
 import 'dart:async';
+import 'package:shared_preferences/shared_preferences.dart';
 import '../../../doctors/presentation/providers/doctors_provider.dart';
 import '../../../prescriptions/presentation/providers/prescriptions_provider.dart';
 import '../../../prescriptions/presentation/screens/tele_consultation_dialog.dart';
@@ -61,16 +63,58 @@ class _PosScreenState extends ConsumerState<PosScreen> {
   DateTime _currentClock = DateTime.now();
   StreamSubscription? _clockSub;
 
+  double? _aiBtnLeft;
+  double? _aiBtnTop;
+  bool _isDraggingAiBtn = false;
+
+  static const _prefAiBtnLeft = 'pos_ai_btn_left';
+  static const _prefAiBtnTop = 'pos_ai_btn_top';
+
   @override
   void initState() {
     super.initState();
     _clockSub = OfficialDateTimeService.secondStream.listen((time) {
       if (mounted) setState(() => _currentClock = time);
     });
+    ShiftManagerService.activeShiftNotifier.addListener(_onActiveShiftChanged);
+    _loadAiButtonPosition();
     WidgetsBinding.instance.addPostFrameCallback((_) async {
-      ref.read(posNotifierProvider.notifier).refreshStats();
       await _checkAndPromptShift();
+      if (mounted) {
+        ref.read(posNotifierProvider.notifier).refreshStats();
+      }
     });
+  }
+
+  void _onActiveShiftChanged() {
+    if (!mounted) return;
+    setState(() {
+      _activeShift = ShiftManagerService.activeShiftNotifier.value;
+    });
+    ref.read(posNotifierProvider.notifier).refreshStats();
+  }
+
+  Future<void> _loadAiButtonPosition() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final savedLeft = prefs.getDouble(_prefAiBtnLeft);
+      final savedTop = prefs.getDouble(_prefAiBtnTop);
+      if (mounted && savedLeft != null && savedTop != null) {
+        setState(() {
+          _aiBtnLeft = savedLeft;
+          _aiBtnTop = savedTop;
+        });
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _saveAiButtonPosition() async {
+    if (_aiBtnLeft == null || _aiBtnTop == null) return;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setDouble(_prefAiBtnLeft, _aiBtnLeft!);
+      await prefs.setDouble(_prefAiBtnTop, _aiBtnTop!);
+    } catch (_) {}
   }
 
   Future<void> _checkAndPromptShift({bool forceDialog = false}) async {
@@ -95,6 +139,7 @@ class _PosScreenState extends ConsumerState<PosScreen> {
 
   @override
   void dispose() {
+    ShiftManagerService.activeShiftNotifier.removeListener(_onActiveShiftChanged);
     _clockSub?.cancel();
     _barcodeController.dispose();
     _barcodeFocusNode.dispose();
@@ -159,13 +204,18 @@ class _PosScreenState extends ConsumerState<PosScreen> {
     final barcode = value.trim();
     if (barcode.isEmpty) return;
 
-    final medicines = await sl<MedicinesRepository>().getAll(searchQuery: barcode);
-    final medicine = medicines.where((m) => m.barcode == barcode).firstOrNull ??
-        medicines.where((m) => m.sku == barcode).firstOrNull ??
-        medicines.firstOrNull;
+    // البحث الفوري المباشر عبر فهرس الباركود أولاً (مطابقة دقيقة لباركود الشركة)
+    MedicineEntity? medicine = await sl<MedicinesRepository>().getByBarcode(barcode);
+    if (medicine == null) {
+      final medicines = await sl<MedicinesRepository>().getAll(searchQuery: barcode);
+      medicine = medicines.where((m) => m.barcode == barcode).firstOrNull ??
+          medicines.where((m) => m.sku == barcode).firstOrNull ??
+          medicines.firstOrNull;
+    }
 
     if (medicine == null) {
       _barcodeController.clear();
+      if (!mounted) return;
       final boundMedicine = await BindUnrecognizedBarcodeDialog.show(
         context,
         scannedBarcode: barcode,
@@ -380,21 +430,37 @@ class _PosScreenState extends ConsumerState<PosScreen> {
     final medicine = await medRepo.getById(item.medicineId);
     if (medicine == null || !context.mounted) return;
 
-    final qtyPerCarton = (medicine.qtyPerCarton != null && medicine.qtyPerCarton! > 0) ? medicine.qtyPerCarton! : 1;
-    final qtyPerPack = (medicine.qtyPerPack != null && medicine.qtyPerPack! > 0) ? medicine.qtyPerPack! : 1;
-    final qtyPerStrip = (medicine.qtyPerStrip != null && medicine.qtyPerStrip! > 0) ? medicine.qtyPerStrip! : 1;
-    final pillPrice = medicine.sellingPrice > 0 ? medicine.sellingPrice : 10.0;
+    final pricing = UnitConverter.resolvePricing(
+      medicineType: medicine.medicineType,
+      unit: medicine.unit,
+      purchasePrice: medicine.purchasePrice,
+      sellingPrice: medicine.sellingPrice,
+      qtyPerCarton: medicine.qtyPerCarton,
+      qtyPerPack: medicine.qtyPerPack,
+      qtyPerStrip: medicine.qtyPerStrip,
+      cartonPurchasePrice: medicine.cartonPurchasePrice,
+      cartonSellingPrice: medicine.cartonSellingPrice,
+      packPurchasePrice: medicine.packPurchasePrice,
+      packSellingPrice: medicine.packSellingPrice,
+      stripPurchasePrice: medicine.stripPurchasePrice,
+      stripSellingPrice: medicine.stripSellingPrice,
+    );
 
-    final packPrice = (medicine.packSellingPrice != null && medicine.packSellingPrice! > 0)
-        ? medicine.packSellingPrice!
+    final qtyPerCarton = pricing.qtyPerCarton > 0 ? pricing.qtyPerCarton : 1;
+    final qtyPerPack = pricing.qtyPerPack;
+    final qtyPerStrip = pricing.qtyPerStrip;
+    final pillPrice = pricing.unitSell > 0 ? pricing.unitSell : 10.0;
+
+    final packPrice = (pricing.packSell != null && pricing.packSell! > 0)
+        ? pricing.packSell!
         : (medicine.medicineType == 2 ? pillPrice * qtyPerPack : pillPrice * qtyPerPack * qtyPerStrip);
 
-    final stripPrice = (medicine.stripSellingPrice != null && medicine.stripSellingPrice! > 0)
-        ? medicine.stripSellingPrice!
+    final stripPrice = (pricing.stripSell != null && pricing.stripSell! > 0)
+        ? pricing.stripSell!
         : (pillPrice * qtyPerStrip);
 
-    final cartonPrice = (medicine.cartonSellingPrice != null && medicine.cartonSellingPrice! > 0)
-        ? medicine.cartonSellingPrice!
+    final cartonPrice = (pricing.cartonSell != null && pricing.cartonSell! > 0)
+        ? pricing.cartonSell!
         : (medicine.medicineType == 3 || medicine.medicineType == 4
             ? pillPrice * qtyPerCarton
             : packPrice * qtyPerCarton);
@@ -695,18 +761,6 @@ class _PosScreenState extends ConsumerState<PosScreen> {
       textDirection: TextDirection.rtl,
       child: Scaffold(
         backgroundColor: const Color(0xFFF1F5F9),
-        floatingActionButtonLocation: FloatingActionButtonLocation.startFloat,
-        floatingActionButton: Padding(
-          padding: const EdgeInsets.only(bottom: 118.0, right: 12.0),
-          child: FloatingActionButton.extended(
-            backgroundColor: const Color(0xFF6366F1),
-            foregroundColor: Colors.white,
-            elevation: 6,
-            icon: const Icon(Icons.auto_awesome),
-            label: const Text('المساعد الصيدلاني (AI)', style: TextStyle(fontWeight: FontWeight.bold)),
-            onPressed: () => FloatingAiDialog.show(context),
-          ),
-        ),
         appBar: AppBar(
           leading: IconButton(
             tooltip: 'لوحة التحكم وبقية الشاشات',
@@ -763,10 +817,15 @@ class _PosScreenState extends ConsumerState<PosScreen> {
             const SizedBox(width: 6),
             InkWell(
               borderRadius: BorderRadius.circular(16),
-              onTap: () => CashDrawerBreakdownDialog.show(
-                context,
-                onRefresh: () => ref.read(posNotifierProvider.notifier).refreshStats(),
-              ),
+              onTap: () async {
+                await CashDrawerBreakdownDialog.show(
+                  context,
+                  onRefresh: () => ref.read(posNotifierProvider.notifier).refreshStats(),
+                );
+                if (mounted) {
+                  ref.read(posNotifierProvider.notifier).refreshStats();
+                }
+              },
               child: Container(
                 padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
                 decoration: BoxDecoration(
@@ -822,6 +881,11 @@ class _PosScreenState extends ConsumerState<PosScreen> {
                     _checkAndPromptShift(forceDialog: true);
                   },
                 );
+                if (mounted) {
+                  final currentShift = await ShiftManagerService.getActiveShift();
+                  setState(() => _activeShift = currentShift);
+                  ref.read(posNotifierProvider.notifier).refreshStats();
+                }
               },
             ),
             const SizedBox(width: 8),
@@ -859,8 +923,19 @@ class _PosScreenState extends ConsumerState<PosScreen> {
             const SizedBox(width: 10),
           ],
         ),
-        body: Column(
-          children: [
+        body: LayoutBuilder(
+          builder: (context, constraints) {
+            const double btnWidth = 235.0;
+            const double btnHeight = 46.0;
+            final double maxLeft = (constraints.maxWidth - btnWidth - 8.0).clamp(8.0, double.infinity);
+            final double maxTop = (constraints.maxHeight - btnHeight - 8.0).clamp(8.0, double.infinity);
+            final double effectiveLeft = (_aiBtnLeft ?? 16.0).clamp(8.0, maxLeft);
+            final double effectiveTop = (_aiBtnTop ?? (constraints.maxHeight - 235.0)).clamp(8.0, maxTop);
+
+            return Stack(
+              children: [
+                Column(
+                  children: [
             // السطر الثاني: شريط الإجراءات والخدمات السريعة (Secondary Action Toolbar)
             Container(
               width: double.infinity,
@@ -982,7 +1057,11 @@ class _PosScreenState extends ConsumerState<PosScreen> {
                   ),
                   const SizedBox(width: 8),
                   IconButton.filledTonal(
-                    icon: const Icon(Icons.clear_all),
+                    icon: const Icon(Icons.delete_outline_rounded),
+                    style: IconButton.styleFrom(
+                      foregroundColor: state.items.isNotEmpty ? Colors.red.shade700 : Colors.grey.shade600,
+                      backgroundColor: state.items.isNotEmpty ? Colors.red.shade50 : null,
+                    ),
                     tooltip: 'إفراغ السلة',
                     onPressed: state.items.isNotEmpty
                         ? () => ref.read(posNotifierProvider.notifier).clearCart()
@@ -1102,7 +1181,79 @@ class _PosScreenState extends ConsumerState<PosScreen> {
 
             // الشريط السفلي العريض لملخص الفاتورة وإتمام البيع
             _buildBottomInvoiceSummaryBar(context, state, walletsAsync),
-          ],
+                  ],
+                ),
+
+                // زر المساعد الصيدلاني (AI) العائم القابل للسحب والتحريك في أي مكان
+                Positioned(
+                  left: effectiveLeft,
+                  top: effectiveTop,
+                  child: MouseRegion(
+                    cursor: _isDraggingAiBtn ? SystemMouseCursors.grabbing : SystemMouseCursors.grab,
+                    child: GestureDetector(
+                      onPanStart: (_) {
+                        setState(() {
+                          _isDraggingAiBtn = true;
+                          _aiBtnLeft ??= effectiveLeft;
+                          _aiBtnTop ??= effectiveTop;
+                        });
+                      },
+                      onPanUpdate: (details) {
+                        setState(() {
+                          _aiBtnLeft = ((_aiBtnLeft ?? effectiveLeft) + details.delta.dx).clamp(8.0, maxLeft);
+                          _aiBtnTop = ((_aiBtnTop ?? effectiveTop) + details.delta.dy).clamp(8.0, maxTop);
+                        });
+                      },
+                      onPanEnd: (_) {
+                        setState(() => _isDraggingAiBtn = false);
+                        _saveAiButtonPosition();
+                      },
+                      onPanCancel: () {
+                        setState(() => _isDraggingAiBtn = false);
+                      },
+                      child: Material(
+                        color: const Color(0xFF6366F1),
+                        elevation: _isDraggingAiBtn ? 12 : 6,
+                        shadowColor: const Color(0xFF6366F1).withValues(alpha: 0.45),
+                        borderRadius: BorderRadius.circular(28),
+                        child: InkWell(
+                          borderRadius: BorderRadius.circular(28),
+                          onTap: () {
+                            if (!_isDraggingAiBtn) {
+                              FloatingAiDialog.show(context);
+                            }
+                          },
+                          child: Tooltip(
+                            message: 'اضغط لفتح المساعد الصيدلاني (AI) — اسحب لتحريك الزر في أي مكان',
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: const [
+                                  Icon(Icons.drag_indicator_rounded, color: Colors.white70, size: 18),
+                                  SizedBox(width: 4),
+                                  Icon(Icons.auto_awesome, color: Colors.white, size: 19),
+                                  SizedBox(width: 8),
+                                  Text(
+                                    'المساعد الصيدلاني (AI)',
+                                    style: TextStyle(
+                                      color: Colors.white,
+                                      fontWeight: FontWeight.bold,
+                                      fontSize: 13,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            );
+          },
         ),
       ),
     );

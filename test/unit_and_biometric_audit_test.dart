@@ -134,6 +134,79 @@ void main() {
       expect(formatted, contains('1 شريط'));
       expect(formatted, contains('4 حبة'));
     });
+
+    test('تطبيع الأسعار وتفكيك الكميات لمختلف الأنواع وحالات قاعدة البيانات القديمة', () {
+      // 1) حبوب وأقراص مثل بانادول إكسترا (سعر الحبة في الداتابيز كان مخزناً بالخطأ كسعر الباكت)
+      final pills = UnitConverter.resolvePricing(
+        medicineType: 1,
+        unit: 'باكت',
+        purchasePrice: 150.0,
+        sellingPrice: 200.0,
+        qtyPerPack: 2,
+        qtyPerStrip: 10,
+        packPurchasePrice: 150.0,
+        packSellingPrice: 200.0,
+        stripPurchasePrice: 75.0,
+        stripSellingPrice: 100.0,
+      );
+      expect(pills.packSell, equals(200.0));
+      expect(pills.stripSell, equals(100.0));
+      expect(pills.unitSell, equals(10.0));
+      expect(pills.packPurchase, equals(150.0));
+      expect(pills.stripPurchase, equals(75.0));
+      expect(pills.unitPurchase, equals(7.5));
+      expect(UnitConverter.formatPrice(pills.unitSell), equals('10'));
+      expect(UnitConverter.formatPrice(pills.unitPurchase), equals('7.5'));
+      expect(
+        UnitConverter.formatPacking(
+          qtyPerPack: 2,
+          qtyPerStrip: 10,
+          medicineType: 1,
+        ),
+        equals('2 شريط/باكت • 10 حبة/شريط'),
+      );
+
+      final decomposed = UnitConverter.decomposeQuantity(
+        totalPills: 203,
+        qtyPerPack: 2,
+        qtyPerStrip: 10,
+        medicineType: 1,
+      );
+      expect(decomposed.packs, equals(10));
+      expect(decomposed.strips, equals(0));
+      expect(decomposed.pills, equals(3));
+
+      // 2) إبر وحقن: باكت بـ 6500 يحوي 5 إبر
+      final inj = UnitConverter.resolvePricing(
+        medicineType: 2,
+        unit: 'حبة (إبرة)',
+        purchasePrice: 5200.0,
+        sellingPrice: 6500.0,
+        qtyPerPack: 5,
+        qtyPerCarton: 10,
+        packPurchasePrice: 5200.0,
+        packSellingPrice: 6500.0,
+      );
+      expect(inj.unitSell, equals(1300.0));
+      expect(inj.unitPurchase, equals(1040.0));
+      expect(inj.cartonSell, equals(65000.0));
+      expect(inj.stripSell, isNull);
+
+      // 3) شراب وعلب: علبة بـ 1000 وكرتون بـ 12 علبة بدون سعر كرتون مخزن
+      final syrup = UnitConverter.resolvePricing(
+        medicineType: 3,
+        unit: 'علبة',
+        purchasePrice: 800.0,
+        sellingPrice: 1000.0,
+        qtyPerCarton: 12,
+        packPurchasePrice: 0.0,
+        packSellingPrice: 0.0,
+      );
+      expect(syrup.unitSell, equals(1000.0));
+      expect(syrup.cartonSell, equals(12000.0));
+      expect(syrup.cartonPurchase, equals(9600.0));
+      expect(syrup.stripSell, isNull);
+    });
   });
 
   group('فحص البصمة الحيوية لنظام Windows Hello', () {

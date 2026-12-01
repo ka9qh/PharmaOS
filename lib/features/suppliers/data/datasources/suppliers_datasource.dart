@@ -169,8 +169,21 @@ class SuppliersDataSourceImpl implements SuppliersDataSource {
     // القيود المحاسبية
     try {
       final isGoodsReturn = paymentMethod == 'مرتجع أدوية';
-      final creditAccCode = isGoodsReturn ? '1104' : (paymentMethod == 'محفظة إلكترونية' ? '1102' : '1101');
-      final creditAccId = await _glRepo.getAccountIdByCode(creditAccCode) ?? await _glRepo.getAccountIdByCode('1101');
+      final isElectronic = paymentMethod == 'محفظة إلكترونية' ||
+          paymentMethod == 'محفظة' ||
+          paymentMethod == 'تحويل بنكي';
+      final creditAccCode = isGoodsReturn ? '1102' : (isElectronic ? '1104' : '1101');
+      var creditAccId = await _glRepo.getAccountIdByCode(creditAccCode);
+      if (creditAccId == null && isElectronic) {
+        try {
+          creditAccId = await _glRepo.addAccount(
+            code: '1104',
+            name: 'البنك والمحافظ الإلكترونية',
+            type: 'Asset',
+          );
+        } catch (_) {}
+      }
+      creditAccId ??= await _glRepo.getAccountIdByCode('1101');
       final apAccId = await _glRepo.getAccountIdByCode('2101-$supplierId') ?? await _glRepo.getAccountIdByCode('2101');
       
       if (creditAccId != null && apAccId != null) {

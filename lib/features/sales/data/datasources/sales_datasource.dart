@@ -13,6 +13,7 @@ import '../../../../core/errors/app_exceptions.dart';
 import '../../domain/entities/sales_entity.dart';
 import '../../../accounting/domain/repositories/general_ledger_repository.dart';
 import '../../../accounting/domain/entities/accounting_entities.dart';
+import '../../../../core/services/cloud_sync_service.dart';
 
 abstract class SalesDataSource {
   Future<SaleRow> createSaleTransactional({
@@ -238,7 +239,17 @@ class SalesDataSourceImpl implements SalesDataSource {
     try {
       final cashAccId = await _glRepo.getAccountIdByCode('1101');
       final arAccId = await _glRepo.getAccountIdByCode('1103');
-      final bankAccId = await _glRepo.getAccountIdByCode('1102') ?? cashAccId;
+      var bankAccId = await _glRepo.getAccountIdByCode('1104');
+      if (bankAccId == null && paymentMethod == 'محفظة') {
+        try {
+          bankAccId = await _glRepo.addAccount(
+            code: '1104',
+            name: 'البنك والمحافظ الإلكترونية',
+            type: 'Asset',
+          );
+        } catch (_) {}
+      }
+      bankAccId ??= cashAccId;
       final cogsAccId = await _glRepo.getAccountIdByCode('5101');
       final revAccId = await _glRepo.getAccountIdByCode('4101');
       final inventoryAccId = await _glRepo.getAccountIdByCode('1102');
@@ -324,13 +335,17 @@ class SalesDataSourceImpl implements SalesDataSource {
       print('Error posting sale journal entry: $e');
     }
 
+    CloudSyncService.scheduleSync(reason: 'sale_${saleResult.invoiceNumber}');
     return saleResult;
   }
 
   @override
   Future<double> getTodaySalesTotal() async {
     final rows = await (_db.select(_db.sales)
-          ..where((s) => s.createdAt.isBiggerOrEqualValue(_startOfToday)))
+          ..where((s) =>
+              s.createdAt.isBiggerOrEqualValue(_startOfToday) &
+              s.status.equals('cancelled').not() &
+              s.status.equals('void').not()))
         .get();
     return rows.fold<double>(0, (sum, s) => sum + s.totalAmount);
   }

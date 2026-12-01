@@ -2,6 +2,7 @@ import 'package:drift/drift.dart';
 import '../../../../core/database/app_database.dart';
 import '../../../accounting/domain/repositories/general_ledger_repository.dart';
 import '../../../accounting/domain/entities/accounting_entities.dart';
+import '../../../../core/services/cloud_sync_service.dart';
 
 class StockRowData {
   final int medicineId;
@@ -23,6 +24,7 @@ class StockRowData {
   final int? batchId;
   final String? batchNumber;
   final DateTime? expiryDate;
+  final double? batchPurchasePrice;
   final int? qtyPerPack;
   final int? qtyPerStrip;
   final int? qtyPerCarton;
@@ -54,6 +56,7 @@ class StockRowData {
     this.batchId,
     this.batchNumber,
     this.expiryDate,
+    this.batchPurchasePrice,
     this.qtyPerPack,
     this.qtyPerStrip,
     this.qtyPerCarton,
@@ -82,6 +85,7 @@ abstract class InventoryDataSource {
 
   Future<void> writeOffStock({
     required int medicineId,
+    int? batchId,
     required int quantity,
     required String reason,
     String? notes,
@@ -93,6 +97,16 @@ abstract class InventoryDataSource {
     required double actualQuantity,
     required double systemQuantity,
     String? note,
+    int? userId,
+  });
+
+  Future<void> updateBatchDetails({
+    required int batchId,
+    required int medicineId,
+    int? newQuantity,
+    DateTime? expiryDate,
+    String? batchNumber,
+    double? purchasePrice,
     int? userId,
   });
 
@@ -138,6 +152,7 @@ class InventoryDataSourceImpl implements InventoryDataSource {
       'b.id AS batch_id, '
       'b.batch_number AS batch_number, '
       'b.expiry_date AS expiry_date, '
+      'b.purchase_price AS batch_purchase_price, '
       'b.quantity AS total_quantity '
       'FROM medicines m '
       'INNER JOIN batches b ON b.medicine_id = m.id '
@@ -170,6 +185,7 @@ class InventoryDataSourceImpl implements InventoryDataSource {
               batchId: row.read<int?>('batch_id'),
               batchNumber: row.read<String?>('batch_number'),
               expiryDate: row.read<DateTime?>('expiry_date'),
+              batchPurchasePrice: row.read<double?>('batch_purchase_price'),
               qtyPerPack: row.read<int?>('qty_per_pack'),
               packSellingPrice: row.read<double?>('pack_selling_price'),
               packPurchasePrice: row.read<double?>('pack_purchase_price'),
@@ -305,11 +321,13 @@ class InventoryDataSourceImpl implements InventoryDataSource {
         );
       }
     } catch (_) {}
+    CloudSyncService.scheduleSync(reason: 'inventory_receive_$medicineId');
   }
 
   @override
   Future<void> writeOffStock({
     required int medicineId,
+    int? batchId,
     required int quantity,
     required String reason,
     String? notes,
@@ -323,29 +341,45 @@ class InventoryDataSourceImpl implements InventoryDataSource {
       var remainingToDeduct = quantity;
       double totalLostCost = 0;
 
-      final availableBatches = await (_db.select(_db.batches)
-            ..where((b) => b.medicineId.equals(medicineId) & b.quantity.isBiggerThanValue(0)))
-          .get();
-
-      // FEFO: الأقرب انتهاءً أولًا
-      availableBatches.sort((a, b) {
-        if (a.expiryDate == null && b.expiryDate == null) return 0;
-        if (a.expiryDate == null) return 1;
-        if (b.expiryDate == null) return -1;
-        return a.expiryDate!.compareTo(b.expiryDate!);
-      });
-
-      for (final batch in availableBatches) {
-        if (remainingToDeduct <= 0) break;
-        final takeFromBatch = remainingToDeduct < batch.quantity ? remainingToDeduct : batch.quantity;
-
-        await (_db.update(_db.batches)..where((b) => b.id.equals(batch.id)))
+      if (batchId != null) {
+        final targetBatch = await (_db.select(_db.batches)
+              ..where((b) => b.id.equals(batchId) & b.medicineId.equals(medicineId)))
+            .getSingleOrNull();
+        if (targetBatch == null || targetBatch.quantity < quantity) {
+          throw Exception(
+              'الكمية المتوفرة في هذه الدفعة (${targetBatch?.quantity ?? 0}) أقل من المطلوب إتلافه ($quantity).');
+        }
+        await (_db.update(_db.batches)..where((b) => b.id.equals(targetBatch.id)))
             .write(BatchesCompanion(
-          quantity: Value(batch.quantity - takeFromBatch),
+          quantity: Value(targetBatch.quantity - quantity),
         ));
+        totalLostCost = quantity * targetBatch.purchasePrice;
+        remainingToDeduct = 0;
+      } else {
+        final availableBatches = await (_db.select(_db.batches)
+              ..where((b) => b.medicineId.equals(medicineId) & b.quantity.isBiggerThanValue(0)))
+            .get();
 
-        totalLostCost += (takeFromBatch * batch.purchasePrice);
-        remainingToDeduct -= takeFromBatch;
+        // FEFO: الأقرب انتهاءً أولًا
+        availableBatches.sort((a, b) {
+          if (a.expiryDate == null && b.expiryDate == null) return 0;
+          if (a.expiryDate == null) return 1;
+          if (b.expiryDate == null) return -1;
+          return a.expiryDate!.compareTo(b.expiryDate!);
+        });
+
+        for (final batch in availableBatches) {
+          if (remainingToDeduct <= 0) break;
+          final takeFromBatch = remainingToDeduct < batch.quantity ? remainingToDeduct : batch.quantity;
+
+          await (_db.update(_db.batches)..where((b) => b.id.equals(batch.id)))
+              .write(BatchesCompanion(
+            quantity: Value(batch.quantity - takeFromBatch),
+          ));
+
+          totalLostCost += (takeFromBatch * batch.purchasePrice);
+          remainingToDeduct -= takeFromBatch;
+        }
       }
 
       if (remainingToDeduct > 0) {
@@ -366,14 +400,25 @@ class InventoryDataSourceImpl implements InventoryDataSource {
       // تسجيل القيد المحاسبي للإتلاف (تخفيض المخزون وإثبات الخسارة)
       if (totalLostCost > 0) {
         try {
-          final expAccId = await _glRepo.getAccountIdByCode('5102'); // General Expense (or specific write-off)
+          var expAccId = await _glRepo.getAccountIdByCode('5102'); // General Expense (or specific write-off)
+          if (expAccId == null) {
+            try {
+              expAccId = await _glRepo.addAccount(
+                code: '5102',
+                name: 'مصروفات عامة وتوالف',
+                type: 'Expense',
+                isHeader: false,
+              );
+            } catch (_) {}
+          }
           final invAccId = await _glRepo.getAccountIdByCode('1102'); // Inventory
+          final noteSuffix = (notes != null && notes.trim().isNotEmpty) ? ' - ${notes.trim()}' : '';
           
           if (expAccId != null && invAccId != null) {
              await _glRepo.postJournalEntry(
                 referenceNumber: 'WO-$writeOffId',
                 date: DateTime.now(),
-                description: 'إتلاف مخزون (السبب: $reason) $notes',
+                description: 'إتلاف مخزون (السبب: $reason)$noteSuffix',
                 source: 'InventoryWriteOff',
                 sourceId: writeOffId,
                 createdBy: recordedBy ?? 1,
@@ -394,6 +439,7 @@ class InventoryDataSourceImpl implements InventoryDataSource {
         }
       }
     });
+    CloudSyncService.scheduleSync(reason: 'inventory_writeoff_$medicineId');
   }
 
   @override
@@ -439,12 +485,58 @@ class InventoryDataSourceImpl implements InventoryDataSource {
         );
       }
     });
+    CloudSyncService.scheduleSync(reason: 'inventory_reconcile_$medicineId');
+  }
+
+  @override
+  Future<void> updateBatchDetails({
+    required int batchId,
+    required int medicineId,
+    int? newQuantity,
+    DateTime? expiryDate,
+    String? batchNumber,
+    double? purchasePrice,
+    int? userId,
+  }) async {
+    await _db.transaction(() async {
+      final existing = await (_db.select(_db.batches)
+            ..where((b) => b.id.equals(batchId)))
+          .getSingleOrNull();
+      if (existing == null) return;
+
+      final effectiveQty = newQuantity ?? existing.quantity;
+      final effectivePrice = purchasePrice ?? existing.purchasePrice;
+
+      await (_db.update(_db.batches)..where((b) => b.id.equals(batchId))).write(
+        BatchesCompanion(
+          quantity: Value(effectiveQty),
+          expiryDate: Value(expiryDate),
+          batchNumber: Value(batchNumber),
+          purchasePrice: Value(effectivePrice),
+        ),
+      );
+
+      if (newQuantity != null && newQuantity != existing.quantity) {
+        await _db.into(_db.inventoryReconciliations).insert(
+              InventoryReconciliationsCompanion.insert(
+                medicineId: medicineId,
+                actualQuantity: newQuantity.toDouble(),
+                systemQuantity: existing.quantity.toDouble(),
+                difference: (newQuantity - existing.quantity).toDouble(),
+                note: const Value('تعديل يدوي من شاشة تعديل الدواء في المخزون'),
+                userId: Value(userId),
+              ),
+            );
+      }
+    });
+    CloudSyncService.scheduleSync(reason: 'inventory_batch_$batchId');
   }
 
   @override
   Future<void> deleteStockRecords(int medicineId) async {
     await (_db.update(_db.batches)..where((b) => b.medicineId.equals(medicineId)))
         .write(const BatchesCompanion(quantity: Value(0)));
+    CloudSyncService.scheduleSync(reason: 'inventory_clear_$medicineId');
   }
 
   @override
@@ -452,5 +544,6 @@ class InventoryDataSourceImpl implements InventoryDataSource {
     // تصفير كمية الدفعة المحددة فقط (تاريخ وصنف محدد) دون المساس بباقي دفعات وتواريخ الصنف
     await (_db.update(_db.batches)..where((b) => b.id.equals(batchId)))
         .write(const BatchesCompanion(quantity: Value(0)));
+    CloudSyncService.scheduleSync(reason: 'inventory_del_batch_$batchId');
   }
 }

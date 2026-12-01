@@ -97,6 +97,7 @@ class GeneralLedgerRepositoryImpl implements GeneralLedgerRepository {
     await _ensureAccount(code: '1101', name: 'صندوق المعرض', type: 'Asset', parentId: currentAssetsId);
     await _ensureAccount(code: '1102', name: 'المخزون', type: 'Asset', parentId: currentAssetsId);
     await _ensureAccount(code: '1103', name: 'العملاء (الذمم المدينة)', type: 'Asset', parentId: currentAssetsId);
+    await _ensureAccount(code: '1104', name: 'البنك والمحافظ الإلكترونية', type: 'Asset', parentId: currentAssetsId);
 
     // الخصوم (Liabilities)
     final liabilitiesId = await _ensureAccount(
@@ -123,7 +124,9 @@ class GeneralLedgerRepositoryImpl implements GeneralLedgerRepository {
     );
       
     await _ensureAccount(code: '5101', name: 'تكلفة البضاعة المباعة', type: 'Expense', parentId: expensesId);
+    await _ensureAccount(code: '5102', name: 'مصروفات عامة وتوالف', type: 'Expense', parentId: expensesId);
     await _ensureAccount(code: '5201', name: 'مصروفات تشغيلية عامة', type: 'Expense', parentId: expensesId);
+    await _ensureAccount(code: '5202', name: 'الرواتب والأجور', type: 'Expense', parentId: expensesId);
   }
 
   @override

@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart' hide TextDirection;
 import '../../domain/entities/inventory_entity.dart';
+import '../../../../core/utils/unit_converter.dart';
 
 class StockCard extends StatelessWidget {
   final StockSummary stock;
@@ -22,26 +23,37 @@ class StockCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final packStr = stock.qtyPerPack != null && stock.qtyPerPack! > 0 ? '${stock.qtyPerPack} باكت' : '';
-    final stripStr = stock.qtyPerStrip != null && stock.qtyPerStrip! > 0 ? '${stock.qtyPerStrip} شريط' : '';
-    final packing = [packStr, stripStr].where((s) => s.isNotEmpty).join(' / ');
+    final pricing = UnitConverter.resolvePricing(
+      medicineType: stock.medicineType,
+      unit: stock.unit,
+      purchasePrice: stock.purchasePrice,
+      sellingPrice: stock.sellingPrice,
+      qtyPerCarton: stock.qtyPerCarton,
+      qtyPerPack: stock.qtyPerPack,
+      qtyPerStrip: stock.qtyPerStrip,
+      cartonPurchasePrice: stock.cartonPurchasePrice,
+      cartonSellingPrice: stock.cartonSellingPrice,
+      packPurchasePrice: stock.packPurchasePrice,
+      packSellingPrice: stock.packSellingPrice,
+      stripPurchasePrice: stock.stripPurchasePrice,
+      stripSellingPrice: stock.stripSellingPrice,
+    );
 
-    String detailedQty = '${stock.totalQuantity} حبة';
-    final qStrip = stock.qtyPerStrip ?? 1;
-    final qPack = stock.qtyPerPack ?? 1;
-    if (qStrip > 0 && qPack > 0) {
-      final pillsPerPack = qPack * qStrip;
-      final packs = stock.totalQuantity ~/ pillsPerPack;
-      final remainingAfterPack = stock.totalQuantity % pillsPerPack;
-      final strips = remainingAfterPack ~/ qStrip;
-      final pills = remainingAfterPack % qStrip;
+    final packing = UnitConverter.formatPacking(
+      qtyPerCarton: stock.qtyPerCarton,
+      qtyPerPack: stock.qtyPerPack,
+      qtyPerStrip: stock.qtyPerStrip,
+      medicineType: stock.medicineType,
+      fallbackUnit: stock.unit,
+    );
 
-      List<String> parts = [];
-      if (packs > 0) parts.add('$packs باكت');
-      if (strips > 0) parts.add('$strips شريط');
-      if (pills > 0 || (packs == 0 && strips == 0)) parts.add('$pills حبة');
-      detailedQty = parts.join(' و ');
-    }
+    final detailedQty = UnitConverter.formatQuantity(
+      totalPills: stock.totalQuantity,
+      qtyPerCarton: stock.qtyPerCarton,
+      qtyPerPack: stock.qtyPerPack,
+      qtyPerStrip: stock.qtyPerStrip,
+      medicineType: stock.medicineType,
+    );
 
     final isExpired = stock.expiryDate != null && stock.expiryDate!.isBefore(DateTime.now());
     final isExpiringSoon = stock.expiryDate != null &&
@@ -99,7 +111,7 @@ class StockCard extends StatelessWidget {
                           overflow: TextOverflow.ellipsis,
                         ),
                       ),
-                      if (stock.barcode.isNotEmpty)
+                      if (stock.barcode.isNotEmpty && !stock.barcode.startsWith('CLR-'))
                         Container(
                           padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
                           decoration: BoxDecoration(
@@ -157,7 +169,7 @@ class StockCard extends StatelessWidget {
                           border: Border.all(color: stock.isLow ? Colors.red.shade200 : Colors.blue.shade200),
                         ),
                         child: Text(
-                          'الكمية الحالية: $detailedQty (${stock.totalQuantity} حبة)',
+                          'الكمية الحالية: $detailedQty (${stock.totalQuantity})',
                           style: TextStyle(
                             fontSize: 12,
                             fontWeight: FontWeight.bold,
@@ -201,8 +213,8 @@ class StockCard extends StatelessWidget {
                           ],
                         ),
                       ),
-                      // الأسعار
-                      if (stock.sellingPrice > 0)
+                      // الأسعار المتطابقة
+                      if (pricing.unitSell > 0)
                         Container(
                           padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                           decoration: BoxDecoration(
@@ -211,11 +223,26 @@ class StockCard extends StatelessWidget {
                             border: Border.all(color: Colors.green.shade200),
                           ),
                           child: Text(
-                            'سعر الحبة: ${stock.sellingPrice.toStringAsFixed(0)}',
+                            stock.medicineType == 3
+                                ? 'سعر العلبة: ${UnitConverter.formatPrice(pricing.unitSell)}'
+                                : 'سعر الحبة: ${UnitConverter.formatPrice(pricing.unitSell)}',
                             style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Colors.green.shade800),
                           ),
                         ),
-                      if (stock.packSellingPrice != null && stock.packSellingPrice! > 0)
+                      if (stock.medicineType == 1 && pricing.stripSell != null && pricing.stripSell! > 0)
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                          decoration: BoxDecoration(
+                            color: Colors.teal.shade50,
+                            borderRadius: BorderRadius.circular(8),
+                            border: Border.all(color: Colors.teal.shade200),
+                          ),
+                          child: Text(
+                            'سعر الشريط: ${UnitConverter.formatPrice(pricing.stripSell!)}',
+                            style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Colors.teal.shade800),
+                          ),
+                        ),
+                      if (pricing.packSell != null && pricing.packSell! > 0)
                         Container(
                           padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                           decoration: BoxDecoration(
@@ -224,8 +251,21 @@ class StockCard extends StatelessWidget {
                             border: Border.all(color: Colors.indigo.shade200),
                           ),
                           child: Text(
-                            'سعر الباكت: ${stock.packSellingPrice!.toStringAsFixed(0)}',
+                            'سعر الباكت: ${UnitConverter.formatPrice(pricing.packSell!)}',
                             style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Colors.indigo.shade800),
+                          ),
+                        ),
+                      if (pricing.cartonSell != null && pricing.cartonSell! > 0)
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                          decoration: BoxDecoration(
+                            color: Colors.purple.shade50,
+                            borderRadius: BorderRadius.circular(8),
+                            border: Border.all(color: Colors.purple.shade200),
+                          ),
+                          child: Text(
+                            'سعر الكرتون: ${UnitConverter.formatPrice(pricing.cartonSell!)}',
+                            style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Colors.purple.shade800),
                           ),
                         ),
                     ],

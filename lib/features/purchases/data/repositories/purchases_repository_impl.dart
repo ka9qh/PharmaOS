@@ -8,7 +8,25 @@ import '../../../suppliers/domain/repositories/suppliers_repository.dart';
 
 class PurchasesRepositoryImpl implements PurchasesRepository {
   @override
-  Future<void> addPaymentToPurchase({required int purchaseId, required double amount, required String paymentMethod, int? walletId}) async {}
+  Future<void> addPaymentToPurchase({
+    required int purchaseId,
+    required double amount,
+    required String paymentMethod,
+    int? walletId,
+  }) async {
+    await dataSource.addPaymentToPurchase(
+      purchaseId: purchaseId,
+      amount: amount,
+      paymentMethod: paymentMethod,
+      walletId: walletId,
+    );
+    await auditLogger.log(
+      actionType: 'PURCHASE_PAYMENT_ADDED',
+      tableName: 'vendor_payments',
+      recordId: purchaseId.toString(),
+      newValue: 'amount=$amount, method=$paymentMethod',
+    );
+  }
 
 
   

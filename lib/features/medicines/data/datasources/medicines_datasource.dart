@@ -6,6 +6,7 @@
 
 import 'package:drift/drift.dart';
 import '../../../../core/database/app_database.dart';
+import '../../../../core/services/cloud_sync_service.dart';
 
 abstract class MedicinesDataSource {
   Future<List<MedicineRow>> getAll({String? searchQuery, int? limit});
@@ -66,7 +67,10 @@ class MedicinesDataSourceImpl implements MedicinesDataSource {
 
   @override
   Future<MedicineRow?> getByBarcode(String barcode) {
-    return (_db.select(_db.medicines)..where((m) => m.barcode.equals(barcode)))
+    final trimmed = barcode.trim();
+    return (_db.select(_db.medicines)
+          ..where((m) => m.barcode.equals(trimmed) & m.isActive.equals(true))
+          ..limit(1))
         .getSingleOrNull();
   }
 
@@ -78,44 +82,67 @@ class MedicinesDataSourceImpl implements MedicinesDataSource {
   @override
   Future<MedicineRow> create(MedicinesCompanion companion) async {
     final id = await _db.into(_db.medicines).insert(companion);
+    CloudSyncService.scheduleSync(reason: 'medicine_create_$id');
     return (_db.select(_db.medicines)..where((m) => m.id.equals(id)))
         .getSingle();
   }
 
   @override
-  Future<void> update(int id, MedicinesCompanion companion) {
-    return (_db.update(_db.medicines)..where((m) => m.id.equals(id)))
+  Future<void> update(int id, MedicinesCompanion companion) async {
+    await (_db.update(_db.medicines)..where((m) => m.id.equals(id)))
         .write(companion);
+    CloudSyncService.scheduleSync(reason: 'medicine_update_$id');
   }
 
   @override
   Future<void> updateBarcode(int medicineId, String newBarcode, {bool forceOverride = false}) async {
     final trimmed = newBarcode.trim();
-    if (trimmed.isEmpty) {
-      await (_db.update(_db.medicines)..where((m) => m.id.equals(medicineId)))
-          .write(const MedicinesCompanion(
-            barcode: Value(''),
-          ));
-      return;
-    }
+    await _db.transaction(() async {
+      if (trimmed.isEmpty) {
+        final cleared = 'CLR-$medicineId-${DateTime.now().microsecondsSinceEpoch}';
+        await (_db.update(_db.medicines)..where((m) => m.id.equals(medicineId)))
+            .write(MedicinesCompanion(
+              barcode: Value(cleared),
+              updatedAt: Value(DateTime.now()),
+            ));
+        return;
+      }
 
-    if (forceOverride) {
-      // تفريغ الباركود من أي دواء آخر كان يحمله لتجنب تكرار الباركود
-      await (_db.update(_db.medicines)
+      // التحقق من وجود الباركود في أي صنف آخر (بما في ذلك المؤرشف لتفادي خطأ UNIQUE)
+      final conflicts = await (_db.select(_db.medicines)
             ..where((m) => m.barcode.equals(trimmed) & m.id.equals(medicineId).not()))
-          .write(const MedicinesCompanion(barcode: Value('')));
-    }
+          .get();
 
-    await (_db.update(_db.medicines)..where((m) => m.id.equals(medicineId)))
-        .write(MedicinesCompanion(
-          barcode: Value(trimmed),
-        ));
+      if (conflicts.isNotEmpty) {
+        final activeConflicts = conflicts.where((c) => c.isActive).toList();
+        if (!forceOverride && activeConflicts.isNotEmpty) {
+          throw Exception('الباركود مربوط بالفعل بصنف آخر');
+        }
+        // تفريغ الباركود بقيم فريدة آمنة لا تتعارض مع قيد UNIQUE
+        for (final other in conflicts) {
+          final fallbackCode = 'CLR-${other.id}-${DateTime.now().microsecondsSinceEpoch}';
+          await (_db.update(_db.medicines)..where((m) => m.id.equals(other.id)))
+              .write(MedicinesCompanion(
+                barcode: Value(fallbackCode),
+                updatedAt: Value(DateTime.now()),
+              ));
+        }
+      }
+
+      await (_db.update(_db.medicines)..where((m) => m.id.equals(medicineId)))
+          .write(MedicinesCompanion(
+            barcode: Value(trimmed),
+            updatedAt: Value(DateTime.now()),
+          ));
+    });
+    CloudSyncService.scheduleSync(reason: 'medicine_barcode_$medicineId');
   }
 
   @override
-  Future<void> archive(int id) {
-    return (_db.update(_db.medicines)..where((m) => m.id.equals(id)))
+  Future<void> archive(int id) async {
+    await (_db.update(_db.medicines)..where((m) => m.id.equals(id)))
         .write(const MedicinesCompanion(isActive: Value(false)));
+    CloudSyncService.scheduleSync(reason: 'medicine_archive_$id');
   }
 
   @override

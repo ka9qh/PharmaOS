@@ -1,5 +1,3 @@
-import 'package:flutter/material.dart';
-
 class UnitConverter {
   /// تحويل إجمالي الحبات إلى نص منسق بحسب نوع الدواء
   static String formatQuantity({
@@ -154,4 +152,364 @@ class UnitConverter {
 
     return total;
   }
+
+  /// تفكيك إجمالي الوحدات الصغرى إلى (كراتين، بواكت، أشرطة، حبات) بحسب نوع الدواء
+  static ({int cartons, int packs, int strips, int pills}) decomposeQuantity({
+    required int totalPills,
+    int? qtyPerCarton,
+    int? qtyPerPack,
+    int? qtyPerStrip,
+    int medicineType = 1,
+  }) {
+    if (totalPills <= 0) {
+      return (cartons: 0, packs: 0, strips: 0, pills: 0);
+    }
+
+    int remaining = totalPills;
+    int cartons = 0;
+    int packs = 0;
+    int strips = 0;
+
+    final qCarton = (qtyPerCarton != null && qtyPerCarton > 0) ? qtyPerCarton : 1;
+    final qPack = (qtyPerPack != null && qtyPerPack > 0) ? qtyPerPack : 1;
+    final qStrip = (qtyPerStrip != null && qtyPerStrip > 0) ? qtyPerStrip : 1;
+
+    if (medicineType == 2) {
+      final cartonBase = qCarton * qPack;
+      if (qtyPerCarton != null && qtyPerCarton > 0 && cartonBase > 0) {
+        cartons = remaining ~/ cartonBase;
+        remaining %= cartonBase;
+      }
+      if (qtyPerPack != null && qtyPerPack > 0) {
+        packs = remaining ~/ qPack;
+        remaining %= qPack;
+      }
+      return (cartons: cartons, packs: packs, strips: 0, pills: remaining);
+    } else if (medicineType == 3 || medicineType == 4) {
+      if (qtyPerCarton != null && qtyPerCarton > 0) {
+        cartons = remaining ~/ qCarton;
+        remaining %= qCarton;
+      }
+      return (cartons: cartons, packs: 0, strips: 0, pills: remaining);
+    } else if (medicineType == 1) {
+      final packBase = (qtyPerStrip != null && qtyPerStrip > 0) ? (qPack * qStrip) : qPack;
+      final cartonBase = (qtyPerCarton != null && qtyPerCarton > 0) ? (qCarton * packBase) : packBase;
+
+      if (qtyPerCarton != null && qtyPerCarton > 0 && cartonBase > 0) {
+        cartons = remaining ~/ cartonBase;
+        remaining %= cartonBase;
+      }
+      if (qtyPerPack != null && qtyPerPack > 0 && packBase > 0) {
+        packs = remaining ~/ packBase;
+        remaining %= packBase;
+      }
+      if (qtyPerStrip != null && qtyPerStrip > 0) {
+        strips = remaining ~/ qStrip;
+        remaining %= qStrip;
+      }
+      return (cartons: cartons, packs: packs, strips: strips, pills: remaining);
+    } else {
+      return (cartons: 0, packs: 0, strips: 0, pills: remaining);
+    }
+  }
+
+  /// تنسيق وصف التعبئة بشكل واضح وحقيقي متطابق مع شاشة التعديل
+  static String formatPacking({
+    int? qtyPerCarton,
+    int? qtyPerPack,
+    int? qtyPerStrip,
+    int medicineType = 1,
+    String fallbackUnit = 'حبة',
+  }) {
+    final qCarton = (qtyPerCarton != null && qtyPerCarton > 0) ? qtyPerCarton : 0;
+    final qPack = (qtyPerPack != null && qtyPerPack > 0) ? qtyPerPack : 0;
+    final qStrip = (qtyPerStrip != null && qtyPerStrip > 0) ? qtyPerStrip : 0;
+
+    if (medicineType == 1) {
+      final parts = <String>[];
+      if (qPack > 0) parts.add('$qPack شريط/باكت');
+      if (qStrip > 0) parts.add('$qStrip حبة/شريط');
+      if (qCarton > 0) parts.add('$qCarton باكت/كرتون');
+      return parts.isNotEmpty ? parts.join(' • ') : fallbackUnit;
+    } else if (medicineType == 2) {
+      final parts = <String>[];
+      if (qPack > 0) parts.add('$qPack إبرة/باكت');
+      if (qCarton > 0) parts.add('$qCarton باكت/كرتون');
+      return parts.isNotEmpty ? parts.join(' • ') : 'حبة (إبرة)';
+    } else if (medicineType == 3) {
+      return qCarton > 0 ? '$qCarton علبة/كرتون' : 'علبة';
+    } else if (medicineType == 4) {
+      return qCarton > 0 ? '$qCarton حبة/كرتون' : 'حبة';
+    } else {
+      return fallbackUnit.trim().isNotEmpty ? fallbackUnit : 'قطعة';
+    }
+  }
+
+  /// تنسيق الأسعار بدقة دون تقريب عشوائي يخفي الكسور أو يكرر الأصفار
+  static String formatPrice(double value) {
+    if (!value.isFinite) return '0';
+    final rounded = value.roundToDouble();
+    if ((value - rounded).abs() < 0.005) {
+      return rounded.toStringAsFixed(0);
+    }
+    final formatted = value.toStringAsFixed(2);
+    return formatted.replaceFirst(RegExp(r'\.?0+$'), '');
+  }
+
+  /// مصدر الحقيقة الموحد لاحتساب الأسعار المتسقة عبر كل وحدات الدواء
+  static NormalizedMedicinePricing resolvePricing({
+    required int medicineType,
+    required String unit,
+    required double purchasePrice,
+    required double sellingPrice,
+    int? qtyPerCarton,
+    int? qtyPerPack,
+    int? qtyPerStrip,
+    double? cartonPurchasePrice,
+    double? cartonSellingPrice,
+    double? packPurchasePrice,
+    double? packSellingPrice,
+    double? stripPurchasePrice,
+    double? stripSellingPrice,
+  }) {
+    final normalizedType = (medicineType == 5) ? 0 : medicineType;
+
+    if (normalizedType == 1) {
+      final qPack = (qtyPerPack != null && qtyPerPack > 0) ? qtyPerPack : 1;
+      final qStrip = (qtyPerStrip != null && qtyPerStrip > 0) ? qtyPerStrip : 1;
+      final qCarton = (qtyPerCarton != null && qtyPerCarton > 0) ? qtyPerCarton : 0;
+      final pillsPerPack = qPack * qStrip;
+
+      final uLower = unit.trim().toLowerCase();
+      final isSingleUnit = uLower == 'حبة' ||
+          uLower == 'حبه' ||
+          uLower == 'كبسولة' ||
+          uLower == 'قطعة' ||
+          uLower == 'pill' ||
+          uLower == 'tab';
+
+      final double packSell;
+      if (packSellingPrice != null && packSellingPrice > 0) {
+        packSell = packSellingPrice;
+      } else if (stripSellingPrice != null && stripSellingPrice > 0) {
+        packSell = stripSellingPrice * qPack;
+      } else {
+        packSell = isSingleUnit ? sellingPrice * pillsPerPack : sellingPrice;
+      }
+
+      final double packPurch;
+      if (packPurchasePrice != null && packPurchasePrice > 0) {
+        packPurch = packPurchasePrice;
+      } else if (stripPurchasePrice != null && stripPurchasePrice > 0) {
+        packPurch = stripPurchasePrice * qPack;
+      } else if (purchasePrice > 0) {
+        if (packSell > 0 &&
+            pillsPerPack > 1 &&
+            purchasePrice < (packSell / pillsPerPack) * 1.5) {
+          packPurch = purchasePrice * pillsPerPack;
+        } else if (packSellingPrice != null && packSellingPrice > 0) {
+          packPurch = purchasePrice <= packSell * 1.5 ? purchasePrice : (packSell * 0.8);
+        } else {
+          packPurch = isSingleUnit ? purchasePrice * pillsPerPack : purchasePrice;
+        }
+      } else {
+        packPurch = packSell * 0.8;
+      }
+
+      final stripSell = packSell / qPack;
+      final stripPurch = packPurch / qPack;
+      final unitSell = pillsPerPack > 0 ? packSell / pillsPerPack : packSell;
+      final unitPurch = pillsPerPack > 0 ? packPurch / pillsPerPack : packPurch;
+      final cartonSell = qCarton > 0
+          ? packSell * qCarton
+          : (cartonSellingPrice != null && cartonSellingPrice > 0 ? cartonSellingPrice : null);
+      final cartonPurch = qCarton > 0
+          ? packPurch * qCarton
+          : (cartonPurchasePrice != null && cartonPurchasePrice > 0 ? cartonPurchasePrice : null);
+
+      return NormalizedMedicinePricing(
+        medicineType: 1,
+        effectiveUnitName: 'حبة',
+        qtyPerCarton: qCarton,
+        qtyPerPack: qPack,
+        qtyPerStrip: qStrip,
+        unitPurchase: unitPurch,
+        unitSell: unitSell,
+        stripPurchase: stripPurch,
+        stripSell: stripSell,
+        packPurchase: packPurch,
+        packSell: packSell,
+        cartonPurchase: cartonPurch,
+        cartonSell: cartonSell,
+      );
+    }
+
+    if (normalizedType == 2) {
+      final qPack = (qtyPerPack != null && qtyPerPack > 0) ? qtyPerPack : 5;
+      final qCarton = (qtyPerCarton != null && qtyPerCarton > 0) ? qtyPerCarton : 10;
+      final uLower = unit.trim().toLowerCase();
+      final isPackUnit = uLower.contains('باكت') || uLower.contains('علبة');
+
+      final double packSell;
+      if (packSellingPrice != null && packSellingPrice > 0) {
+        packSell = packSellingPrice;
+      } else if (sellingPrice > 0) {
+        packSell = isPackUnit ? sellingPrice : sellingPrice * qPack;
+      } else {
+        packSell = 0;
+      }
+
+      final double packPurch;
+      if (packPurchasePrice != null && packPurchasePrice > 0) {
+        packPurch = packPurchasePrice;
+      } else if (purchasePrice > 0) {
+        if (packSell > 0 && qPack > 1 && purchasePrice < (packSell / qPack) * 1.5) {
+          packPurch = purchasePrice * qPack;
+        } else if (packSellingPrice != null && packSellingPrice > 0) {
+          packPurch = purchasePrice <= packSell * 1.5 ? purchasePrice : (packSell * 0.8);
+        } else {
+          packPurch = isPackUnit ? purchasePrice : purchasePrice * qPack;
+        }
+      } else {
+        packPurch = packSell * 0.8;
+      }
+
+      final unitSell = qPack > 0 ? packSell / qPack : packSell;
+      final unitPurch = qPack > 0 ? packPurch / qPack : packPurch;
+      final cartonSell = qCarton > 0
+          ? packSell * qCarton
+          : (cartonSellingPrice != null && cartonSellingPrice > 0 ? cartonSellingPrice : null);
+      final cartonPurch = qCarton > 0
+          ? packPurch * qCarton
+          : (cartonPurchasePrice != null && cartonPurchasePrice > 0 ? cartonPurchasePrice : null);
+
+      return NormalizedMedicinePricing(
+        medicineType: 2,
+        effectiveUnitName: 'حبة (إبرة)',
+        qtyPerCarton: qCarton,
+        qtyPerPack: qPack,
+        qtyPerStrip: 1,
+        unitPurchase: unitPurch,
+        unitSell: unitSell,
+        stripPurchase: null,
+        stripSell: null,
+        packPurchase: packPurch,
+        packSell: packSell,
+        cartonPurchase: cartonPurch,
+        cartonSell: cartonSell,
+      );
+    }
+
+    if (normalizedType == 3) {
+      final qCarton = (qtyPerCarton != null && qtyPerCarton > 0) ? qtyPerCarton : 12;
+      final double cartonSell = (cartonSellingPrice != null && cartonSellingPrice > 0)
+          ? cartonSellingPrice
+          : (sellingPrice > 0 ? sellingPrice * qCarton : 0.0);
+      final double unitSell = qCarton > 0 ? (cartonSell / qCarton) : sellingPrice;
+
+      final double cartonPurch = (cartonPurchasePrice != null && cartonPurchasePrice > 0)
+          ? cartonPurchasePrice
+          : (purchasePrice > 0 ? purchasePrice * qCarton : cartonSell * 0.8);
+      final double unitPurch = qCarton > 0 ? (cartonPurch / qCarton) : purchasePrice;
+
+      return NormalizedMedicinePricing(
+        medicineType: 3,
+        effectiveUnitName: 'علبة',
+        qtyPerCarton: qCarton,
+        qtyPerPack: 1,
+        qtyPerStrip: 1,
+        unitPurchase: unitPurch,
+        unitSell: unitSell,
+        stripPurchase: null,
+        stripSell: null,
+        packPurchase: null,
+        packSell: null,
+        cartonPurchase: cartonPurch,
+        cartonSell: cartonSell,
+      );
+    }
+
+    if (normalizedType == 4) {
+      final qCarton = (qtyPerCarton != null && qtyPerCarton > 0) ? qtyPerCarton : 100;
+      final double cartonSell = (cartonSellingPrice != null && cartonSellingPrice > 0)
+          ? cartonSellingPrice
+          : (sellingPrice > 0 ? sellingPrice * qCarton : 0.0);
+      final double unitSell = qCarton > 0 ? (cartonSell / qCarton) : sellingPrice;
+
+      final double cartonPurch = (cartonPurchasePrice != null && cartonPurchasePrice > 0)
+          ? cartonPurchasePrice
+          : (purchasePrice > 0 ? purchasePrice * qCarton : cartonSell * 0.8);
+      final double unitPurch = qCarton > 0 ? (cartonPurch / qCarton) : purchasePrice;
+
+      return NormalizedMedicinePricing(
+        medicineType: 4,
+        effectiveUnitName: 'حبة',
+        qtyPerCarton: qCarton,
+        qtyPerPack: 1,
+        qtyPerStrip: 1,
+        unitPurchase: unitPurch,
+        unitSell: unitSell,
+        stripPurchase: null,
+        stripSell: null,
+        packPurchase: null,
+        packSell: null,
+        cartonPurchase: cartonPurch,
+        cartonSell: cartonSell,
+      );
+    }
+
+    // نوع 0: مراهم وأخرى / صنف عام
+    return NormalizedMedicinePricing(
+      medicineType: 0,
+      effectiveUnitName: unit.trim().isNotEmpty ? unit.trim() : 'قطعة',
+      qtyPerCarton: (qtyPerCarton != null && qtyPerCarton > 0) ? qtyPerCarton : 0,
+      qtyPerPack: (qtyPerPack != null && qtyPerPack > 0) ? qtyPerPack : 1,
+      qtyPerStrip: (qtyPerStrip != null && qtyPerStrip > 0) ? qtyPerStrip : 1,
+      unitPurchase: purchasePrice,
+      unitSell: sellingPrice,
+      stripPurchase: null,
+      stripSell: null,
+      packPurchase: (packPurchasePrice != null && packPurchasePrice > 0) ? packPurchasePrice : null,
+      packSell: (packSellingPrice != null && packSellingPrice > 0) ? packSellingPrice : null,
+      cartonPurchase: (cartonPurchasePrice != null && cartonPurchasePrice > 0) ? cartonPurchasePrice : null,
+      cartonSell: (cartonSellingPrice != null && cartonSellingPrice > 0) ? cartonSellingPrice : null,
+    );
+  }
+}
+
+/// تمثيل موحد ومحسوب بدقة لأسعار وتعبئة الدواء بمختلف وحداته
+class NormalizedMedicinePricing {
+  final int medicineType;
+  final String effectiveUnitName;
+  final int qtyPerCarton;
+  final int qtyPerPack;
+  final int qtyPerStrip;
+  final double unitPurchase;
+  final double unitSell;
+  final double? stripPurchase;
+  final double? stripSell;
+  final double? packPurchase;
+  final double? packSell;
+  final double? cartonPurchase;
+  final double? cartonSell;
+
+  const NormalizedMedicinePricing({
+    required this.medicineType,
+    required this.effectiveUnitName,
+    required this.qtyPerCarton,
+    required this.qtyPerPack,
+    required this.qtyPerStrip,
+    required this.unitPurchase,
+    required this.unitSell,
+    this.stripPurchase,
+    this.stripSell,
+    this.packPurchase,
+    this.packSell,
+    this.cartonPurchase,
+    this.cartonSell,
+  });
+
+  int get pillsPerPack => (medicineType == 1)
+      ? qtyPerPack * qtyPerStrip
+      : (medicineType == 2 ? qtyPerPack : 1);
 }

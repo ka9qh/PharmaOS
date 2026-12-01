@@ -15,6 +15,7 @@ abstract class InventoryRepository {
 
   Future<void> writeOffStock({
     required int medicineId,
+    int? batchId,
     required int quantity,
     required String reason,
     String? notes,
@@ -26,6 +27,16 @@ abstract class InventoryRepository {
     required double actualQuantity,
     required double systemQuantity,
     String? note,
+    int? userId,
+  });
+
+  Future<void> updateBatchDetails({
+    required int batchId,
+    required int medicineId,
+    int? newQuantity,
+    DateTime? expiryDate,
+    String? batchNumber,
+    double? purchasePrice,
     int? userId,
   });
 

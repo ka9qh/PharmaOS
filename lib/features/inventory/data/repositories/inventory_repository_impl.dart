@@ -34,6 +34,7 @@ class InventoryRepositoryImpl implements InventoryRepository {
               batchId: r.batchId,
               batchNumber: r.batchNumber,
               expiryDate: r.expiryDate,
+              batchPurchasePrice: r.batchPurchasePrice,
               qtyPerPack: r.qtyPerPack,
               qtyPerStrip: r.qtyPerStrip,
               qtyPerCarton: r.qtyPerCarton,
@@ -84,6 +85,7 @@ class InventoryRepositoryImpl implements InventoryRepository {
   @override
   Future<void> writeOffStock({
     required int medicineId,
+    int? batchId,
     required int quantity,
     required String reason,
     String? notes,
@@ -91,6 +93,7 @@ class InventoryRepositoryImpl implements InventoryRepository {
   }) {
     return dataSource.writeOffStock(
       medicineId: medicineId,
+      batchId: batchId,
       quantity: quantity,
       reason: reason,
       notes: notes,
@@ -101,7 +104,7 @@ class InventoryRepositoryImpl implements InventoryRepository {
         tableName: 'inventory_write_offs',
         recordId: medicineId.toString(),
         userId: recordedBy,
-        newValue: 'quantity=$quantity, reason=$reason, notes=$notes',
+        newValue: 'batchId=$batchId, quantity=$quantity, reason=$reason, notes=$notes',
       );
     });
   }
@@ -130,6 +133,35 @@ class InventoryRepositoryImpl implements InventoryRepository {
           newValue: 'actual=$actualQuantity, system=$systemQuantity, note=$note',
         );
       }
+    });
+  }
+
+  @override
+  Future<void> updateBatchDetails({
+    required int batchId,
+    required int medicineId,
+    int? newQuantity,
+    DateTime? expiryDate,
+    String? batchNumber,
+    double? purchasePrice,
+    int? userId,
+  }) {
+    return dataSource.updateBatchDetails(
+      batchId: batchId,
+      medicineId: medicineId,
+      newQuantity: newQuantity,
+      expiryDate: expiryDate,
+      batchNumber: batchNumber,
+      purchasePrice: purchasePrice,
+      userId: userId,
+    ).then((_) {
+      auditLogger.log(
+        actionType: 'UPDATE_BATCH',
+        tableName: 'batches',
+        recordId: batchId.toString(),
+        userId: userId,
+        newValue: 'med=$medicineId, qty=$newQuantity, expiry=$expiryDate, cost=$purchasePrice',
+      );
     });
   }
 

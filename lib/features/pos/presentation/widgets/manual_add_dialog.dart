@@ -4,6 +4,7 @@
 import 'package:flutter/material.dart';
 import 'dart:async';
 import '../../../../core/di/service_locator.dart';
+import '../../../../core/utils/unit_converter.dart';
 import '../../../../core/services/gemini_online_ai_service.dart';
 import '../../../medicines/domain/entities/medicines_entity.dart';
 import '../../../medicines/domain/repositories/medicines_repository.dart';
@@ -49,27 +50,40 @@ Future<void> showManualAddToCartDialog(
 
   void buildUnitOptions(MedicineEntity med) {
     unitOptions.clear();
-    final qtyPerCarton = (med.qtyPerCarton != null && med.qtyPerCarton! > 0) ? med.qtyPerCarton! : 1;
-    final qtyPerPack = (med.qtyPerPack != null && med.qtyPerPack! > 0) ? med.qtyPerPack! : 1;
-    final qtyPerStrip = (med.qtyPerStrip != null && med.qtyPerStrip! > 0) ? med.qtyPerStrip! : 1;
+    final pricing = UnitConverter.resolvePricing(
+      medicineType: med.medicineType,
+      unit: med.unit,
+      purchasePrice: med.purchasePrice,
+      sellingPrice: med.sellingPrice,
+      qtyPerCarton: med.qtyPerCarton,
+      qtyPerPack: med.qtyPerPack,
+      qtyPerStrip: med.qtyPerStrip,
+      cartonPurchasePrice: med.cartonPurchasePrice,
+      cartonSellingPrice: med.cartonSellingPrice,
+      packPurchasePrice: med.packPurchasePrice,
+      packSellingPrice: med.packSellingPrice,
+      stripPurchasePrice: med.stripPurchasePrice,
+      stripSellingPrice: med.stripSellingPrice,
+    );
 
-    final pillPrice = med.sellingPrice > 0 ? med.sellingPrice : 10.0;
+    final qtyPerCarton = pricing.qtyPerCarton > 0 ? pricing.qtyPerCarton : 1;
+    final qtyPerPack = pricing.qtyPerPack;
+    final qtyPerStrip = pricing.qtyPerStrip;
 
-    final packPrice = (med.packSellingPrice != null && med.packSellingPrice! > 0) 
-        ? med.packSellingPrice! 
-        : (med.medicineType == 2 
-            ? pillPrice * qtyPerPack 
+    final pillPrice = pricing.unitSell > 0 ? pricing.unitSell : 10.0;
+    final packPrice = (pricing.packSell != null && pricing.packSell! > 0)
+        ? pricing.packSell!
+        : (med.medicineType == 2
+            ? pillPrice * qtyPerPack
             : pillPrice * qtyPerPack * qtyPerStrip);
-        
-    final stripPrice = (med.stripSellingPrice != null && med.stripSellingPrice! > 0)
-        ? med.stripSellingPrice!
+    final stripPrice = (pricing.stripSell != null && pricing.stripSell! > 0)
+        ? pricing.stripSell!
         : (pillPrice * qtyPerStrip);
-
-    final cartonPrice = (med.cartonSellingPrice != null && med.cartonSellingPrice! > 0)
-        ? med.cartonSellingPrice!
-        : (med.medicineType == 3 || med.medicineType == 4 
-            ? pillPrice * qtyPerCarton 
-            : (med.medicineType == 2 ? packPrice * qtyPerCarton : packPrice * qtyPerCarton));
+    final cartonPrice = (pricing.cartonSell != null && pricing.cartonSell! > 0)
+        ? pricing.cartonSell!
+        : (med.medicineType == 3 || med.medicineType == 4
+            ? pillPrice * qtyPerCarton
+            : packPrice * qtyPerCarton);
 
     if (med.medicineType == 3) {
       // شراب وعصير وقطرات
@@ -284,10 +298,26 @@ Future<void> showManualAddToCartDialog(
                               spacing: 6,
                               runSpacing: 6,
                               children: inStockAlternatives.map((alt) {
+                                final altPricing = UnitConverter.resolvePricing(
+                                  medicineType: alt.medicineType,
+                                  unit: alt.unit,
+                                  purchasePrice: alt.purchasePrice,
+                                  sellingPrice: alt.sellingPrice,
+                                  qtyPerCarton: alt.qtyPerCarton,
+                                  qtyPerPack: alt.qtyPerPack,
+                                  qtyPerStrip: alt.qtyPerStrip,
+                                  cartonPurchasePrice: alt.cartonPurchasePrice,
+                                  cartonSellingPrice: alt.cartonSellingPrice,
+                                  packPurchasePrice: alt.packPurchasePrice,
+                                  packSellingPrice: alt.packSellingPrice,
+                                  stripPurchasePrice: alt.stripPurchasePrice,
+                                  stripSellingPrice: alt.stripSellingPrice,
+                                );
+                                final displayPrice = UnitConverter.formatPrice(altPricing.packSell ?? altPricing.unitSell);
                                 return ActionChip(
                                   backgroundColor: Colors.white,
                                   avatar: const Icon(Icons.check_circle, color: Colors.green, size: 16),
-                                  label: Text('${alt.nameAr} (${alt.sellingPrice.toStringAsFixed(0)} ر.ي)'),
+                                  label: Text('${alt.nameAr} ($displayPrice ر.ي)'),
                                   onPressed: () {
                                     setState(() {
                                       selected = alt;
@@ -319,6 +349,22 @@ Future<void> showManualAddToCartDialog(
                           separatorBuilder: (_, __) => const Divider(height: 1),
                           itemBuilder: (context, index) {
                             final med = results[index];
+                            final medPricing = UnitConverter.resolvePricing(
+                              medicineType: med.medicineType,
+                              unit: med.unit,
+                              purchasePrice: med.purchasePrice,
+                              sellingPrice: med.sellingPrice,
+                              qtyPerCarton: med.qtyPerCarton,
+                              qtyPerPack: med.qtyPerPack,
+                              qtyPerStrip: med.qtyPerStrip,
+                              cartonPurchasePrice: med.cartonPurchasePrice,
+                              cartonSellingPrice: med.cartonSellingPrice,
+                              packPurchasePrice: med.packPurchasePrice,
+                              packSellingPrice: med.packSellingPrice,
+                              stripPurchasePrice: med.stripPurchasePrice,
+                              stripSellingPrice: med.stripSellingPrice,
+                            );
+                            final medPriceText = UnitConverter.formatPrice(medPricing.packSell ?? medPricing.unitSell);
                             return ListTile(
                               dense: true,
                               leading: const CircleAvatar(
@@ -328,7 +374,7 @@ Future<void> showManualAddToCartDialog(
                               ),
                               title: Text(med.nameAr, style: const TextStyle(fontWeight: FontWeight.bold)),
                               subtitle: Text(
-                                '${med.nameEn ?? ""} | ${med.nameScientific ?? med.companyName ?? "دليل الصيدلية"} | ${med.sellingPrice.toStringAsFixed(0)} ر.ي',
+                                '${med.nameEn ?? ""} | ${med.nameScientific ?? med.companyName ?? "دليل الصيدلية"} | $medPriceText ر.ي',
                                 style: const TextStyle(fontSize: 11, color: Colors.blueGrey),
                                 overflow: TextOverflow.ellipsis,
                               ),

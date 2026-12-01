@@ -10,6 +10,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../../core/di/service_locator.dart';
 import '../../../../core/errors/app_exceptions.dart';
+import '../../../../core/services/shift_manager_service.dart';
+import '../../../../core/utils/unit_converter.dart';
 import '../../domain/entities/pos_entity.dart';
 import '../../../auth/presentation/providers/auth_provider.dart';
 import '../../../medicines/domain/entities/medicines_entity.dart';
@@ -21,7 +23,6 @@ import '../../../sales/domain/repositories/sales_repository.dart';
 import '../../../sales/domain/usecases/sales_usecase.dart';
 import '../../../settings/domain/repositories/settings_repository.dart';
 import '../../../returns/domain/repositories/returns_repository.dart';
-import '../../../cash_register/domain/repositories/cash_register_repository.dart';
 
 class PosCartState {
   final List<CartItem> items;
@@ -209,7 +210,10 @@ class PosNotifier extends Notifier<PosCartState> {
     try {
       final totalSales = await GetTodaySalesTotalUseCase(sl<SalesRepository>()).call();
       final totalReturns = await sl<ReturnsRepository>().getTodayReturnsTotal();
-      final cashInDrawer = await sl<CashRegisterRepository>().getCashBalance();
+      final activeShift = await ShiftManagerService.getActiveShift();
+      final double cashInDrawer = activeShift != null
+          ? (await ShiftManagerService.getLiveStats()).expectedCashInDrawer
+          : await ShiftManagerService.calculateSystemDrawerBalance();
       state = state.copyWith(
         todaySalesTotal: totalSales,
         todayReturnsTotal: totalReturns,
@@ -268,6 +272,23 @@ class PosNotifier extends Notifier<PosCartState> {
                 : 'الكمية المتوفرة من "${medicine.nameAr}" غير كافية (المتاح: $available حبة/أساسي)');
         return;
       }
+
+      final resolvedUnitPrice = explicitUnitPrice ??
+          UnitConverter.resolvePricing(
+            medicineType: medicine.medicineType,
+            unit: medicine.unit,
+            purchasePrice: medicine.purchasePrice,
+            sellingPrice: medicine.sellingPrice,
+            qtyPerCarton: medicine.qtyPerCarton,
+            qtyPerPack: medicine.qtyPerPack,
+            qtyPerStrip: medicine.qtyPerStrip,
+            cartonPurchasePrice: medicine.cartonPurchasePrice,
+            cartonSellingPrice: medicine.cartonSellingPrice,
+            packPurchasePrice: medicine.packPurchasePrice,
+            packSellingPrice: medicine.packSellingPrice,
+            stripPurchasePrice: medicine.stripPurchasePrice,
+            stripSellingPrice: medicine.stripSellingPrice,
+          ).unitSell;
       
       state = state.copyWith(items: [
         ...state.items,
@@ -276,7 +297,7 @@ class PosNotifier extends Notifier<PosCartState> {
           medicineName: medicine.nameAr,
           supplierName: medicine.supplierName,
           companyName: medicine.companyName,
-          unitPrice: explicitUnitPrice ?? medicine.sellingPrice,
+          unitPrice: resolvedUnitPrice,
           availableStockInBase: available,
           selectedUnitName: unitName,
           selectedUnitMultiplier: unitMultiplier,
@@ -408,22 +429,42 @@ class PosNotifier extends Notifier<PosCartState> {
     final currentItem = state.items[index];
     final available = await GetAvailableQuantityUseCase(sl<InventoryRepository>()).call(newMedicine.id);
 
-    // Calculate unit price for the new medicine matching the requested unit name
+    final pricing = UnitConverter.resolvePricing(
+      medicineType: newMedicine.medicineType,
+      unit: newMedicine.unit,
+      purchasePrice: newMedicine.purchasePrice,
+      sellingPrice: newMedicine.sellingPrice,
+      qtyPerCarton: newMedicine.qtyPerCarton,
+      qtyPerPack: newMedicine.qtyPerPack,
+      qtyPerStrip: newMedicine.qtyPerStrip,
+      cartonPurchasePrice: newMedicine.cartonPurchasePrice,
+      cartonSellingPrice: newMedicine.cartonSellingPrice,
+      packPurchasePrice: newMedicine.packPurchasePrice,
+      packSellingPrice: newMedicine.packSellingPrice,
+      stripPurchasePrice: newMedicine.stripPurchasePrice,
+      stripSellingPrice: newMedicine.stripSellingPrice,
+    );
+
+    // حساب السعر ومعامل التحويل بدقة بحسب الوحدة المطلوبة
     String unitName = currentItem.selectedUnitName;
     int multiplier = currentItem.selectedUnitMultiplier;
-    double unitPrice = newMedicine.sellingPrice;
+    double unitPrice = pricing.unitSell;
 
     if (unitName == 'شريط') {
-      final packQty = newMedicine.qtyPerPack ?? 1;
-      unitPrice = (newMedicine.sellingPrice / (packQty > 0 ? packQty : 1));
-    } else if (unitName == 'حبة') {
-      final packQty = newMedicine.qtyPerPack ?? 1;
-      final stripQty = newMedicine.qtyPerStrip ?? 1;
-      final totalPills = packQty * stripQty;
-      unitPrice = (newMedicine.sellingPrice / (totalPills > 0 ? totalPills : 1));
+      multiplier = pricing.qtyPerStrip;
+      unitPrice = pricing.stripSell ?? (pricing.unitSell * pricing.qtyPerStrip);
+    } else if (unitName == 'باكت') {
+      multiplier = pricing.pillsPerPack;
+      unitPrice = pricing.packSell ?? (pricing.unitSell * pricing.pillsPerPack);
+    } else if (unitName == 'حبة' || unitName == 'علبة') {
+      multiplier = 1;
+      unitPrice = pricing.unitSell;
     } else if (unitName == 'كرتون') {
-      final cartonQty = newMedicine.qtyPerCarton ?? 1;
-      unitPrice = newMedicine.sellingPrice * (cartonQty > 0 ? cartonQty : 1);
+      final qCarton = pricing.qtyPerCarton > 0 ? pricing.qtyPerCarton : 1;
+      multiplier = (newMedicine.medicineType == 3 || newMedicine.medicineType == 4)
+          ? qCarton
+          : qCarton * pricing.pillsPerPack;
+      unitPrice = pricing.cartonSell ?? ((pricing.packSell ?? pricing.unitSell) * qCarton);
     }
 
     final updatedEntities = Map<int, MedicineEntity>.from(state.medicineEntities);
@@ -497,6 +538,8 @@ class PosNotifier extends Notifier<PosCartState> {
   void clearCart() {
     state = PosCartState(
       todaySalesTotal: state.todaySalesTotal,
+      todayReturnsTotal: state.todayReturnsTotal,
+      cashInDrawerTotal: state.cashInDrawerTotal,
       taxEnabled: state.taxEnabled,
       taxRate: state.taxRate,
     );
@@ -575,10 +618,12 @@ class PosNotifier extends Notifier<PosCartState> {
         todaySalesTotal: state.todaySalesTotal + sale.totalAmount,
         todayReturnsTotal: state.todayReturnsTotal,
         cashInDrawerTotal: state.cashInDrawerTotal + (state.paymentMethod == 'نقدي' ? state.total : 0.0),
+        taxEnabled: state.taxEnabled,
+        taxRate: state.taxRate,
       );
 
       // تحميل الأرقام الحقيقية المحدثة من قاعدة البيانات
-      _loadTodayStats();
+      await _loadTodayStats();
       return true;
     } on AppException catch (e) {
       state = state.copyWith(isProcessing: false, errorMessage: e.message);
@@ -658,7 +703,11 @@ class PosNotifier extends Notifier<PosCartState> {
       state = PosCartState(
         items: newItems,
         todaySalesTotal: state.todaySalesTotal,
-        selectedCustomerId: heldInvoice['customerId'], // Although we didn't save customerId in JSON, we can get it from the DB row if we added it to the map. But for now we didn't return customerId in getSuspendedSales. Let's ignore customer selection on resume for now, or the cashier can re-select.
+        todayReturnsTotal: state.todayReturnsTotal,
+        cashInDrawerTotal: state.cashInDrawerTotal,
+        taxEnabled: state.taxEnabled,
+        taxRate: state.taxRate,
+        selectedCustomerId: heldInvoice['customerId'],
       );
 
       // delete from db

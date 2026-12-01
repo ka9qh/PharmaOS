@@ -152,7 +152,7 @@ class _CashDrawerBreakdownDialogState extends State<CashDrawerBreakdownDialog> {
                             Expanded(
                               child: _buildMetricTile(
                                 label: 'المرتجعات النقدية (-)',
-                                amount: _stats!.totalReturnsAmount,
+                                amount: _stats!.cashReturnsAmount,
                                 icon: Icons.keyboard_return,
                                 color: const Color(0xFFF59E0B),
                                 badgeText: '- منصرف نقدي',
@@ -162,7 +162,9 @@ class _CashDrawerBreakdownDialogState extends State<CashDrawerBreakdownDialog> {
                             Expanded(
                               child: _buildMetricTile(
                                 label: 'المصروفات ودفعات الموردين (-)',
-                                amount: _stats!.totalExpensesAmount + _stats!.totalVendorPaymentsAmount,
+                                amount: _stats!.totalExpensesAmount +
+                                    _stats!.totalVendorPaymentsAmount +
+                                    _stats!.cashPurchasesAmount,
                                 icon: Icons.arrow_upward,
                                 color: const Color(0xFFEF4444),
                                 badgeText: '- منصرف نقدي',
@@ -170,6 +172,32 @@ class _CashDrawerBreakdownDialogState extends State<CashDrawerBreakdownDialog> {
                             ),
                           ],
                         ),
+                        if (_stats!.cashCustomerPayments > 0 || _stats!.cashVendorReturns > 0) ...[
+                          const SizedBox(height: 10),
+                          Row(
+                            children: [
+                              Expanded(
+                                child: _buildMetricTile(
+                                  label: 'تحصيل ديون العملاء نقداً (+)',
+                                  amount: _stats!.cashCustomerPayments,
+                                  icon: Icons.payments_outlined,
+                                  color: const Color(0xFF0D9488),
+                                  badgeText: '+ وارد للدرج',
+                                ),
+                              ),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: _buildMetricTile(
+                                  label: 'استرداد مرتجع موردين (+)',
+                                  amount: _stats!.cashVendorReturns,
+                                  icon: Icons.assignment_returned_outlined,
+                                  color: const Color(0xFF2563EB),
+                                  badgeText: '+ وارد للدرج',
+                                ),
+                              ),
+                            ],
+                          ),
+                        ],
                         const SizedBox(height: 14),
 
                         // Total Net In Drawer Big Banner

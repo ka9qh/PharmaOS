@@ -16,6 +16,7 @@ import '../../features/inventory/domain/entities/inventory_entity.dart';
 import 'stock_alert_service.dart';
 import 'report_export_service.dart';
 import 'backup_service.dart';
+import 'cloud_sync_service.dart';
 
 class DayClosingSummary {
   final DateTime createdAt;
@@ -97,7 +98,10 @@ class DayClosingService {
 
   Future<double> _sumSales(DateTime start, DateTime end) async {
     final rows = await (_db.select(_db.sales)
-          ..where((s) => s.createdAt.isBetweenValues(start, end)))
+          ..where((s) =>
+              s.createdAt.isBetweenValues(start, end) &
+              s.status.equals('cancelled').not() &
+              s.status.equals('void').not()))
         .get();
     return rows.fold<double>(0, (sum, s) => sum + s.totalAmount);
   }
@@ -129,16 +133,31 @@ class DayClosingService {
   }
 
   Future<double> _sumCostOfGoodsSold(DateTime start, DateTime end) async {
-    final row = await _db.customSelect(
-      'SELECT IFNULL(SUM(si.quantity * IFNULL(b.purchase_price, 0)), 0) AS cogs '
+    final soldRow = await _db.customSelect(
+      'SELECT IFNULL(SUM(si.quantity * IFNULL(b.purchase_price, IFNULL(m.purchase_price, 0))), 0) AS cogs '
       'FROM sale_items si '
       'JOIN sales s ON s.id = si.sale_id '
       'LEFT JOIN batches b ON b.id = si.batch_id '
-      'WHERE s.created_at BETWEEN ? AND ?',
+      'LEFT JOIN medicines m ON m.id = si.medicine_id '
+      'WHERE s.status NOT IN (\'cancelled\', \'void\') AND s.created_at BETWEEN ? AND ?',
       variables: [Variable.withDateTime(start), Variable.withDateTime(end)],
-      readsFrom: {_db.saleItems, _db.sales, _db.batches},
+      readsFrom: {_db.saleItems, _db.sales, _db.batches, _db.medicines},
     ).getSingle();
-    return row.read<double>('cogs');
+    final returnedRow = await _db.customSelect(
+      'SELECT IFNULL(SUM(ri.quantity * IFNULL(b.purchase_price, IFNULL(m.purchase_price, 0))), 0) AS ret_cogs '
+      'FROM return_items ri '
+      'JOIN returns r ON r.id = ri.return_id '
+      'LEFT JOIN sale_items si ON si.id = ri.original_sale_item_id '
+      'LEFT JOIN batches b ON b.id = si.batch_id '
+      'LEFT JOIN medicines m ON m.id = ri.medicine_id '
+      'WHERE r.sale_id IS NOT NULL AND r.created_at BETWEEN ? AND ?',
+      variables: [Variable.withDateTime(start), Variable.withDateTime(end)],
+      readsFrom: {_db.returnItems, _db.returns, _db.saleItems, _db.batches, _db.medicines},
+    ).getSingle();
+    final grossCogs = soldRow.read<double>('cogs');
+    final returnedCogs = returnedRow.read<double>('ret_cogs');
+    final netCogs = grossCogs - returnedCogs;
+    return netCogs > 0 ? netCogs : 0.0;
   }
 
   // --- Helpers for Cash In Drawer calculation ---
@@ -207,7 +226,30 @@ class DayClosingService {
           ..where((p) => p.createdAt.isBetweenValues(start, end))
           ..where((p) => p.paymentMethod.equals('نقدي')))
         .get();
-    return rows.fold<double>(0, (sum, p) => sum + p.paidAmount);
+    final vpRows = await (_db.select(_db.vendorPayments)
+          ..where((v) => v.createdAt.isBetweenValues(start, end))
+          ..where((v) => v.paymentMethod.equals('نقدي')))
+        .get();
+    final directPurchases = rows
+        .where((p) => !(p.supplierInvoiceRef ?? '').trim().startsWith('توريد ') && p.paidAmount > 0)
+        .toList()
+      ..sort((a, b) => a.createdAt.compareTo(b.createdAt));
+
+    double totalDirect = 0.0;
+    final remVp = <int, double>{};
+    for (final p in directPurchases) {
+      remVp.putIfAbsent(
+        p.supplierId,
+        () => vpRows
+            .where((v) => v.supplierId == p.supplierId && !v.createdAt.isBefore(p.createdAt))
+            .fold<double>(0.0, (s, v) => s + v.amount),
+      );
+      final avail = remVp[p.supplierId] ?? 0.0;
+      final absorbed = avail < p.paidAmount ? avail : p.paidAmount;
+      remVp[p.supplierId] = avail - absorbed;
+      totalDirect += (p.paidAmount - absorbed);
+    }
+    return totalDirect;
   }
 
   /// معاينة حية لأرقام الفترة الحالية (منذ آخر إغلاق) - للعرض قبل الضغط على الزر
@@ -284,6 +326,8 @@ class DayClosingService {
             backupPath: Value(backupPath),
           ),
         );
+
+    CloudSyncService.scheduleSync(reason: 'day_closing_${summary.periodEnd.millisecondsSinceEpoch}');
 
     return DayClosingResult(
       summary: summary,

@@ -1,1090 +1,953 @@
-// خدمة الاتصال السحابي والأوامر الحية الشاملة لتطبيق المدير - PharmaOS Owner App
+// خدمة الاتصال الشامل بالسحابة + البث المباشر الفوري WebSocket + الكاش المحلي - PharmaOS Owner App
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'dart:math';
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
-import '../models/models.dart';
 import '../config/supabase_config.dart';
+import '../models/models.dart';
+import 'catalog_db_service.dart';
 
 class OwnerApiService {
-  static final OwnerApiService _instance = OwnerApiService._internal();
-  factory OwnerApiService() => _instance;
-  OwnerApiService._internal();
+  static const String _prefConfigKey = 'pharmaos_owner_config_v1';
 
-  bool _isRealtimeSubscribed = false;
-  bool get isRealtimeSubscribed => _isRealtimeSubscribed;
+  // حالة الاتصال والسحابة
+  static final ValueNotifier<bool> isCloudOnline = ValueNotifier<bool>(true);
+  static final ValueNotifier<String?> lastSyncError = ValueNotifier<String?>(null);
 
-  /// تهيئة مستمعي الأحداث الحية بنمط غير حظري (Non-blocking Resilient Pattern)
-  void initRealtimeListeners({
-    required Function(Map<String, dynamic>) onNewInvoice,
-    required Function(Map<String, dynamic>) onChatMessage,
-    required Function(Map<String, dynamic>) onCommandResponse,
-  }) {
-    _isRealtimeSubscribed = true;
-  }
-
-  /// جلب الفواتير بمهلة زمنية مرنة وتفادي الـ Timeout
-  Future<List<Map<String, dynamic>>> fetchInvoices({int limit = 50}) async {
-    try {
-      final config = await getConfig();
-      final url = config?.supabaseUrl ?? defaultSupabaseUrl;
-      final key = config?.supabaseKey ?? defaultSupabaseAnonKey;
-      final pharmacyId = config?.pharmacyId ?? 2;
-
-      final response = await http
-          .get(
-            Uri.parse('$url/rest/v1/cloud_sales?pharmacy_id=eq.$pharmacyId&order=created_at.desc&limit=$limit'),
-            headers: _headers(key),
-          )
-          .timeout(const Duration(seconds: 20));
-
-      if (response.statusCode >= 200 && response.statusCode < 300) {
-        final data = jsonDecode(response.body);
-        if (data is List) {
-          return List<Map<String, dynamic>>.from(data);
-        }
-      }
-      return [];
-    } on TimeoutException {
-      throw 'انتهت مهلة استجابة الخادم أثناء جلب الفواتير، يرجى المحاولة ثانية.';
-    } catch (e) {
-      rethrow;
-    }
-  }
-
-  /// واجهة استدعاء الأوامر بنمط الكائن المفرد
-  Future<bool> dispatchCommand({
-    required String command,
-    required Map<String, dynamic> payload,
-    dynamic branchId,
-  }) => sendRemoteCommand(command, payload, branchId: branchId);
-
-  // إعدادات ومفاتيح صريحة وثابتة (Hardcoded Constants) تمنع عودة null أو ضياع الإعدادات
-  static const String defaultSupabaseUrl = SupabaseConfig.url;
-  static const String defaultSupabaseAnonKey = SupabaseConfig.anonKey;
-
-  static const String _prefPharmacyId = 'owner_pharmacy_id_v1';
-  static const String _prefBranchId = 'owner_branch_id_v1';
-  static const String _prefPharmacyName = 'owner_pharmacy_name_v1';
-  static const String _prefLicenseKey = 'owner_license_key_v1';
-  static const String _prefLicenseType = 'owner_license_type_v1';
-  static const String _prefManagerName = 'owner_manager_name_v1';
-  static const String _prefSupabaseUrl = 'owner_supabase_url_v1';
-  static const String _prefSupabaseKey = 'owner_supabase_key_v1';
-  static const String _prefBranchesList = 'owner_branches_list_v1';
-  static const String _prefDeviceFingerprint = 'owner_device_fingerprint_v1';
-
-  /// توليد معرف UUID v4 قياسي وصحيح لمنع أخطاء 400 في Supabase
-  static String generateUuidV4() {
-    final random = Random.secure();
-    final bytes = List<int>.generate(16, (_) => random.nextInt(256));
-    bytes[6] = (bytes[6] & 0x0f) | 0x40; // Version 4
-    bytes[8] = (bytes[8] & 0x3f) | 0x80; // Variant 10
-    final hex = bytes.map((b) => b.toRadixString(16).padLeft(2, '0')).join();
-    return '${hex.substring(0, 8)}-${hex.substring(8, 12)}-${hex.substring(12, 16)}-${hex.substring(16, 20)}-${hex.substring(20, 32)}';
-  }
-
-  /// تحويل معرف الفرع لرقم صحيح مناسب لحقل Supabase branch_id (integer)
-  static int resolveBranchId(dynamic branchId, int defaultBranchId) {
-    if (branchId is int) return branchId;
-    if (branchId != null) {
-      final parsed = int.tryParse(branchId.toString());
-      if (parsed != null) return parsed;
-    }
-    return defaultBranchId;
-  }
-
-  /// فحص توفر اتصال حقيقي بالإنترنت وتسجيل أي أخطاء بالاتصال
-  static Future<bool> hasInternetConnection() async {
-    try {
-      final config = await getConfig();
-      final url = config?.supabaseUrl ?? defaultSupabaseUrl;
-      final key = config?.supabaseKey ?? defaultSupabaseAnonKey;
-
-      final response = await http.get(
-        Uri.parse('$url/rest/v1/pharmacies?select=id&limit=1'),
-        headers: _headers(key),
-      ).timeout(SupabaseConfig.requestTimeout);
-      if (response.statusCode >= 200 && response.statusCode < 500) {
-        return true;
-      }
-      debugPrint('hasInternetConnection Supabase returned status ${response.statusCode}: ${response.body}');
-    } catch (e) {
-      debugPrint('hasInternetConnection Supabase ping error: $e');
-    }
-
-    try {
-      final res = await http
-          .get(Uri.parse('https://www.cloudflare.com'))
-          .timeout(const Duration(seconds: 15));
-      return res.statusCode >= 200 && res.statusCode < 500;
-    } catch (e) {
-      debugPrint('hasInternetConnection fallback ping error: $e');
-      return true;
-    }
-  }
-
-  static Future<String> getOrCreateDeviceFingerprint() async {
+  // =====================================================================
+  // إدارة الإعدادات وتسجيل الدخول
+  // =====================================================================
+  static Future<OwnerConfig?> getConfig() async {
     final prefs = await SharedPreferences.getInstance();
-    String? fp = prefs.getString(_prefDeviceFingerprint);
-    if (fp == null || fp.isEmpty) {
-      final os =
-          Platform.isAndroid ? 'Android' : (Platform.isIOS ? 'iOS' : 'Mobile');
-      fp = 'PHONE-$os-${DateTime.now().millisecondsSinceEpoch}';
-      await prefs.setString(_prefDeviceFingerprint, fp);
-    }
-    return fp;
-  }
-
-  static Future<void> saveConfig(OwnerTenantConfig config) async {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setInt(_prefPharmacyId, config.pharmacyId);
-    await prefs.setInt(_prefBranchId, config.branchId);
-    await prefs.setString(_prefPharmacyName, config.pharmacyName);
-    await prefs.setString(_prefLicenseKey, config.licenseKey);
-    await prefs.setString(_prefLicenseType, config.licenseType);
-    await prefs.setString(_prefManagerName, config.managerName);
-    await prefs.setString(_prefSupabaseUrl, config.supabaseUrl);
-    await prefs.setString(_prefSupabaseKey, config.supabaseKey);
-    await prefs.setStringList(_prefBranchesList, config.branches);
-  }
-
-  static Future<OwnerTenantConfig?> getConfig() async {
-    final prefs = await SharedPreferences.getInstance();
-    final pharmacyId = prefs.getInt(_prefPharmacyId) ?? 2;
-
-    final savedUrl = prefs.getString(_prefSupabaseUrl);
-    final savedKey = prefs.getString(_prefSupabaseKey);
-
-    return OwnerTenantConfig(
-      pharmacyId: pharmacyId,
-      branchId: prefs.getInt(_prefBranchId) ?? 2,
-      pharmacyName: prefs.getString(_prefPharmacyName) ?? 'صيدلية نموذجية',
-      licenseKey: prefs.getString(_prefLicenseKey) ?? 'PHARMA-DEFAULT',
-      licenseType: prefs.getString(_prefLicenseType) ?? 'full',
-      managerName: prefs.getString(_prefManagerName) ?? 'المدير العام',
-      supabaseUrl: (savedUrl != null && savedUrl.trim().isNotEmpty)
-          ? savedUrl.trim()
-          : defaultSupabaseUrl,
-      supabaseKey: (savedKey != null && savedKey.trim().isNotEmpty && !savedKey.contains('sb_publishable'))
-          ? savedKey.trim()
-          : defaultSupabaseAnonKey,
-      branches: prefs.getStringList(_prefBranchesList) ?? ['الفرع الرئيسي', 'فرع 2'],
-    );
-  }
-
-  /// جلب تفاصيل وأصناف فاتورة معينة (سواء بيع، شراء، أو مرتجع)
-  static Future<List<Map<String, dynamic>>> fetchSaleItems(int saleId) async {
-    final config = await getConfig();
-    if (config == null) return [];
+    final raw = prefs.getString(_prefConfigKey);
+    if (raw == null || raw.isEmpty) return null;
     try {
-      final url =
-          '${config.supabaseUrl}/rest/v1/cloud_sale_items?sale_id=eq.$saleId&order=id.asc';
-      final response = await http
-          .get(Uri.parse(url), headers: _headers(config.supabaseKey))
-          .timeout(const Duration(seconds: 6));
-      if (response.statusCode >= 200 && response.statusCode < 300) {
-        final data = jsonDecode(response.body);
-        if (data is List) {
-          return List<Map<String, dynamic>>.from(data);
-        }
-      }
-    } catch (e) {
-      debugPrint('fetchSaleItems error ($saleId): $e');
+      final cfg = OwnerConfig.fromJson(jsonDecode(raw) as Map<String, dynamic>);
+      if (cfg.licenseKey.isEmpty) return null;
+      return cfg;
+    } catch (_) {
+      return null;
     }
-    return [];
   }
 
-  static Future<void> logout() async {
+  static Future<void> saveConfig(OwnerConfig config) async {
     final prefs = await SharedPreferences.getInstance();
-    await prefs.clear();
+    await prefs.setString(_prefConfigKey, jsonEncode(config.toJson()));
   }
 
-  static Map<String, String> _headers(String apiKey) => {
-        'apikey': apiKey,
-        'Authorization': 'Bearer $apiKey',
+  static Future<void> clearConfig() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.remove(_prefConfigKey);
+  }
+
+  static Map<String, String> _headers(OwnerConfig cfg, {bool preferUpsert = false}) => {
+        'apikey': cfg.supabaseKey.isNotEmpty ? cfg.supabaseKey : SupabaseConfig.anonKey,
+        'Authorization':
+            'Bearer ${cfg.supabaseKey.isNotEmpty ? cfg.supabaseKey : SupabaseConfig.anonKey}',
         'Content-Type': 'application/json',
-        'Prefer': 'return=representation',
+        if (preferUpsert) 'Prefer': 'resolution=merge-duplicates,return=minimal',
       };
 
-  /// فحص حالة الجهاز وما إذا كان المدير قد عطله من النظام المكتبي
-  static Future<bool> isDeviceActive() async {
-    try {
-      final config = await getConfig();
-      if (config == null) return true;
-      final fp = await getOrCreateDeviceFingerprint();
+  static String _baseUrl(OwnerConfig cfg) {
+    final url = cfg.supabaseUrl.trim().isNotEmpty ? cfg.supabaseUrl.trim() : SupabaseConfig.url;
+    return url.endsWith('/') ? url.substring(0, url.length - 1) : url;
+  }
 
+  static Future<Map<String, dynamic>?> testConnection(OwnerConfig cfg) async {
+    try {
       final res = await http
           .get(
             Uri.parse(
-                '${config.supabaseUrl}/rest/v1/branches?device_fingerprint=eq.$fp&pharmacy_id=eq.${config.pharmacyId}&select=id,is_active'),
-            headers: _headers(config.supabaseKey),
+              '${_baseUrl(cfg)}/rest/v1/cloud_sales?pharmacy_id=eq.${cfg.pharmacyId}&limit=1',
+            ),
+            headers: _headers(cfg),
           )
           .timeout(SupabaseConfig.requestTimeout);
-
       if (res.statusCode >= 200 && res.statusCode < 300) {
-        final list = jsonDecode(res.body);
-        if (list is List && list.isNotEmpty) {
-          final row = list.first;
-          return row['is_active'] != false;
+        isCloudOnline.value = true;
+        lastSyncError.value = null;
+        return {'ok': true};
+      }
+      isCloudOnline.value = false;
+      return {'ok': false, 'error': 'HTTP ${res.statusCode}: ${res.body}'};
+    } catch (e) {
+      isCloudOnline.value = false;
+      lastSyncError.value = e.toString();
+      return {'ok': false, 'error': e.toString()};
+    }
+  }
+
+  // =====================================================================
+  // مساعد طلبات HTTP مع كاش محلي تلقائي للنت الضعيف والانقطاع
+  // =====================================================================
+  static Future<({List<Map<String, dynamic>> rows, bool fromCache})> _getListWithCache({
+    required OwnerConfig cfg,
+    required String cacheKey,
+    required String queryPath,
+    Duration timeout = const Duration(seconds: 9),
+  }) async {
+    final url = '${_baseUrl(cfg)}/rest/v1/$queryPath';
+    try {
+      final res = await http.get(Uri.parse(url), headers: _headers(cfg)).timeout(timeout);
+      if (res.statusCode == 200) {
+        final decoded = jsonDecode(res.body);
+        if (decoded is List) {
+          final rows = decoded.whereType<Map<String, dynamic>>().toList();
+          await CatalogDbService.writeCache(cacheKey, rows);
+          isCloudOnline.value = true;
+          lastSyncError.value = null;
+          return (rows: rows, fromCache: false);
+        }
+      }
+      lastSyncError.value = 'HTTP ${res.statusCode}';
+    } catch (e) {
+      isCloudOnline.value = false;
+      lastSyncError.value = 'ضعف/انقطاع الاتصال: $e';
+    }
+
+    final cached = await CatalogDbService.readCache(cacheKey);
+    if (cached is List) {
+      return (rows: cached.whereType<Map<String, dynamic>>().toList(), fromCache: true);
+    }
+    return (rows: <Map<String, dynamic>>[], fromCache: true);
+  }
+
+  // =====================================================================
+  // 1. لوحة المعلومات الشاملة (Dashboard Summary)
+  // =====================================================================
+  static Future<DashboardSummary> fetchDashboardSummary(OwnerConfig cfg) async {
+    final results = await Future.wait([
+      fetchSales(cfg, limit: 120),
+      fetchPurchases(cfg, limit: 80),
+      fetchReturns(cfg, limit: 80),
+      fetchExpenses(cfg, limit: 80),
+      fetchSuppliers(cfg),
+      fetchCustomers(cfg),
+      fetchBatches(cfg, limit: 300),
+      fetchActiveShift(cfg),
+      fetchConsultations(cfg),
+      fetchWantedItems(cfg),
+      fetchDayClosings(cfg, limit: 5),
+      fetchMedicinesLive(cfg, limit: 400),
+    ]);
+
+    final salesRes = results[0] as ({List<CloudSale> items, bool fromCache});
+    final purchases = results[1] as List<CloudPurchase>;
+    final returns = results[2] as List<CloudReturn>;
+    final expenses = results[3] as List<CloudExpense>;
+    final suppliers = results[4] as List<CloudSupplier>;
+    final customers = results[5] as List<CloudCustomer>;
+    final batches = results[6] as List<CloudBatch>;
+    final shift = results[7] as CloudShift?;
+    final consultations = results[8] as List<TeleConsultation>;
+    final wanted = results[9] as List<CloudWantedItem>;
+    final closings = results[10] as List<CloudDayClosing>;
+    final meds = results[11] as List<CloudMedicine>;
+
+    final now = DateTime.now();
+    bool isToday(DateTime dt) =>
+        dt.year == now.year && dt.month == now.month && dt.day == now.day;
+
+    final todaySalesList = salesRes.items
+        .where((s) => isToday(s.createdAt) && s.status != 'cancelled' && s.status != 'void')
+        .toList();
+    final todaySalesTotal =
+        todaySalesList.fold<double>(0.0, (sum, s) => sum + s.totalAmount);
+    final walletToday = todaySalesList
+        .where((s) => s.paymentMethod.contains('محفظة') || s.paymentMethod.contains('بطاقة'))
+        .fold<double>(0.0, (sum, s) => sum + s.totalAmount);
+    final creditToday = todaySalesList
+        .where((s) => s.paymentMethod.contains('آجل') || s.paymentMethod.contains('اجل'))
+        .fold<double>(0.0, (sum, s) => sum + s.totalAmount);
+
+    final todayPurchasesTotal = purchases
+        .where((p) => isToday(p.createdAt))
+        .fold<double>(0.0, (sum, p) => sum + p.totalAmount);
+
+    final todayReturnsTotal = returns
+        .where((r) => isToday(r.createdAt))
+        .fold<double>(0.0, (sum, r) => sum + r.totalAmount);
+
+    final todayExpensesTotal = expenses
+        .where((e) => isToday(e.createdAt))
+        .fold<double>(0.0, (sum, e) => sum + e.amount);
+
+    final cashDrawer = shift?.expectedCashInDrawer ??
+        (todaySalesTotal - walletToday - creditToday - todayReturnsTotal - todayExpensesTotal);
+
+    final expiringBatches = batches
+        .where((b) => b.quantity > 0 && b.daysUntilExpiry <= 90)
+        .toList()
+      ..sort((a, b) => a.expiryDate.compareTo(b.expiryDate));
+
+    final lowStockCount =
+        meds.where((m) => m.availableQuantity > 0 && m.availableQuantity <= m.reorderLevel).length;
+
+    return DashboardSummary(
+      todaySales: todaySalesTotal,
+      todayInvoicesCount: todaySalesList.length,
+      todayPurchases: todayPurchasesTotal,
+      todayReturns: todayReturnsTotal,
+      todayExpenses: todayExpensesTotal,
+      cashInDrawer: cashDrawer,
+      walletSalesToday: walletToday,
+      creditSalesToday: creditToday,
+      totalSupplierDebt: suppliers.fold<double>(0.0, (s, x) => s + x.totalDebt),
+      totalCustomerDebt: customers.fold<double>(0.0, (s, x) => s + x.totalDebt),
+      expiringSoonCount: expiringBatches.length,
+      lowStockCount: lowStockCount,
+      pendingConsultationsCount:
+          consultations.where((c) => c.status == 'pending').length,
+      unreadWantedCount: wanted.where((w) => !w.isFulfilled).length,
+      lastClosingProfit: closings.isNotEmpty ? closings.first.netProfit : 0.0,
+      activeShift: shift,
+      recentSales: salesRes.items.take(25).toList(),
+      alertBatches: expiringBatches.take(20).toList(),
+      isFromCache: salesRes.fromCache,
+    );
+  }
+
+  // =====================================================================
+  // 2. المبيعات وبنود الفواتير والمشتريات والمرتجعات
+  // =====================================================================
+  static Future<({List<CloudSale> items, bool fromCache})> fetchSales(
+    OwnerConfig cfg, {
+    int limit = 200,
+  }) async {
+    final res = await _getListWithCache(
+      cfg: cfg,
+      cacheKey: 'sales_${cfg.pharmacyId}_${cfg.branchId}',
+      queryPath:
+          'cloud_sales?pharmacy_id=eq.${cfg.pharmacyId}&branch_id=eq.${cfg.branchId}&order=created_at.desc&limit=$limit',
+    );
+    return (
+      items: res.rows.map(CloudSale.fromJson).toList(),
+      fromCache: res.fromCache,
+    );
+  }
+
+  static Future<List<CloudSaleItem>> fetchSaleItems(
+    OwnerConfig cfg,
+    String invoiceNumber,
+  ) async {
+    final encoded = Uri.encodeComponent(invoiceNumber);
+    final res = await _getListWithCache(
+      cfg: cfg,
+      cacheKey: 'sale_items_${cfg.pharmacyId}_$invoiceNumber',
+      queryPath:
+          'cloud_sale_items?pharmacy_id=eq.${cfg.pharmacyId}&invoice_number=eq.$encoded&order=id.asc',
+    );
+    return res.rows.map(CloudSaleItem.fromJson).toList();
+  }
+
+  static Future<List<CloudPurchase>> fetchPurchases(
+    OwnerConfig cfg, {
+    int limit = 150,
+  }) async {
+    final res = await _getListWithCache(
+      cfg: cfg,
+      cacheKey: 'purchases_${cfg.pharmacyId}_${cfg.branchId}',
+      queryPath:
+          'cloud_purchases?pharmacy_id=eq.${cfg.pharmacyId}&branch_id=eq.${cfg.branchId}&order=created_at.desc&limit=$limit',
+    );
+    return res.rows.map(CloudPurchase.fromJson).toList();
+  }
+
+  static Future<List<CloudPurchaseItem>> fetchPurchaseItems(
+    OwnerConfig cfg,
+    String purchaseNumber,
+  ) async {
+    final encoded = Uri.encodeComponent(purchaseNumber);
+    final res = await _getListWithCache(
+      cfg: cfg,
+      cacheKey: 'purchase_items_${cfg.pharmacyId}_$purchaseNumber',
+      queryPath:
+          'cloud_purchase_items?pharmacy_id=eq.${cfg.pharmacyId}&purchase_number=eq.$encoded&order=id.asc',
+    );
+    return res.rows.map(CloudPurchaseItem.fromJson).toList();
+  }
+
+  static Future<List<CloudReturn>> fetchReturns(
+    OwnerConfig cfg, {
+    int limit = 150,
+  }) async {
+    final res = await _getListWithCache(
+      cfg: cfg,
+      cacheKey: 'returns_${cfg.pharmacyId}_${cfg.branchId}',
+      queryPath:
+          'cloud_returns?pharmacy_id=eq.${cfg.pharmacyId}&branch_id=eq.${cfg.branchId}&order=created_at.desc&limit=$limit',
+    );
+    return res.rows.map(CloudReturn.fromJson).toList();
+  }
+
+  // =====================================================================
+  // 3. المخزون المتوفر والدفعات والأدوية
+  // =====================================================================
+  static Future<List<CloudMedicine>> fetchMedicinesLive(
+    OwnerConfig cfg, {
+    int limit = 800,
+  }) async {
+    final res = await _getListWithCache(
+      cfg: cfg,
+      cacheKey: 'medicines_live_${cfg.pharmacyId}_${cfg.branchId}',
+      queryPath:
+          'cloud_medicines?pharmacy_id=eq.${cfg.pharmacyId}&branch_id=eq.${cfg.branchId}&order=available_quantity.desc,id.asc&limit=$limit',
+    );
+    return res.rows.map(CloudMedicine.fromJson).toList();
+  }
+
+  static Future<List<CloudBatch>> fetchBatches(
+    OwnerConfig cfg, {
+    int limit = 400,
+  }) async {
+    final res = await _getListWithCache(
+      cfg: cfg,
+      cacheKey: 'batches_${cfg.pharmacyId}_${cfg.branchId}',
+      queryPath:
+          'cloud_batches?pharmacy_id=eq.${cfg.pharmacyId}&branch_id=eq.${cfg.branchId}&quantity=gt.0&order=expiry_date.asc&limit=$limit',
+    );
+    return res.rows.map(CloudBatch.fromJson).toList();
+  }
+
+  // =====================================================================
+  // 4. المالية: موردين، عملاء، مصاريف، تقفيل اليوميات، الورديات، المحافظ
+  // =====================================================================
+  static Future<List<CloudSupplier>> fetchSuppliers(OwnerConfig cfg) async {
+    final res = await _getListWithCache(
+      cfg: cfg,
+      cacheKey: 'suppliers_${cfg.pharmacyId}_${cfg.branchId}',
+      queryPath:
+          'cloud_suppliers?pharmacy_id=eq.${cfg.pharmacyId}&branch_id=eq.${cfg.branchId}&order=total_debt.desc',
+    );
+    return res.rows.map(CloudSupplier.fromJson).toList();
+  }
+
+  static Future<List<CloudCustomer>> fetchCustomers(OwnerConfig cfg) async {
+    final res = await _getListWithCache(
+      cfg: cfg,
+      cacheKey: 'customers_${cfg.pharmacyId}_${cfg.branchId}',
+      queryPath:
+          'cloud_customers?pharmacy_id=eq.${cfg.pharmacyId}&branch_id=eq.${cfg.branchId}&order=total_debt.desc',
+    );
+    return res.rows.map(CloudCustomer.fromJson).toList();
+  }
+
+  static Future<List<CloudExpense>> fetchExpenses(
+    OwnerConfig cfg, {
+    int limit = 150,
+  }) async {
+    final res = await _getListWithCache(
+      cfg: cfg,
+      cacheKey: 'expenses_${cfg.pharmacyId}_${cfg.branchId}',
+      queryPath:
+          'cloud_expenses?pharmacy_id=eq.${cfg.pharmacyId}&branch_id=eq.${cfg.branchId}&order=created_at.desc&limit=$limit',
+    );
+    return res.rows.map(CloudExpense.fromJson).toList();
+  }
+
+  static Future<List<CloudDayClosing>> fetchDayClosings(
+    OwnerConfig cfg, {
+    int limit = 60,
+  }) async {
+    final res = await _getListWithCache(
+      cfg: cfg,
+      cacheKey: 'closings_${cfg.pharmacyId}_${cfg.branchId}',
+      queryPath:
+          'cloud_day_closings?pharmacy_id=eq.${cfg.pharmacyId}&branch_id=eq.${cfg.branchId}&order=closing_date.desc&limit=$limit',
+    );
+    return res.rows.map(CloudDayClosing.fromJson).toList();
+  }
+
+  static Future<CloudShift?> fetchActiveShift(OwnerConfig cfg) async {
+    final res = await _getListWithCache(
+      cfg: cfg,
+      cacheKey: 'shift_${cfg.pharmacyId}_${cfg.branchId}',
+      queryPath:
+          'cloud_shifts?pharmacy_id=eq.${cfg.pharmacyId}&branch_id=eq.${cfg.branchId}&order=updated_at.desc&limit=1',
+    );
+    if (res.rows.isEmpty) return null;
+    return CloudShift.fromJson(res.rows.first);
+  }
+
+  static Future<List<CloudWallet>> fetchWallets(OwnerConfig cfg) async {
+    final res = await _getListWithCache(
+      cfg: cfg,
+      cacheKey: 'wallets_${cfg.pharmacyId}_${cfg.branchId}',
+      queryPath:
+          'cloud_wallets?pharmacy_id=eq.${cfg.pharmacyId}&branch_id=eq.${cfg.branchId}&order=local_id.asc',
+    );
+    return res.rows.map(CloudWallet.fromJson).toList();
+  }
+
+  // =====================================================================
+  // 5. الوصفات، النواقص، الموظفين، الاستشارات، النسخ الاحتياطي
+  // =====================================================================
+  static Future<List<CloudPrescription>> fetchPrescriptions(
+    OwnerConfig cfg, {
+    int limit = 120,
+  }) async {
+    final res = await _getListWithCache(
+      cfg: cfg,
+      cacheKey: 'prescriptions_${cfg.pharmacyId}_${cfg.branchId}',
+      queryPath:
+          'cloud_prescriptions?pharmacy_id=eq.${cfg.pharmacyId}&branch_id=eq.${cfg.branchId}&order=created_at.desc&limit=$limit',
+    );
+    return res.rows.map(CloudPrescription.fromJson).toList();
+  }
+
+  static Future<List<CloudWantedItem>> fetchWantedItems(OwnerConfig cfg) async {
+    final res = await _getListWithCache(
+      cfg: cfg,
+      cacheKey: 'wanted_${cfg.pharmacyId}_${cfg.branchId}',
+      queryPath:
+          'cloud_wanted_items?pharmacy_id=eq.${cfg.pharmacyId}&branch_id=eq.${cfg.branchId}&order=created_at.desc&limit=200',
+    );
+    return res.rows.map(CloudWantedItem.fromJson).toList();
+  }
+
+  static Future<List<CloudWorker>> fetchWorkers(OwnerConfig cfg) async {
+    final res = await _getListWithCache(
+      cfg: cfg,
+      cacheKey: 'workers_${cfg.pharmacyId}_${cfg.branchId}',
+      queryPath:
+          'cloud_workers?pharmacy_id=eq.${cfg.pharmacyId}&branch_id=eq.${cfg.branchId}&order=local_id.asc',
+    );
+    return res.rows.map(CloudWorker.fromJson).toList();
+  }
+
+  static Future<List<TeleConsultation>> fetchConsultations(OwnerConfig cfg) async {
+    final res = await _getListWithCache(
+      cfg: cfg,
+      cacheKey: 'tele_consults_${cfg.pharmacyId}',
+      queryPath:
+          'tele_consultations?pharmacy_id=eq.${cfg.pharmacyId}&order=created_at.desc&limit=60',
+    );
+    return res.rows.map(TeleConsultation.fromJson).toList();
+  }
+
+  static Future<bool> replyToConsultation({
+    required OwnerConfig cfg,
+    required String consultationId,
+    required String ownerReply,
+    required List<String> suggestedMedicines,
+  }) async {
+    try {
+      final res = await http
+          .patch(
+            Uri.parse('${_baseUrl(cfg)}/rest/v1/tele_consultations?id=eq.$consultationId'),
+            headers: _headers(cfg),
+            body: jsonEncode({
+              'owner_reply': ownerReply,
+              'suggested_medicines': suggestedMedicines,
+              'status': 'replied',
+              'replied_at': DateTime.now().toIso8601String(),
+            }),
+          )
+          .timeout(SupabaseConfig.requestTimeout);
+      return res.statusCode >= 200 && res.statusCode < 300;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  static Future<List<CloudBackupRecord>> fetchBackupsHistory(OwnerConfig cfg) async {
+    final res = await _getListWithCache(
+      cfg: cfg,
+      cacheKey: 'backups_${cfg.pharmacyId}',
+      queryPath:
+          'cloud_backups_history?pharmacy_id=eq.${cfg.pharmacyId}&order=created_at.desc&limit=40',
+    );
+    return res.rows.map(CloudBackupRecord.fromJson).toList();
+  }
+
+  // =====================================================================
+  // 6. الدردشة الفورية مع الكاشير
+  // =====================================================================
+  static Future<List<OwnerChatMessage>> fetchChatMessages(OwnerConfig cfg) async {
+    final res = await _getListWithCache(
+      cfg: cfg,
+      cacheKey: 'chat_${cfg.pharmacyId}_${cfg.branchId}',
+      queryPath:
+          'owner_chat_messages?pharmacy_id=eq.${cfg.pharmacyId}&order=created_at.asc&limit=100',
+    );
+    return res.rows.map(OwnerChatMessage.fromJson).toList();
+  }
+
+  static Future<bool> sendChatMessage({
+    required OwnerConfig cfg,
+    required String messageText,
+    String? imageBase64,
+  }) async {
+    try {
+      final res = await http
+          .post(
+            Uri.parse('${_baseUrl(cfg)}/rest/v1/owner_chat_messages'),
+            headers: _headers(cfg),
+            body: jsonEncode({
+              'pharmacy_id': cfg.pharmacyId,
+              'branch_id': cfg.branchId,
+              'sender': 'owner',
+              'sender_type': 'owner',
+              'sender_name': 'المدير (${cfg.pharmacyName})',
+              'message': messageText,
+              'message_text': messageText,
+              if (imageBase64 != null) 'image_base64': imageBase64,
+            }),
+          )
+          .timeout(SupabaseConfig.requestTimeout);
+      return res.statusCode >= 200 && res.statusCode < 300;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  // =====================================================================
+  // 7. الأوامر السحابية (متوافقة مع type/payload و command_type/command_payload)
+  // =====================================================================
+  static Future<bool> sendRemoteCommand({
+    required OwnerConfig cfg,
+    required String commandType,
+    required Map<String, dynamic> payload,
+  }) async {
+    try {
+      final res = await http
+          .post(
+            Uri.parse('${_baseUrl(cfg)}/rest/v1/remote_commands'),
+            headers: _headers(cfg),
+            body: jsonEncode({
+              'pharmacy_id': cfg.pharmacyId,
+              'branch_id': cfg.branchId,
+              'type': commandType,
+              'command_type': commandType,
+              'payload': payload,
+              'command_payload': payload,
+              'status': 'pending',
+            }),
+          )
+          .timeout(SupabaseConfig.requestTimeout);
+      return res.statusCode >= 200 && res.statusCode < 300;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  static Future<bool> updateMedicinePrice({
+    required OwnerConfig cfg,
+    required int localMedicineId,
+    required String barcode,
+    required String medicineName,
+    required double newSellingPrice,
+    double? newStripPrice,
+    double? newPackPrice,
+    double? newCartonPrice,
+  }) async {
+    return sendRemoteCommand(
+      cfg: cfg,
+      commandType: 'price_update',
+      payload: {
+        'local_medicine_id': localMedicineId,
+        'barcode': barcode,
+        'medicine_name': medicineName,
+        'new_price': newSellingPrice,
+        if (newStripPrice != null) 'new_strip_price': newStripPrice,
+        if (newPackPrice != null) 'new_pack_price': newPackPrice,
+        if (newCartonPrice != null) 'new_carton_price': newCartonPrice,
+      },
+    );
+  }
+
+  static Future<bool> triggerRemoteSyncNow(OwnerConfig cfg) {
+    return sendRemoteCommand(
+      cfg: cfg,
+      commandType: 'force_sync',
+      payload: {'requested_at': DateTime.now().toIso8601String()},
+    );
+  }
+
+  // =====================================================================
+  // 8. استقبال البث المباشر الفوري الحقيقي (WebSocket Phoenix + fallback HTTP)
+  // =====================================================================
+  static Future<CloudStreamFrame?> fetchLatestStreamFrame(
+    OwnerConfig cfg,
+    String channel,
+  ) async {
+    try {
+      final res = await http
+          .get(
+            Uri.parse(
+              '${_baseUrl(cfg)}/rest/v1/cloud_stream_frames?pharmacy_id=eq.${cfg.pharmacyId}&branch_id=eq.${cfg.branchId}&stream_type=eq.$channel&order=created_at.desc&limit=1',
+            ),
+            headers: _headers(cfg),
+          )
+          .timeout(const Duration(seconds: 6));
+      if (res.statusCode == 200) {
+        final decoded = jsonDecode(res.body);
+        if (decoded is List && decoded.isNotEmpty) {
+          return CloudStreamFrame.fromJson(decoded.first as Map<String, dynamic>);
         }
       }
     } catch (_) {}
-    return true;
-  }
-
-  /// تسجيل الدخول عبر مسح باركود الاتصال السريع أو رمز التفعيل
-  static Future<OwnerTenantConfig> loginWithActivationKey(String rawKey) async {
-    final key = rawKey.trim();
-    if (key.isEmpty) {
-      throw Exception('يرجى تصوير باركود الاتصال المعروض في شاشة النظام');
-    }
-
-    int? parsedPharmacyId;
-    int? parsedBranchId;
-    String? parsedPharmacyName;
-    String? parsedLicenseKey;
-    String? parsedLicenseType;
-    String supabaseUrl = defaultSupabaseUrl;
-    String supabaseKey = defaultSupabaseAnonKey;
-
-    // 1. فحص إذا كان الرمز عبارة عن JSON مشفر من بطاقة الترخيص
-    if (key.startsWith('{') && key.endsWith('}')) {
-      try {
-        final jsonMap = jsonDecode(key) as Map<String, dynamic>;
-        parsedPharmacyId =
-            int.tryParse(jsonMap['pharmacy_id']?.toString() ?? '');
-        parsedBranchId = int.tryParse(jsonMap['branch_id']?.toString() ?? '');
-        parsedPharmacyName = jsonMap['pharmacy_name']?.toString();
-        parsedLicenseKey = jsonMap['license_key']?.toString();
-        parsedLicenseType = jsonMap['license_type']?.toString();
-        if (jsonMap['supabase_url'] != null &&
-            jsonMap['supabase_url'].toString().isNotEmpty) {
-          supabaseUrl = jsonMap['supabase_url'].toString();
-        }
-        if (jsonMap['supabase_key'] != null &&
-            jsonMap['supabase_key'].toString().isNotEmpty &&
-            !jsonMap['supabase_key'].toString().contains('sb_publishable')) {
-          supabaseKey = jsonMap['supabase_key'].toString();
-        }
-      } catch (_) {}
-    } else if (key.contains('#')) {
-      // فحص إذا كان بالتنسيق: PHARMAOS#pharmacyId#licenseKey#name#url
-      final parts = key.split('#');
-      if (parts.length >= 3) {
-        parsedPharmacyId = int.tryParse(parts[1]);
-        parsedLicenseKey = parts[2];
-        if (parts.length >= 4) parsedPharmacyName = parts[3];
-        if (parts.length >= 5 && parts[4].isNotEmpty) supabaseUrl = parts[4];
-      }
-    } else {
-      parsedLicenseKey = key;
-    }
-
-    try {
-      dynamic pharmacyData;
-
-      // البحث في Supabase بالمعرف أو بمفتاح الترخيص باستخدام الأعمدة الأساسية المضمونة
-      if (parsedPharmacyId != null) {
-        final res = await http
-            .get(
-              Uri.parse(
-                  '$supabaseUrl/rest/v1/pharmacies?id=eq.$parsedPharmacyId&select=id,name,license_key,is_active&limit=1'),
-              headers: _headers(supabaseKey),
-            )
-            .timeout(SupabaseConfig.requestTimeout);
-
-        if (res.statusCode >= 200 && res.statusCode < 300) {
-          final data = jsonDecode(res.body);
-          if (data is List && data.isNotEmpty) {
-            pharmacyData = data.first;
-          }
-        }
-      }
-
-      if (pharmacyData == null &&
-          parsedLicenseKey != null &&
-          parsedLicenseKey.isNotEmpty) {
-        final res = await http
-            .get(
-              Uri.parse(
-                  '$supabaseUrl/rest/v1/pharmacies?license_key=eq.${Uri.encodeComponent(parsedLicenseKey)}&select=id,name,license_key,is_active&limit=1'),
-              headers: _headers(supabaseKey),
-            )
-            .timeout(SupabaseConfig.requestTimeout);
-
-        if (res.statusCode >= 200 && res.statusCode < 300) {
-          final data = jsonDecode(res.body);
-          if (data is List && data.isNotEmpty) {
-            pharmacyData = data.first;
-          }
-        }
-      }
-
-      // Fallback ذكي للصيدلية الأساسية
-      if (pharmacyData == null) {
-        final res = await http
-            .get(
-              Uri.parse(
-                  '$supabaseUrl/rest/v1/pharmacies?select=id,name,license_key,is_active&limit=1'),
-              headers: _headers(supabaseKey),
-            )
-            .timeout(SupabaseConfig.requestTimeout);
-
-        if (res.statusCode >= 200 && res.statusCode < 300) {
-          final data = jsonDecode(res.body);
-          if (data is List && data.isNotEmpty) {
-            pharmacyData = data.first;
-          }
-        }
-      }
-
-      if (pharmacyData != null) {
-        final p = pharmacyData;
-        if (p['is_active'] == false) {
-          throw Exception(
-              'هذا الحساب موقوف من قبل الإدارة، يرجى مراجعة الدعم الفني');
-        }
-
-        final pId =
-            p['id'] is int ? p['id'] : int.tryParse(p['id'].toString()) ?? 2;
-        final pName = p['name'] ?? parsedPharmacyName ?? 'صيدلية نموذجية';
-        final lic = p['license_key'] ??
-            parsedLicenseKey ??
-            'PHARMAOS-COMMERCIAL-LIFETIME';
-
-        // 2. تسجيل الجهاز في جدول branches لتمكين التحكم به وإيقافه من سطح المكتب
-        final deviceFp = await getOrCreateDeviceFingerprint();
-        final osName = Platform.isAndroid
-            ? 'أندرويد'
-            : (Platform.isIOS ? 'آيفون' : 'جوال');
-        final deviceName = 'هاتف المدير ($osName)';
-
-        try {
-          // فحص هل مسجل مسبقاً
-          final checkDevice = await http
-              .get(
-                Uri.parse(
-                    '$supabaseUrl/rest/v1/branches?device_fingerprint=eq.$deviceFp&pharmacy_id=eq.$pId'),
-                headers: _headers(supabaseKey),
-              )
-              .timeout(SupabaseConfig.requestTimeout);
-
-          if (checkDevice.statusCode == 200) {
-            final devList = jsonDecode(checkDevice.body);
-            if (devList is List && devList.isEmpty) {
-              // إضافة الجهاز كفرع/جهاز جديد
-              await http
-                  .post(
-                    Uri.parse('$supabaseUrl/rest/v1/branches'),
-                    headers: _headers(supabaseKey),
-                    body: jsonEncode({
-                      'pharmacy_id': pId,
-                      'name': deviceName,
-                      'branch_activation_key': 'OWNER-$deviceFp',
-                      'device_fingerprint': deviceFp,
-                      'is_active': true,
-                    }),
-                  )
-                  .timeout(SupabaseConfig.requestTimeout);
-            } else if (devList is List && devList.isNotEmpty) {
-              final devRow = devList.first;
-              if (devRow['is_active'] == false) {
-                throw Exception('تم إيقاف هذا الجهاز من قبل إدارة الصيدلية');
-              }
-            }
-          }
-        } catch (e) {
-          debugPrint('Device registration notice: $e');
-        }
-
-        // 3. جلب قائمة الفروع الحقيقية المسجلة لهذه الصيدلية
-        List<String> branchNames = ['الفرع الرئيسي'];
-        int resolvedBranchId = parsedBranchId ?? 1;
-        try {
-          final bRes = await http
-              .get(
-                Uri.parse(
-                    '$supabaseUrl/rest/v1/branches?pharmacy_id=eq.$pId&is_active=eq.true&select=id,name,branch_activation_key&order=id.asc'),
-                headers: _headers(supabaseKey),
-              )
-              .timeout(SupabaseConfig.requestTimeout);
-          if (bRes.statusCode == 200) {
-            final bData = jsonDecode(bRes.body);
-            if (bData is List && bData.isNotEmpty) {
-              final realBranches = bData.where((b) {
-                final k = b['branch_activation_key']?.toString() ?? '';
-                return !k.startsWith('OWNER-');
-              }).toList();
-              if (realBranches.isNotEmpty) {
-                branchNames = realBranches
-                    .map((b) => b['name']?.toString() ?? 'فرع')
-                    .toList();
-                final firstBId = realBranches.first['id'];
-                resolvedBranchId = (firstBId is int)
-                    ? firstBId
-                    : (int.tryParse(firstBId.toString()) ?? resolvedBranchId);
-              }
-            }
-          }
-        } catch (_) {}
-
-        final config = OwnerTenantConfig(
-          pharmacyId: pId,
-          branchId: resolvedBranchId,
-          pharmacyName: pName,
-          licenseKey: lic,
-          licenseType: parsedLicenseType ?? 'single',
-          managerName: 'المدير العام',
-          supabaseUrl: supabaseUrl,
-          supabaseKey: supabaseKey,
-          branches: branchNames,
-        );
-
-        await saveConfig(config);
-        return config;
-      } else {
-        throw Exception(
-            'باركود الاتصال غير صالح أو لم يتم العثور على الصيدلية بالسيرفر.');
-      }
-    } catch (e) {
-      debugPrint('loginWithActivationKey error: $e');
-      throw Exception('فشل الاتصال بالخادم السحابي: $e');
-    }
-  }
-
-  /// إرسال أمر عن بعد للنظام المكتبي
-  static Future<bool> sendRemoteCommand(
-      String type, Map<String, dynamic> payload,
-      {dynamic branchId}) async {
-    final config = await getConfig();
-    if (config == null) return false;
-
-    try {
-      final targetBranchId = resolveBranchId(branchId, config.branchId);
-
-      final body = {
-        'id': generateUuidV4(),
-        'pharmacy_id': config.pharmacyId,
-        // Every command is scoped to the selected branch.  Sending a null
-        // target made it impossible for a desktop device to safely decide
-        // whether it was the intended recipient.
-        'branch_id': targetBranchId,
-        'command_type': type,
-        'command_payload': payload,
-        'status': 'pending',
-        'created_at': DateTime.now().toIso8601String(),
-      };
-
-      final response = await http
-          .post(
-            Uri.parse('${config.supabaseUrl}/rest/v1/remote_commands'),
-            headers: _headers(config.supabaseKey),
-            body: jsonEncode(body),
-          )
-          .timeout(SupabaseConfig.requestTimeout);
-
-      if (response.statusCode >= 200 && response.statusCode < 300) return true;
-      debugPrint(
-          'sendRemoteCommand failed (${response.statusCode}): ${response.body}');
-      return false;
-    } catch (e) {
-      debugPrint('sendRemoteCommand error: $e');
-      return false;
-    }
-  }
-
-  /// طلب نسخ احتياطي فوري ثلاثي عن بعد
-  static Future<bool> triggerRemoteBackup({dynamic branchId}) async {
-    return sendRemoteCommand(
-        'backup',
-        {
-          'requested_by': 'المدير العام من تطبيق الهاتف',
-          'requested_at': DateTime.now().toIso8601String(),
-        },
-        branchId: branchId);
-  }
-
-  /// جلب سجل النسخ الاحتياطية
-  static Future<List<CloudBackupRecord>> fetchBackupsHistory() async {
-    final config = await getConfig();
-    if (config == null) return [];
-
-    try {
-      final url =
-          '${config.supabaseUrl}/rest/v1/cloud_backups?pharmacy_id=eq.${config.pharmacyId}&order=created_at.desc&limit=30';
-      final response = await http
-          .get(Uri.parse(url), headers: _headers(config.supabaseKey))
-          .timeout(SupabaseConfig.requestTimeout);
-
-      if (response.statusCode >= 200 && response.statusCode < 300) {
-        final data = jsonDecode(response.body);
-        if (data is List) {
-          return data.map((j) => CloudBackupRecord.fromJson(j)).toList();
-        }
-      }
-    } catch (e) {
-      debugPrint('fetchBackupsHistory error: $e');
-    }
-
-    return [];
-  }
-
-  /// جلب أحدث إطار لبث الفيديو الحي (شاشة أو كاميرا) بسرعة فائقة للإنترنت الضعيف
-  static Future<StreamFrame?> fetchLiveStreamFrame(String channel,
-      {dynamic branchId}) async {
-    final config = await getConfig();
-    if (config == null) return null;
-
-    try {
-      String query =
-          '${config.supabaseUrl}/rest/v1/cloud_stream_frames?pharmacy_id=eq.${config.pharmacyId}&or=(channel.eq.$channel,stream_type.eq.$channel)';
-      if (branchId != null) {
-        final parsed = int.tryParse(branchId.toString());
-        if (parsed != null) query += '&branch_id=eq.$parsed';
-      }
-      query += '&order=created_at.desc&limit=1';
-
-      final response = await http
-          .get(Uri.parse(query), headers: _headers(config.supabaseKey))
-          .timeout(const Duration(milliseconds: 2500));
-
-      if (response.statusCode >= 200 && response.statusCode < 300) {
-        final data = jsonDecode(response.body);
-        if (data is List && data.isNotEmpty) {
-          return StreamFrame.fromJson(data.first);
-        }
-      } else {
-        debugPrint(
-            'fetchLiveStreamFrame failed (${response.statusCode}): ${response.body}');
-      }
-    } catch (e) {
-      debugPrint('fetchLiveStreamFrame error ($channel): $e');
-    }
     return null;
   }
 
-  /// إرسال أمر تشغيل/إيقاف البث الحي للشاشة أو الكاميرا
-  static Future<bool> sendStreamControl(String channel, bool start,
-      {dynamic branchId}) async {
-    final type = channel == 'screen'
-        ? (start ? 'start_screen_stream' : 'stop_screen_stream')
-        : (start ? 'start_camera_stream' : 'stop_camera_stream');
-    return sendRemoteCommand(type, {'channel': channel, 'enabled': start},
-        branchId: branchId);
-  }
-
-  /// الاشتراك في بث الفيديو المباشر الحي فائق السرعة عبر Realtime WebSocket (25 FPS)
-  static Stream<Uint8List> subscribeToVideoStream(String channel,
-      {dynamic branchId}) {
-    late StreamController<Uint8List> controller;
+  static StreamController<LiveStreamUpdate> connectLiveStream({
+    required OwnerConfig cfg,
+    String initialChannel = 'screen',
+    String initialQuality = 'auto',
+    bool initialWholeScreen = false,
+    required void Function(String statusText, bool isConnected) onStatus,
+    required void Function(String reason) onDesktopDataUpdated,
+  }) {
+    final controller = StreamController<LiveStreamUpdate>.broadcast();
     WebSocket? ws;
     Timer? heartbeatTimer;
+    Timer? keepAliveTimer;
+    Timer? fallbackPollTimer;
     Timer? reconnectTimer;
-    bool isDisposed = false;
-    int ref = 1;
+    bool disposed = false;
+    int refCounter = 1;
+    String currentChannel = initialChannel; // 'screen' | 'camera'
+    String currentQuality = initialQuality; // 'auto' | 'low' | 'medium' | 'high'
+    bool currentWholeScreen = initialWholeScreen;
+    bool streamPaused = false;
+    DateTime lastWsFrameAt = DateTime.fromMillisecondsSinceEpoch(0);
 
-    void connect() async {
-      if (isDisposed) return;
+    final String topic = 'realtime:stream_${cfg.pharmacyId}_${cfg.branchId}';
+    final Map<String, Map<String, dynamic>> chunkBuffers = {};
+
+    void sendWsJson(Map<String, dynamic> data) {
       try {
-        final config = await getConfig();
-        if (config == null || isDisposed) return;
+        if (ws != null && ws!.readyState == WebSocket.open) {
+          ws!.add(jsonEncode(data));
+        }
+      } catch (_) {}
+    }
 
-        final wsBase = config.supabaseUrl.replaceFirst(RegExp(r'^http'), 'ws');
-        final wsUrl = '$wsBase/realtime/v1/websocket?apikey=${config.supabaseKey}&vsn=1.0.0';
+    void sendBroadcast(String event, Map<String, dynamic> payload) {
+      sendWsJson({
+        'topic': topic,
+        'event': 'broadcast',
+        'payload': {'type': 'broadcast', 'event': event, 'payload': payload},
+        'ref': (refCounter++).toString(),
+      });
+    }
 
-        ws = await WebSocket.connect(
-          wsUrl,
-          headers: {
-            'apikey': config.supabaseKey,
-            'Authorization': 'Bearer ${config.supabaseKey}',
-          },
-        ).timeout(const Duration(seconds: 4));
+    void sendStreamControl({
+      required String action,
+      String? channel,
+      String? quality,
+      bool? wholeScreen,
+    }) {
+      if (channel != null) currentChannel = channel;
+      if (quality != null) currentQuality = quality;
+      if (wholeScreen != null) currentWholeScreen = wholeScreen;
+      streamPaused = (action == 'stop');
 
-        // الانضمام لقناة بث الفيديو الحي live_video_stream
-        ws!.add(jsonEncode({
-          'topic': 'realtime:live_video_stream',
+      if (action == 'switch' && currentChannel == 'camera') {
+        sendBroadcast('stream_control', {'action': 'stop', 'channel': 'screen'});
+      } else if (action == 'switch' && currentChannel == 'screen') {
+        sendBroadcast('stream_control', {'action': 'stop', 'channel': 'camera'});
+      }
+
+      final wsAction = action == 'switch' ? 'start' : action;
+      sendBroadcast('stream_control', {
+        'action': wsAction,
+        'channel': action == 'stop' ? 'all' : currentChannel,
+        'quality': currentQuality,
+        'whole_screen': currentWholeScreen,
+        'ts': DateTime.now().millisecondsSinceEpoch,
+      });
+
+      final String cmdType;
+      if (wsAction == 'stop') {
+        cmdType = currentChannel == 'camera' ? 'stop_camera_stream' : 'stop_screen_stream';
+      } else {
+        cmdType = currentChannel == 'camera' ? 'start_camera_stream' : 'start_screen_stream';
+      }
+      if (action != 'keepalive') {
+        unawaited(
+          sendRemoteCommand(
+            cfg: cfg,
+            commandType: cmdType,
+            payload: {
+              'quality': currentQuality,
+              'whole_screen': currentWholeScreen,
+            },
+          ),
+        );
+      }
+    }
+
+    _activeControlDispatch = sendStreamControl;
+
+    Future<void> connectSocket() async {
+      if (disposed) return;
+      onStatus('جاري الاتصال بقناة البث المباشر...', false);
+      try {
+        final base = _baseUrl(cfg);
+        final wsUrl = base.replaceFirst('https://', 'wss://').replaceFirst('http://', 'ws://');
+        final key = cfg.supabaseKey.isNotEmpty ? cfg.supabaseKey : SupabaseConfig.anonKey;
+        final uri = '$wsUrl/realtime/v1/websocket?apikey=${Uri.encodeComponent(key)}&vsn=1.0.0';
+
+        ws = await WebSocket.connect(uri).timeout(const Duration(seconds: 10));
+        if (disposed) {
+          await ws?.close();
+          return;
+        }
+
+        sendWsJson({
+          'topic': topic,
           'event': 'phx_join',
           'payload': {
             'config': {
-              'broadcast': {'self': false, 'ack': false}
+              'broadcast': {'self': false, 'ack': false},
+              'presence': {'key': 'owner_${cfg.pharmacyId}_${cfg.branchId}'},
             }
           },
-          'ref': '${ref++}',
-        }));
+          'ref': (refCounter++).toString(),
+        });
+
+        onStatus('متصل ببث الصيدلية الفوري (فيديو حي)', true);
 
         heartbeatTimer?.cancel();
-        heartbeatTimer = Timer.periodic(const Duration(seconds: 25), (_) {
-          if (ws != null && ws!.readyState == WebSocket.open) {
-            try {
-              ws!.add(jsonEncode({
-                'topic': 'phoenix',
-                'event': 'heartbeat',
-                'payload': {},
-                'ref': '${ref++}',
-              }));
-            } catch (_) {}
+        heartbeatTimer = Timer.periodic(const Duration(seconds: 18), (_) {
+          sendWsJson({
+            'topic': 'phoenix',
+            'event': 'heartbeat',
+            'payload': {},
+            'ref': (refCounter++).toString(),
+          });
+        });
+
+        keepAliveTimer?.cancel();
+        keepAliveTimer = Timer.periodic(const Duration(seconds: 7), (_) {
+          if (!streamPaused) {
+            sendBroadcast('stream_control', {
+              'action': 'keepalive',
+              'channel': currentChannel,
+              'quality': currentQuality,
+              'whole_screen': currentWholeScreen,
+            });
+          }
+        });
+
+        // طلب بدء البث فوراً عند فتح القناة
+        Future.delayed(const Duration(milliseconds: 250), () {
+          if (!disposed && !streamPaused) {
+            sendStreamControl(action: 'start', channel: currentChannel);
+          }
+        });
+
+        // خط احتياط تلقائي للنت الضعيف جداً إذا توقف WebSocket لأكثر من 3 ثوانٍ
+        fallbackPollTimer?.cancel();
+        fallbackPollTimer = Timer.periodic(const Duration(seconds: 3), (_) async {
+          if (disposed || streamPaused) return;
+          if (DateTime.now().difference(lastWsFrameAt).inMilliseconds < 2800) return;
+          final frame = await fetchLatestStreamFrame(cfg, currentChannel);
+          if (frame != null && frame.decodedBytes != null && !controller.isClosed) {
+            controller.add(LiveStreamUpdate(
+              frameType: frame.frameType,
+              bytes: frame.decodedBytes!,
+              byteLength: frame.decodedBytes!.length,
+              capturedAt: frame.capturedAt,
+              profile: currentQuality,
+            ));
           }
         });
 
         ws!.listen(
-          (message) {
-            if (isDisposed) return;
+          (rawMsg) {
+            if (disposed) return;
             try {
-              final data = jsonDecode(message as String);
-              if (data['event'] == 'broadcast') {
-                final payload = data['payload'];
-                if (payload != null && payload['event'] == 'frame_chunk') {
-                  final frameData = payload['payload'];
-                  if (frameData != null) {
-                    final ch = frameData['channel'];
-                    final fBase64 = frameData['frame'];
-                    if (ch == channel && fBase64 != null && fBase64 is String) {
-                      final bytes = base64Decode(fBase64);
-                      if (!controller.isClosed) {
-                        controller.add(bytes);
+              final decoded = jsonDecode(rawMsg.toString());
+              if (decoded is! Map<String, dynamic>) return;
+              if (decoded['event'] == 'broadcast' && decoded['payload'] is Map) {
+                final outer = decoded['payload'] as Map<String, dynamic>;
+                final ev = outer['event']?.toString() ?? '';
+                final payload = outer['payload'];
+                if (ev == 'frame_chunk' && payload is Map) {
+                  // الصيغة المباشرة المرسلة من سورس النظام (frame / channel)
+                  final directFrame = payload['frame']?.toString();
+                  final channelName =
+                      (payload['channel'] ?? payload['stream_type'] ?? payload['mode'] ?? currentChannel)
+                          .toString();
+                  final prof = (payload['quality'] ?? payload['profile'] ?? currentQuality).toString();
+                  if (directFrame != null && directFrame.isNotEmpty) {
+                    final bytes = base64Decode(directFrame);
+                    lastWsFrameAt = DateTime.now();
+                    if (!controller.isClosed) {
+                      controller.add(LiveStreamUpdate(
+                        frameType: channelName,
+                        bytes: bytes,
+                        byteLength: bytes.length,
+                        capturedAt: DateTime.now(),
+                        profile: prof,
+                      ));
+                    }
+                    return;
+                  }
+
+                  // دعم احتياطي في حال إرسال أجزاء مقسمة
+                  final fid = payload['fid']?.toString() ?? '';
+                  final idx = (payload['idx'] as num?)?.toInt() ?? 0;
+                  final total = (payload['tot'] as num?)?.toInt() ?? 1;
+                  final data = payload['d']?.toString() ?? '';
+                  if (fid.isEmpty || data.isEmpty) return;
+
+                  if (total == 1) {
+                    final bytes = base64Decode(data);
+                    lastWsFrameAt = DateTime.now();
+                    if (!controller.isClosed) {
+                      controller.add(LiveStreamUpdate(
+                        frameType: channelName,
+                        bytes: bytes,
+                        byteLength: bytes.length,
+                        capturedAt: DateTime.now(),
+                        profile: prof,
+                      ));
+                    }
+                  } else {
+                    final entry = chunkBuffers.putIfAbsent(fid, () => {
+                          'tot': total,
+                          'mode': channelName,
+                          'profile': prof,
+                          'parts': <int, String>{},
+                          'ts': DateTime.now().millisecondsSinceEpoch,
+                        });
+                    final parts = entry['parts'] as Map<int, String>;
+                    parts[idx] = data;
+                    if (parts.length >= total) {
+                      final sb = StringBuffer();
+                      bool complete = true;
+                      for (var i = 0; i < total; i++) {
+                        final chunk = parts[i];
+                        if (chunk == null) {
+                          complete = false;
+                          break;
+                        }
+                        sb.write(chunk);
+                      }
+                      chunkBuffers.remove(fid);
+                      if (complete) {
+                        final bytes = base64Decode(sb.toString());
+                        lastWsFrameAt = DateTime.now();
+                        if (!controller.isClosed) {
+                          controller.add(LiveStreamUpdate(
+                            frameType: channelName,
+                            bytes: bytes,
+                            byteLength: bytes.length,
+                            capturedAt: DateTime.now(),
+                            profile: prof,
+                          ));
+                        }
                       }
                     }
                   }
+                } else if (ev == 'stream_status' && payload is Map) {
+                  if (payload['available'] == false) {
+                    onStatus(
+                      payload['message']?.toString() ?? 'الكاميرا غير متوفرة حالياً',
+                      true,
+                    );
+                  }
+                } else if (ev == 'sync_updated' && payload is Map) {
+                  onDesktopDataUpdated(payload['reason']?.toString() ?? 'update');
                 }
               }
             } catch (_) {}
           },
-          onError: (_) {
-            if (!isDisposed) {
-              reconnectTimer = Timer(const Duration(seconds: 2), connect);
-            }
-          },
           onDone: () {
-            if (!isDisposed) {
-              reconnectTimer = Timer(const Duration(seconds: 2), connect);
+            if (!disposed) {
+              onStatus('انقطع اتصال البث — جاري إعادة الاتصال...', false);
+              reconnectTimer?.cancel();
+              reconnectTimer = Timer(const Duration(seconds: 3), connectSocket);
             }
           },
+          onError: (_) {
+            if (!disposed) {
+              onStatus('تعذر البث عبر الشبكة — إعادة المحاولة...', false);
+              reconnectTimer?.cancel();
+              reconnectTimer = Timer(const Duration(seconds: 4), connectSocket);
+            }
+          },
+          cancelOnError: true,
         );
-      } catch (_) {
-        if (!isDisposed) {
-          reconnectTimer = Timer(const Duration(seconds: 3), connect);
+      } catch (e) {
+        if (!disposed) {
+          onStatus('وضع الاحتياط للشبكة الضعيفة: $e', false);
+          fallbackPollTimer?.cancel();
+          fallbackPollTimer = Timer.periodic(const Duration(seconds: 3), (_) async {
+            if (disposed || streamPaused) return;
+            final frame = await fetchLatestStreamFrame(cfg, currentChannel);
+            if (frame != null && frame.decodedBytes != null && !controller.isClosed) {
+              controller.add(LiveStreamUpdate(
+                frameType: frame.frameType,
+                bytes: frame.decodedBytes!,
+                byteLength: frame.decodedBytes!.length,
+                capturedAt: frame.capturedAt,
+                profile: currentQuality,
+              ));
+            }
+          });
+          reconnectTimer?.cancel();
+          reconnectTimer = Timer(const Duration(seconds: 5), connectSocket);
         }
       }
     }
 
-    controller = StreamController<Uint8List>.broadcast(
-      onListen: () {
-        connect();
-      },
-      onCancel: () {
-        isDisposed = true;
-        heartbeatTimer?.cancel();
-        reconnectTimer?.cancel();
-        try {
-          ws?.close();
-        } catch (_) {}
-      },
+    controller.onCancel = () {
+      disposed = true;
+      try {
+        sendBroadcast('stream_control', {'action': 'stop', 'channel': 'all'});
+        unawaited(
+          sendRemoteCommand(
+            cfg: cfg,
+            commandType: 'stop_screen_stream',
+            payload: {},
+          ),
+        );
+        unawaited(
+          sendRemoteCommand(
+            cfg: cfg,
+            commandType: 'stop_camera_stream',
+            payload: {},
+          ),
+        );
+      } catch (_) {}
+      heartbeatTimer?.cancel();
+      keepAliveTimer?.cancel();
+      fallbackPollTimer?.cancel();
+      reconnectTimer?.cancel();
+      ws?.close();
+      if (_activeControlDispatch == sendStreamControl) {
+        _activeControlDispatch = null;
+      }
+    };
+
+    unawaited(connectSocket());
+    return controller;
+  }
+
+  static void Function({
+    required String action,
+    String? channel,
+    String? quality,
+    bool? wholeScreen,
+  })? _activeControlDispatch;
+
+  static void dispatchActiveStreamControl({
+    required String action,
+    String? channel,
+    String? quality,
+    bool? wholeScreen,
+  }) {
+    _activeControlDispatch?.call(
+      action: action,
+      channel: channel,
+      quality: quality,
+      wholeScreen: wholeScreen,
     );
-
-    return controller.stream;
-  }
-
-  /// جلب كامل جدول المخزون والأدوية الحقيقية
-  static Future<List<CloudMedicine>> fetchMedicinesCatalog(
-      {int limit = 200}) async {
-    final config = await getConfig();
-    if (config == null) return [];
-
-    try {
-      final url =
-          '${config.supabaseUrl}/rest/v1/cloud_medicines?pharmacy_id=eq.${config.pharmacyId}&order=name_ar.asc&limit=$limit';
-      final response = await http
-          .get(Uri.parse(url), headers: _headers(config.supabaseKey))
-          .timeout(SupabaseConfig.requestTimeout);
-
-      if (response.statusCode >= 200 && response.statusCode < 300) {
-        final data = jsonDecode(response.body);
-        if (data is List) {
-          return data.map((j) => CloudMedicine.fromJson(j)).toList();
-        }
-      }
-    } catch (e) {
-      debugPrint('fetchMedicinesCatalog error: $e');
-    }
-
-    return [];
-  }
-
-  /// البحث في الأدوية
-  static Future<List<CloudMedicine>> searchMedicines(String query) async {
-    final all = await fetchMedicinesCatalog();
-    if (query.trim().isEmpty) return all;
-    final q = query.trim().toLowerCase();
-    return all
-        .where((m) =>
-            m.nameAr.toLowerCase().contains(q) ||
-            (m.nameEn != null && m.nameEn!.toLowerCase().contains(q)) ||
-            (m.barcode != null && m.barcode!.contains(q)))
-        .toList();
-  }
-
-  /// تعديل سعر دواء فورياً عن بعد
-  static Future<bool> updateMedicinePrice({
-    required int medicineId,
-    required String medicineName,
-    required double newSellingPrice,
-    double? newPurchasePrice,
-    String? branchId,
-  }) async {
-    final config = await getConfig();
-    if (config == null) return false;
-
-    // 1. إرسال أمر فوري للنظام المكتبي
-    await sendRemoteCommand(
-        'price_update',
-        {
-          'medicine_id': medicineId,
-          'medicine_name': medicineName,
-          'new_selling_price': newSellingPrice,
-          if (newPurchasePrice != null) 'new_purchase_price': newPurchasePrice,
-        },
-        branchId: branchId);
-
-    // 2. تحديث السجل السحابي
-    try {
-      final patchPayload = {
-        'selling_price': newSellingPrice,
-        if (newPurchasePrice != null) 'purchase_price': newPurchasePrice,
-      };
-
-      final patchRes = await http
-          .patch(
-            Uri.parse(
-                '${config.supabaseUrl}/rest/v1/cloud_medicines?id=eq.$medicineId'),
-            headers: _headers(config.supabaseKey),
-            body: jsonEncode(patchPayload),
-          )
-          .timeout(SupabaseConfig.requestTimeout);
-      if (patchRes.statusCode < 200 || patchRes.statusCode >= 300) {
-        debugPrint(
-            'updateMedicinePrice failed (${patchRes.statusCode}): ${patchRes.body}');
-      }
-    } catch (e) {
-      debugPrint('updateMedicinePrice error: $e');
-    }
-
-    return true;
-  }
-
-  /// إضافة دواء جديد من تطبيق المدير
-  static Future<bool> addMedicine({
-    required String nameAr,
-    String? nameEn,
-    String? barcode,
-    required double sellingPrice,
-    required double purchasePrice,
-    int reorderLevel = 5,
-    String? branchId,
-  }) async {
-    return sendRemoteCommand(
-        'add_medicine',
-        {
-          'name_ar': nameAr,
-          'name_en': nameEn,
-          'barcode': barcode,
-          'selling_price': sellingPrice,
-          'purchase_price': purchasePrice,
-          'reorder_level': reorderLevel,
-        },
-        branchId: branchId);
-  }
-
-  /// جلب قائمة الموردين
-  static Future<List<CloudSupplier>> fetchSuppliers() async {
-    final config = await getConfig();
-    if (config == null) return [];
-
-    try {
-      final url =
-          '${config.supabaseUrl}/rest/v1/cloud_suppliers?pharmacy_id=eq.${config.pharmacyId}&order=name.asc';
-      final response = await http
-          .get(Uri.parse(url), headers: _headers(config.supabaseKey))
-          .timeout(SupabaseConfig.requestTimeout);
-
-      if (response.statusCode >= 200 && response.statusCode < 300) {
-        final data = jsonDecode(response.body);
-        if (data is List && data.isNotEmpty) {
-          return data.map((j) => CloudSupplier.fromJson(j)).toList();
-        }
-      } else {
-        debugPrint(
-            'fetchSuppliers failed (${response.statusCode}): ${response.body}');
-      }
-    } catch (e) {
-      debugPrint('fetchSuppliers error: $e');
-    }
-    return [];
-  }
-
-  /// إضافة مورد جديد
-  static Future<bool> addSupplier({
-    required String name,
-    String? contactInfo,
-    String? notes,
-    String? branchId,
-  }) async {
-    return sendRemoteCommand(
-        'add_supplier',
-        {
-          'name': name,
-          'contact_info': contactInfo,
-          'notes': notes,
-        },
-        branchId: branchId);
-  }
-
-  /// إدخال فاتورة شراء جديدة مطابقة للنظام المكتبي
-  static Future<bool> createPurchaseInvoice(RemotePurchaseInvoice invoice,
-      {String? branchId}) async {
-    return sendRemoteCommand('add_purchase_invoice', invoice.toJson(),
-        branchId: branchId);
-  }
-
-  /// جلب فواتير الشراء السابقة
-  static Future<List<RemotePurchaseInvoice>> fetchPurchasesHistory() async {
-    final config = await getConfig();
-    if (config == null) return [];
-
-    try {
-      final url =
-          '${config.supabaseUrl}/rest/v1/remote_commands?pharmacy_id=eq.${config.pharmacyId}&type=eq.add_purchase_invoice&order=created_at.desc&limit=30';
-      final response = await http
-          .get(Uri.parse(url), headers: _headers(config.supabaseKey))
-          .timeout(SupabaseConfig.requestTimeout);
-
-      if (response.statusCode >= 200 && response.statusCode < 300) {
-        final data = jsonDecode(response.body);
-        if (data is List) {
-          return data
-              .map((j) {
-                final payload = j['payload'] ?? j['command_payload'];
-                if (payload != null && payload is Map<String, dynamic>) {
-                  return RemotePurchaseInvoice.fromJson(payload);
-                }
-                return null;
-              })
-              .whereType<RemotePurchaseInvoice>()
-              .toList();
-        }
-      }
-    } catch (e) {
-      debugPrint('fetchPurchasesHistory error: $e');
-    }
-
-    return [];
-  }
-
-  /// جلب سجل المحادثة مع الفروع
-  static Future<List<ChatMessage>> fetchChatMessages({dynamic branchId}) async {
-    final config = await getConfig();
-    if (config == null) return [];
-
-    try {
-      String url =
-          '${config.supabaseUrl}/rest/v1/owner_chat_messages?pharmacy_id=eq.${config.pharmacyId}';
-      if (branchId != null) {
-        final parsed = int.tryParse(branchId.toString());
-        if (parsed != null) {
-          url += '&branch_id=eq.$parsed';
-        }
-      }
-      url += '&order=created_at.asc&limit=100';
-
-      final response = await http
-          .get(Uri.parse(url), headers: _headers(config.supabaseKey))
-          .timeout(SupabaseConfig.requestTimeout);
-
-      if (response.statusCode >= 200 && response.statusCode < 300) {
-        final data = jsonDecode(response.body);
-        if (data is List) {
-          return data.map((j) => ChatMessage.fromJson(j)).toList();
-        }
-      } else {
-        debugPrint(
-            'fetchChatMessages failed (${response.statusCode}): ${response.body}');
-      }
-    } catch (e) {
-      debugPrint('fetchChatMessages error: $e');
-    }
-
-    return [];
-  }
-
-  /// إرسال رسالة دردشة من المدير (نص، صوت، صورة)
-  static Future<bool> sendChatMessage({
-    required String text,
-    String? audioBase64,
-    String? imageBase64,
-    dynamic branchId,
-  }) async {
-    final config = await getConfig();
-    if (config == null) return false;
-
-    try {
-      final targetBranchId = resolveBranchId(branchId, config.branchId);
-
-      final payload = {
-        'id': generateUuidV4(),
-        'pharmacy_id': config.pharmacyId,
-        'branch_id': targetBranchId,
-        'sender_type': 'owner',
-        'message_text': text,
-        if (imageBase64 != null || audioBase64 != null)
-          'attachment_url': (imageBase64 ?? audioBase64),
-        'created_at': DateTime.now().toIso8601String(),
-      };
-
-      final response = await http
-          .post(
-            Uri.parse('${config.supabaseUrl}/rest/v1/owner_chat_messages'),
-            headers: _headers(config.supabaseKey),
-            body: jsonEncode(payload),
-          )
-          .timeout(SupabaseConfig.requestTimeout);
-
-      if (response.statusCode >= 200 && response.statusCode < 300) return true;
-      debugPrint(
-          'sendChatMessage failed (${response.statusCode}): ${response.body}');
-      return false;
-    } catch (e) {
-      debugPrint('sendChatMessage error: $e');
-      return false;
-    }
-  }
-
-  /// جلب فواتير المبيعات
-  static Future<List<CloudSale>> fetchSales({int limit = 50}) async {
-    final config = await getConfig();
-    if (config == null) return [];
-
-    try {
-      final url =
-          '${config.supabaseUrl}/rest/v1/cloud_sales?pharmacy_id=eq.${config.pharmacyId}&order=created_at.desc&limit=$limit';
-      final response = await http
-          .get(Uri.parse(url), headers: _headers(config.supabaseKey))
-          .timeout(SupabaseConfig.requestTimeout);
-
-      if (response.statusCode >= 200 && response.statusCode < 300) {
-        final data = jsonDecode(response.body);
-        if (data is List) {
-          return data.map((j) => CloudSale.fromJson(j)).toList();
-        }
-      } else {
-        debugPrint(
-            'fetchSales failed (${response.statusCode}): ${response.body}');
-      }
-    } catch (e) {
-      debugPrint('fetchSales error: $e');
-    }
-    return [];
-  }
-
-  /// جلب إغلاقات الصناديق اليومية Z-Reports
-  static Future<List<CloudDayClosing>> fetchDayClosings(
-      {int limit = 30}) async {
-    final config = await getConfig();
-    if (config == null) return [];
-
-    try {
-      final url =
-          '${config.supabaseUrl}/rest/v1/cloud_day_closings?pharmacy_id=eq.${config.pharmacyId}&order=created_at.desc&limit=$limit';
-      final response = await http
-          .get(Uri.parse(url), headers: _headers(config.supabaseKey))
-          .timeout(SupabaseConfig.requestTimeout);
-
-      if (response.statusCode >= 200 && response.statusCode < 300) {
-        final data = jsonDecode(response.body);
-        if (data is List) {
-          return data.map((j) => CloudDayClosing.fromJson(j)).toList();
-        }
-      } else {
-        debugPrint(
-            'fetchDayClosings failed (${response.statusCode}): ${response.body}');
-      }
-    } catch (e) {
-      debugPrint('fetchDayClosings error: $e');
-    }
-    return [];
-  }
-
-  /// جلب استشارات الروشتات الفورية
-  static Future<List<OwnerTeleConsultation>> fetchTeleConsultations(
-      {String? status}) async {
-    final config = await getConfig();
-    if (config == null) return [];
-
-    try {
-      var url =
-          '${config.supabaseUrl}/rest/v1/cloud_tele_consultations?pharmacy_id=eq.${config.pharmacyId}';
-      if (status != null && status.isNotEmpty) {
-        url += '&status=eq.$status';
-      }
-      url += '&order=created_at.desc&limit=50';
-
-      final response = await http
-          .get(Uri.parse(url), headers: _headers(config.supabaseKey))
-          .timeout(SupabaseConfig.requestTimeout);
-
-      if (response.statusCode >= 200 && response.statusCode < 300) {
-        final data = jsonDecode(response.body);
-        if (data is List) {
-          return data.map((j) => OwnerTeleConsultation.fromJson(j)).toList();
-        }
-      } else {
-        debugPrint(
-            'fetchTeleConsultations failed (${response.statusCode}): ${response.body}');
-      }
-    } catch (e) {
-      debugPrint('fetchTeleConsultations error: $e');
-    }
-    return [];
-  }
-
-  /// رد المدير على استشارة أو روشتة
-  static Future<bool> replyConsultation({
-    required int consultationId,
-    required String reply,
-    String? suggestedMedicines,
-    String? voiceBase64,
-  }) async {
-    final config = await getConfig();
-    if (config == null) return false;
-
-    try {
-      final payload = {
-        'manager_reply': reply,
-        'suggested_medicines': suggestedMedicines,
-        if (voiceBase64 != null) 'voice_base64': voiceBase64,
-        'manager_name': config.managerName,
-        'status': 'answered',
-        'answered_at': DateTime.now().toIso8601String(),
-      };
-
-      final response = await http
-          .patch(
-            Uri.parse(
-                '${config.supabaseUrl}/rest/v1/cloud_tele_consultations?id=eq.$consultationId'),
-            headers: _headers(config.supabaseKey),
-            body: jsonEncode(payload),
-          )
-          .timeout(SupabaseConfig.requestTimeout);
-
-      if (response.statusCode >= 200 && response.statusCode < 300) return true;
-      debugPrint(
-          'replyConsultation failed (${response.statusCode}): ${response.body}');
-      return false;
-    } catch (e) {
-      debugPrint('replyConsultation error: $e');
-      return false;
-    }
   }
 }

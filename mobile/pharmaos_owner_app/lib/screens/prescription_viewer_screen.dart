@@ -1,140 +1,221 @@
-// شاشة عارض الروشتات الطبية المكبر وفحص خط الأطباء - PharmaOS Owner App
-import 'dart:convert';
+// شاشة معاينة الروشتة والرد الطبي واختيار الأدوية من دليل الـ 33,558 دواء
 import 'package:flutter/material.dart';
 import '../models/models.dart';
+import '../services/catalog_db_service.dart';
+import '../services/owner_api_service.dart';
+import '../theme/owner_theme.dart';
 
 class PrescriptionViewerScreen extends StatefulWidget {
-  final OwnerTeleConsultation consultation;
-  final VoidCallback onReplyRequested;
+  final OwnerConfig config;
+  final TeleConsultation consultation;
 
   const PrescriptionViewerScreen({
     super.key,
+    required this.config,
     required this.consultation,
-    required this.onReplyRequested,
   });
 
   @override
-  State<PrescriptionViewerScreen> createState() => _PrescriptionViewerScreenState();
+  State<PrescriptionViewerScreen> createState() =>
+      _PrescriptionViewerScreenState();
 }
 
 class _PrescriptionViewerScreenState extends State<PrescriptionViewerScreen> {
-  final TransformationController _transformationController = TransformationController();
-  int _rotationQuarterTurns = 0;
+  late final TextEditingController _replyCtrl;
+  final List<String> _suggested = [];
+  bool _sending = false;
 
-  void _resetZoom() {
-    _transformationController.value = Matrix4.identity();
+  @override
+  void initState() {
+    super.initState();
+    _replyCtrl = TextEditingController(text: widget.consultation.ownerReply ?? '');
+    _suggested.addAll(widget.consultation.suggestedMedicines);
   }
 
-  void _rotateImage() {
-    setState(() {
-      _rotationQuarterTurns = (_rotationQuarterTurns + 1) % 4;
-    });
+  @override
+  void dispose() {
+    _replyCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _pickMedicineFromCatalog() async {
+    final searchCtrl = TextEditingController();
+    var results = await CatalogDbService.searchMedicines(limit: 30);
+    if (!mounted) return;
+    final picked = await showDialog<CatalogMedicineRow>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setS) => Directionality(
+          textDirection: TextDirection.rtl,
+          child: AlertDialog(
+            title: const Text('اقتراح دواء من الدليل (33,558)', style: TextStyle(fontSize: 15)),
+            content: SizedBox(
+              width: 340,
+              height: 360,
+              child: Column(
+                children: [
+                  TextField(
+                    controller: searchCtrl,
+                    decoration: const InputDecoration(
+                      hintText: 'ابحث باسم الدواء أو المادة العلمية...',
+                      prefixIcon: Icon(Icons.search),
+                    ),
+                    onChanged: (v) async {
+                      final r = await CatalogDbService.searchMedicines(query: v, limit: 30);
+                      setS(() => results = r);
+                    },
+                  ),
+                  const SizedBox(height: 8),
+                  Expanded(
+                    child: ListView.separated(
+                      itemCount: results.length,
+                      separatorBuilder: (_, __) => const Divider(height: 1),
+                      itemBuilder: (_, i) {
+                        final m = results[i];
+                        return ListTile(
+                          dense: true,
+                          title: Text(m.nameAr, style: const TextStyle(fontWeight: FontWeight.w600)),
+                          subtitle: Text('${m.nameEn} • ${m.sellingPrice} ر.ي'),
+                          onTap: () => Navigator.pop(ctx, m),
+                        );
+                      },
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    searchCtrl.dispose();
+    if (picked != null && mounted && !_suggested.contains(picked.nameAr)) {
+      setState(() => _suggested.add(picked.nameAr));
+    }
+  }
+
+  Future<void> _sendReply() async {
+    if (_replyCtrl.text.trim().isEmpty && _suggested.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('يرجى كتابة الرد أو اختيار الأدوية المقترحة')),
+      );
+      return;
+    }
+    setState(() => _sending = true);
+    final ok = await OwnerApiService.replyToConsultation(
+      cfg: widget.config,
+      consultationId: widget.consultation.id,
+      ownerReply: _replyCtrl.text.trim(),
+      suggestedMedicines: _suggested,
+    );
+    if (!mounted) return;
+    setState(() => _sending = false);
+    if (ok) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('تم إرسال قراءة الروشتة والأدوية للكاشير بنجاح'),
+          backgroundColor: OwnerTheme.successGreen,
+        ),
+      );
+      Navigator.pop(context);
+    } else {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('تعذر إرسال الرد — تحقق من الاتصال'),
+          backgroundColor: OwnerTheme.dangerRed,
+        ),
+      );
+    }
   }
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      backgroundColor: Colors.black,
-      appBar: AppBar(
-        backgroundColor: Colors.black,
-        iconTheme: const IconThemeData(color: Colors.white),
-        title: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
+    final c = widget.consultation;
+    final bytes = c.imageBytes;
+
+    return Directionality(
+      textDirection: TextDirection.rtl,
+      child: Scaffold(
+        backgroundColor: OwnerTheme.lightBg,
+        appBar: AppBar(title: Text(c.title)),
+        body: ListView(
+          padding: const EdgeInsets.all(14),
           children: [
-            Text(
-              widget.consultation.title,
-              style: const TextStyle(fontSize: 15, color: Colors.white, fontWeight: FontWeight.bold),
+            Container(
+              height: 300,
+              decoration: OwnerTheme.cardDecoration(),
+              clipBehavior: Clip.antiAlias,
+              child: bytes != null
+                  ? InteractiveViewer(
+                      maxScale: 5.0,
+                      child: Image.memory(bytes, fit: BoxFit.contain),
+                    )
+                  : const Center(
+                      child: Text('لا توجد صورة مرفقة لهذه الاستشارة'),
+                    ),
             ),
-            Text(
-              'المرسل: ${widget.consultation.pharmacistName}',
-              style: const TextStyle(fontSize: 11, color: Colors.grey),
+            const SizedBox(height: 12),
+            if (c.notes.isNotEmpty)
+              Container(
+                padding: const EdgeInsets.all(12),
+                decoration: OwnerTheme.cardDecoration(),
+                child: Text('ملاحظات الصيدلي: ${c.notes}'),
+              ),
+            const SizedBox(height: 12),
+            Container(
+              padding: const EdgeInsets.all(14),
+              decoration: OwnerTheme.cardDecoration(),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      const Text('الأدوية المقترحة للروشتة:', style: TextStyle(fontWeight: FontWeight.w800)),
+                      OutlinedButton.icon(
+                        onPressed: _pickMedicineFromCatalog,
+                        icon: const Icon(Icons.add, size: 16),
+                        label: const Text('إضافة دواء'),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  if (_suggested.isEmpty)
+                    const Text('لم يتم إضافة أدوية بعد', style: TextStyle(color: OwnerTheme.textMuted, fontSize: 12))
+                  else
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      children: _suggested
+                          .map((m) => Chip(
+                                label: Text(m),
+                                onDeleted: () => setState(() => _suggested.remove(m)),
+                              ))
+                          .toList(),
+                    ),
+                  const SizedBox(height: 12),
+                  TextField(
+                    controller: _replyCtrl,
+                    maxLines: 3,
+                    decoration: const InputDecoration(
+                      labelText: 'توجيهات المدير والجرعات للصيدلي',
+                    ),
+                  ),
+                  const SizedBox(height: 14),
+                  SizedBox(
+                    width: double.infinity,
+                    child: ElevatedButton.icon(
+                      onPressed: _sending ? null : _sendReply,
+                      icon: const Icon(Icons.send_rounded),
+                      label: Text(_sending ? 'جاري الإرسال...' : 'اعتماد وإرسال الرد للكاشير'),
+                    ),
+                  ),
+                ],
+              ),
             ),
           ],
         ),
-        actions: [
-          IconButton(
-            icon: const Icon(Icons.rotate_right_rounded, color: Colors.white),
-            tooltip: 'تدوير الصورة',
-            onPressed: _rotateImage,
-          ),
-          IconButton(
-            icon: const Icon(Icons.restart_alt_rounded, color: Colors.white),
-            tooltip: 'إعادة ضبط الحجم',
-            onPressed: _resetZoom,
-          ),
-        ],
       ),
-      body: widget.consultation.imageBase64 == null
-          ? const Center(child: Text('لا توجد صورة روشتة مرفقة', style: TextStyle(color: Colors.white)))
-          : Stack(
-              children: [
-                Center(
-                  child: InteractiveViewer(
-                    transformationController: _transformationController,
-                    minScale: 0.5,
-                    maxScale: 8.0,
-                    boundaryMargin: const EdgeInsets.all(40),
-                    child: RotatedBox(
-                      quarterTurns: _rotationQuarterTurns,
-                      child: Image.memory(
-                        base64Decode(widget.consultation.imageBase64!),
-                        fit: BoxFit.contain,
-                      ),
-                    ),
-                  ),
-                ),
-
-                // شريط التوجيه والرد السريع السفلي
-                Positioned(
-                  bottom: 24,
-                  left: 20,
-                  right: 20,
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-                    decoration: BoxDecoration(
-                      color: const Color(0xFF1E293B).withOpacity(0.92),
-                      borderRadius: BorderRadius.circular(20),
-                      border: Border.all(color: Colors.white.withOpacity(0.15)),
-                      boxShadow: [
-                        BoxShadow(color: Colors.black.withOpacity(0.5), blurRadius: 20, offset: const Offset(0, 8)),
-                      ],
-                    ),
-                    child: Row(
-                      children: [
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              const Text('إصدار التوجيه للصيدلي', style: TextStyle(color: Colors.cyanAccent, fontWeight: FontWeight.bold, fontSize: 13)),
-                              Text(
-                                widget.consultation.notes ?? 'تكبير الروشتة وقراءة الأصناف بدقة',
-                                style: const TextStyle(color: Colors.white70, fontSize: 11),
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                            ],
-                          ),
-                        ),
-                        const SizedBox(width: 12),
-                        FilledButton.icon(
-                          style: FilledButton.styleFrom(
-                            backgroundColor: const Color(0xFF6366F1),
-                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                          ),
-                          icon: const Icon(Icons.edit_note_rounded, size: 18),
-                          label: const Text('كتابة الرد ✍️'),
-                          onPressed: () {
-                            Navigator.pop(context);
-                            widget.onReplyRequested();
-                          },
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-              ],
-            ),
     );
   }
 }

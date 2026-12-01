@@ -51,36 +51,71 @@ class CashRegisterDataSourceImpl implements CashRegisterDataSource {
     await (db.delete(db.wallets)..where((t) => t.id.equals(id))).go();
   }
 
+  static bool _isCashMethod(String? method) {
+    if (method == null) return true;
+    final m = method.trim().toLowerCase();
+    return m.isEmpty || m == 'نقدي' || m == 'نقد' || m == 'cash';
+  }
+
   @override
   Future<List<TransactionData>> getTransactions({int? walletId}) async {
     final transactions = <TransactionData>[];
 
-    // Helper condition for walletId
-    bool matchesWallet(int? wId, String method) {
+    bool matchesWallet(int? wId, String? method) {
       if (walletId == null) {
-        return method == 'نقدي'; // Cash
+        return _isCashMethod(method);
       }
       return wId == walletId;
     }
 
-    // 0. Active Shift Opening Float (IN)
+    // للصندوق النقدي: نبدأ من عهدة الوردية النشطة (أو رصيد إغلاق آخر وردية)
+    // ونحسب الحركات النقدية التي تلت نقطة البداية فقط.
+    DateTime? cashWindowStart;
     if (walletId == null) {
       final activeShift = await ShiftManagerService.getActiveShift();
-      if (activeShift != null && activeShift.countedOpeningCash > 0) {
-        transactions.add(TransactionData(
-          id: -1,
-          description: 'العهدة النقدية الافتتاحية للوردية #${activeShift.id}',
-          amount: activeShift.countedOpeningCash,
-          date: activeShift.startTime,
-          type: 'IN',
-          source: 'opening_float',
-        ));
+      if (activeShift != null) {
+        cashWindowStart = activeShift.startTime;
+        if (activeShift.countedOpeningCash > 0) {
+          transactions.add(TransactionData(
+            id: -1,
+            description: 'العهدة النقدية الافتتاحية للوردية #${activeShift.shiftNumber}',
+            amount: activeShift.countedOpeningCash,
+            date: activeShift.startTime,
+            type: 'IN',
+            source: 'opening_float',
+          ));
+        }
+      } else {
+        final lastClosing = await (db.select(db.dayClosings)
+              ..orderBy([(d) => OrderingTerm.desc(d.createdAt)])
+              ..limit(1))
+            .getSingleOrNull();
+        if (lastClosing != null) {
+          cashWindowStart = lastClosing.createdAt;
+          if (lastClosing.cashInDrawer > 0) {
+            transactions.add(TransactionData(
+              id: -2,
+              description: 'رصيد إغلاق آخر وردية مسجلة (#${lastClosing.id})',
+              amount: lastClosing.cashInDrawer,
+              date: lastClosing.createdAt,
+              type: 'IN',
+              source: 'opening_float',
+            ));
+          }
+        }
       }
     }
 
-    // 1. Sales (IN)
+    bool inCashWindow(DateTime dt) {
+      if (cashWindowStart == null) return true;
+      return !dt.isBefore(cashWindowStart);
+    }
+
+    // 1. المبيعات (IN) — تشمل completed / partially_returned / returned وتستثني الآجل والملغاة
     final sales = await db.select(db.sales).get();
     for (var s in sales) {
+      if (s.status == 'cancelled' || s.status == 'void') continue;
+      if (!inCashWindow(s.createdAt)) continue;
       if (matchesWallet(s.walletId, s.paymentMethod) && s.paymentMethod != 'آجل') {
         transactions.add(TransactionData(
           id: s.id,
@@ -93,13 +128,14 @@ class CashRegisterDataSourceImpl implements CashRegisterDataSource {
       }
     }
 
-    // 2. Customer Payments (IN)
+    // 2. تحصيلات العملاء (IN)
     final custPayments = await db.select(db.customerPayments).get();
     for (var c in custPayments) {
+      if (!inCashWindow(c.createdAt)) continue;
       if (matchesWallet(c.walletId, c.paymentMethod)) {
         transactions.add(TransactionData(
           id: c.id,
-          description: 'تسديد من عميل (ملاحظات: ${c.notes ?? ""})',
+          description: 'تسديد من عميل${(c.notes != null && c.notes!.isNotEmpty) ? " (${c.notes})" : ""}',
           amount: c.amount,
           date: c.createdAt,
           type: 'IN',
@@ -108,28 +144,19 @@ class CashRegisterDataSourceImpl implements CashRegisterDataSource {
       }
     }
 
-    // 3. Purchases (paidAmount) (OUT)
+    // 3. المشتريات المباشرة ومدفوعات الموردين بدون تكرار خصم الدفعات المخصصة
     final purchases = await db.select(db.purchases).get();
-    for (var p in purchases) {
-      if (p.paidAmount > 0 && matchesWallet(p.walletId, p.paymentMethod)) {
-        transactions.add(TransactionData(
-          id: p.id,
-          description: 'مشتريات نقدية/محفظة #${p.purchaseNumber}',
-          amount: p.paidAmount,
-          date: p.createdAt,
-          type: 'OUT',
-          source: 'purchase',
-        ));
-      }
-    }
+    final vendorPayments = await db.select(db.vendorPayments).get();
 
-    // 4. Vendor Payments (OUT)
-    final vendPayments = await db.select(db.vendorPayments).get();
-    for (var v in vendPayments) {
+    final inWindowVendorPayments = <VendorPaymentRow>[];
+    for (var v in vendorPayments) {
+      if (!inCashWindow(v.createdAt)) continue;
+      if (v.paymentMethod == 'مرتجع أدوية') continue;
       if (matchesWallet(v.walletId, v.paymentMethod)) {
+        inWindowVendorPayments.add(v);
         transactions.add(TransactionData(
           id: v.id,
-          description: 'تسديد لمورد (ملاحظات: ${v.notes ?? ""})',
+          description: 'تسديد لمورد${(v.notes != null && v.notes!.isNotEmpty) ? " (${v.notes})" : ""}',
           amount: v.amount,
           date: v.createdAt,
           type: 'OUT',
@@ -138,13 +165,53 @@ class CashRegisterDataSourceImpl implements CashRegisterDataSource {
       }
     }
 
-    // 5. Expenses (OUT)
+    // المشتريات المباشرة (باستثناء توريدات المخزون التلقائية وبدون تكرار احتساب الدفعات المسجلة أعلاه في vendorPayments)
+    final inWindowPurchases = purchases.where((p) {
+      if (!inCashWindow(p.createdAt)) return false;
+      final ref = (p.supplierInvoiceRef ?? '').trim();
+      if (ref.startsWith('توريد ')) return false;
+      return p.paidAmount > 0 && matchesWallet(p.walletId, p.paymentMethod);
+    }).toList()
+      ..sort((a, b) => a.createdAt.compareTo(b.createdAt));
+
+    final remainingVpBySupplier = <int, double>{};
+    for (final p in inWindowPurchases) {
+      remainingVpBySupplier.putIfAbsent(p.supplierId, () {
+        return inWindowVendorPayments
+            .where((v) => v.supplierId == p.supplierId && !v.createdAt.isBefore(p.createdAt))
+            .fold<double>(0.0, (s, v) => s + v.amount);
+      });
+    }
+
+    for (final p in inWindowPurchases) {
+      final allocatedLater = remainingVpBySupplier[p.supplierId] ?? 0.0;
+      double upfrontPaid = p.paidAmount;
+      if (allocatedLater > 0) {
+        final absorbed = allocatedLater < upfrontPaid ? allocatedLater : upfrontPaid;
+        upfrontPaid -= absorbed;
+        remainingVpBySupplier[p.supplierId] = allocatedLater - absorbed;
+      }
+      if (upfrontPaid > 0.01) {
+        transactions.add(TransactionData(
+          id: p.id,
+          description: 'مشتريات مباشرة #${p.purchaseNumber}',
+          amount: upfrontPaid,
+          date: p.createdAt,
+          type: 'OUT',
+          source: 'purchase',
+        ));
+      }
+    }
+
+    // 5. المصروفات (OUT) — استثناء قيد تسوية عجز الافتتاح حتى لا يُخصم من العهدة المعدودة مرتين
     final expenses = await db.select(db.expenses).get();
     for (var e in expenses) {
+      if (!inCashWindow(e.createdAt)) continue;
+      if (walletId == null && e.category == 'فوارق وتسويات افتتاحية') continue;
       if (matchesWallet(e.walletId, e.paymentMethod)) {
         transactions.add(TransactionData(
           id: e.id,
-          description: 'مصروف: ${e.category} (${e.notes ?? ""})',
+          description: 'مصروف: ${e.category}${(e.notes != null && e.notes!.isNotEmpty) ? " (${e.notes})" : ""}',
           amount: e.amount,
           date: e.createdAt,
           type: 'OUT',
@@ -153,27 +220,25 @@ class CashRegisterDataSourceImpl implements CashRegisterDataSource {
       }
     }
 
-    // 6. Returns (IN/OUT)
-    // - Sale Returns (refunds to customer) -> OUT
-    // - Purchase Returns (refunds from supplier) -> IN
+    // 6. المرتجعات (الاسترداد الفعلي فقط)
     final returnsList = await db.select(db.returns).get();
     for (var r in returnsList) {
+      if (!inCashWindow(r.createdAt)) continue;
+      if (r.settlementMethod != 'refund' && r.settlementMethod != 'نقدي') continue;
       if (matchesWallet(r.walletId, r.paymentMethod)) {
         if (r.saleId != null) {
-          // It's a sale return, we refunded the money to the customer
           transactions.add(TransactionData(
             id: r.id,
-            description: 'استرداد نقدي لمرتجع مبيعات (سند #${r.id})',
+            description: 'استرداد لمرتجع مبيعات (سند #${r.id})',
             amount: r.totalAmount,
             date: r.createdAt,
             type: 'OUT',
             source: 'return',
           ));
         } else if (r.purchaseId != null) {
-          // It's a purchase return, supplier refunded us
           transactions.add(TransactionData(
             id: r.id,
-            description: 'استرداد نقدي لمرتجع مشتريات (سند #${r.id})',
+            description: 'استرداد لمرتجع مشتريات (سند #${r.id})',
             amount: r.totalAmount,
             date: r.createdAt,
             type: 'IN',
@@ -183,9 +248,25 @@ class CashRegisterDataSourceImpl implements CashRegisterDataSource {
       }
     }
 
-    // Sort descending by date
-    transactions.sort((a, b) => b.date.compareTo(a.date));
+    // 7. مرتجعات الموردين المستردة نقداً من جدول purchaseReturns
+    if (walletId == null) {
+      final prRows = await db.select(db.purchaseReturns).get();
+      for (var pr in prRows) {
+        if (!inCashWindow(pr.createdAt)) continue;
+        if (_isCashMethod(pr.paymentMethod)) {
+          transactions.add(TransactionData(
+            id: pr.id,
+            description: 'مرتجع مورد نقدي #${pr.referenceNumber}',
+            amount: pr.totalAmount,
+            date: pr.createdAt,
+            type: 'IN',
+            source: 'return',
+          ));
+        }
+      }
+    }
 
+    transactions.sort((a, b) => b.date.compareTo(a.date));
     return transactions;
   }
 }

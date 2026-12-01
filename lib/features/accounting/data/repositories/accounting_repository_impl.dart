@@ -19,14 +19,17 @@ class AccountingRepositoryImpl implements AccountingRepository {
     final suppliers = await suppliersRepository.getAll();
     final supplierNames = {for (final s in suppliers) s.id: s.name};
 
+    // purchases.paid_amount يشمل الدفع الفوري والدفعات المخصصة لاحقاً،
+    // لذا نتفادى جمع vendorPayments فوقه حتى لا يتضاعف خصم السداد.
     return purchaseTotals.map((p) {
-      final paidAtPurchase = p.totalPaidAtPurchase;
+      final paidFromInvoices = p.totalPaidAtPurchase;
       final laterPayments = vendorPaymentTotals[p.supplierId] ?? 0;
+      final effectivePaid = paidFromInvoices >= laterPayments ? paidFromInvoices : laterPayments;
       return SupplierBalance(
         supplierId: p.supplierId,
         supplierName: supplierNames[p.supplierId] ?? 'مورد غير معروف',
         totalPurchased: p.totalPurchased,
-        totalPaid: paidAtPurchase + laterPayments,
+        totalPaid: effectivePaid,
       );
     }).toList();
   }
@@ -53,8 +56,8 @@ class AccountingRepositoryImpl implements AccountingRepository {
     final row = await dataSource.recordVendorPayment(
       supplierId: supplierId,
       amount: amount,
-      
-      
+      paymentMethod: paymentMethod,
+      walletId: walletId,
       notes: notes,
       recordedBy: recordedBy,
     );

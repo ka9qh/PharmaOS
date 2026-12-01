@@ -25,6 +25,10 @@ bool FlutterWindow::OnCreate() {
     return false;
   }
   RegisterPlugins(flutter_controller_->engine());
+  live_media_capture_ =
+      std::make_unique<LiveMediaCaptureManager>(GetHandle());
+  live_media_capture_->RegisterChannel(
+      flutter_controller_->engine()->messenger());
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
 
   flutter_controller_->engine()->SetNextFrameCallback([&]() {
@@ -40,6 +44,10 @@ bool FlutterWindow::OnCreate() {
 }
 
 void FlutterWindow::OnDestroy() {
+  if (live_media_capture_) {
+    live_media_capture_->Shutdown();
+    live_media_capture_.reset();
+  }
   if (flutter_controller_) {
     flutter_controller_ = nullptr;
   }

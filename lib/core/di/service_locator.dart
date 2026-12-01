@@ -272,7 +272,7 @@ Future<void> setupServiceLocator() async {
 
   // ---------------- Feature: Accounting (Vendor Payments) ----------------
   sl.registerLazySingleton<AccountingDataSource>(
-    () => AccountingDataSourceImpl(sl<AppDatabase>()),
+    () => AccountingDataSourceImpl(sl<AppDatabase>(), sl<GeneralLedgerRepository>()),
   );
   sl.registerLazySingleton<AccountingRepository>(
     () => AccountingRepositoryImpl(

@@ -40,6 +40,7 @@ class WriteOffStockUseCase {
 
   Future<void> call({
     required int medicineId,
+    int? batchId,
     required int quantity,
     required String reason,
     String? notes,
@@ -47,6 +48,7 @@ class WriteOffStockUseCase {
   }) {
     return _repo.writeOffStock(
       medicineId: medicineId,
+      batchId: batchId,
       quantity: quantity,
       reason: reason,
       notes: notes,

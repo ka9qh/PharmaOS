@@ -353,7 +353,7 @@ class _SecureActivationTokensCardState extends State<SecureActivationTokensCard>
     return jsonEncode({
       'app': 'pharmaos_owner',
       'pharmacy_id': int.tryParse(_pharmacyId) ?? 2,
-      'branch_id': int.tryParse(_branchId) ?? 1,
+      'branch_id': int.tryParse(_branchId) ?? 2,
       'pharmacy_name': _pharmacyName,
       'license_key': _licenseKey,
       'license_type': _licenseType,

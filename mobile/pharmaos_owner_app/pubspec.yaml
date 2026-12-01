@@ -20,6 +20,9 @@ dependencies:
   connectivity_plus: ^7.3.1
   mobile_scanner: ^5.2.3
   qr_flutter: ^4.1.0
+  sqflite: ^2.4.2
+  path_provider: ^2.1.5
+  path: ^1.9.1
 
 
 dev_dependencies:
@@ -31,7 +34,7 @@ dev_dependencies:
 flutter:
   uses-material-design: true
   assets:
-    - assets/images/
+    - assets/data/pharmaos_catalog.db.gz
 
 flutter_icons:
   android: true

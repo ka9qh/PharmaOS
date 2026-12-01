@@ -1,220 +1,919 @@
-// نماذج بيانات تطبيق المدير المحمول المحدثة الشاملة - PharmaOS Owner App
+// نماذج البيانات الشاملة لتطبيق المدير - PharmaOS Owner App
+import 'dart:convert';
+import 'dart:typed_data';
 
-class OwnerTenantConfig {
+class OwnerConfig {
   final int pharmacyId;
   final int branchId;
   final String pharmacyName;
   final String licenseKey;
   final String licenseType;
-  final String managerName;
   final String supabaseUrl;
   final String supabaseKey;
-  final List<String> branches;
 
-  OwnerTenantConfig({
+  const OwnerConfig({
     required this.pharmacyId,
-    this.branchId = 2,
+    required this.branchId,
     required this.pharmacyName,
     required this.licenseKey,
-    this.licenseType = 'single',
-    required this.managerName,
-    this.supabaseUrl = 'https://bwgilcmzffcwdcxhfyfk.supabase.co',
-    this.supabaseKey =
-        'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImJ3Z2lsY216ZmZjd2RjeGhmeWZrIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODg5MDMzMzEsImV4cCI6MjEwNDQ3OTMzMX0.ldSLO0S-OvUb1RR9ewMkM-COVvlon0-hl6tBh4VsjGA',
-    this.branches = const ['الفرع الرئيسي'],
+    this.licenseType = 'Full',
+    required this.supabaseUrl,
+    required this.supabaseKey,
   });
+
+  factory OwnerConfig.fromJson(Map<String, dynamic> json) {
+    return OwnerConfig(
+      pharmacyId: int.tryParse(json['pharmacy_id']?.toString() ?? '') ?? 2,
+      branchId: int.tryParse(json['branch_id']?.toString() ?? '') ?? 2,
+      pharmacyName: json['pharmacy_name']?.toString() ?? 'صيدلية PharmaOS',
+      licenseKey: json['license_key']?.toString() ?? '',
+      licenseType: json['license_type']?.toString() ?? 'Full',
+      supabaseUrl: json['supabase_url']?.toString() ?? '',
+      supabaseKey: json['supabase_key']?.toString() ?? '',
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'pharmacy_id': pharmacyId,
+        'branch_id': branchId,
+        'pharmacy_name': pharmacyName,
+        'license_key': licenseKey,
+        'license_type': licenseType,
+        'supabase_url': supabaseUrl,
+        'supabase_key': supabaseKey,
+      };
 }
 
 class CloudSale {
-  final int id;
+  final String id;
   final int pharmacyId;
-  final int? branchId;
+  final int branchId;
   final String invoiceNumber;
   final double totalAmount;
-  final double discountAmount;
+  final double discount;
   final double netAmount;
-  final double paidAmount;
   final String paymentMethod;
-  final String? cashierName;
-  final String? customerName;
+  final String cashierName;
+  final String customerName;
+  final int itemsCount;
+  final String status;
   final DateTime createdAt;
 
-  CloudSale({
+  const CloudSale({
     required this.id,
     required this.pharmacyId,
-    this.branchId,
+    required this.branchId,
     required this.invoiceNumber,
     required this.totalAmount,
-    required this.discountAmount,
+    required this.discount,
     required this.netAmount,
-    required this.paidAmount,
     required this.paymentMethod,
-    this.cashierName,
-    this.customerName,
+    required this.cashierName,
+    required this.customerName,
+    required this.itemsCount,
+    required this.status,
     required this.createdAt,
   });
 
   factory CloudSale.fromJson(Map<String, dynamic> json) {
     return CloudSale(
-      id: json['id'] is int ? json['id'] : int.tryParse(json['id'].toString()) ?? 0,
-      pharmacyId: json['pharmacy_id'] is int ? json['pharmacy_id'] : int.tryParse(json['pharmacy_id'].toString()) ?? 1,
-      branchId: json['branch_id'] != null ? int.tryParse(json['branch_id'].toString()) : null,
-      invoiceNumber: json['invoice_number'] ?? 'INV-000',
-      totalAmount: (json['total_amount'] != null) ? (double.tryParse(json['total_amount'].toString()) ?? 0.0) : 0.0,
-      discountAmount: (json['discount_amount'] != null) ? (double.tryParse(json['discount_amount'].toString()) ?? 0.0) : 0.0,
-      netAmount: (json['net_amount'] != null) ? (double.tryParse(json['net_amount'].toString()) ?? 0.0) : 0.0,
-      paidAmount: (json['paid_amount'] != null) ? (double.tryParse(json['paid_amount'].toString()) ?? 0.0) : 0.0,
-      paymentMethod: json['payment_method'] ?? 'نقدي',
-      cashierName: json['cashier_name'],
-      customerName: json['customer_name'],
-      createdAt: json['created_at'] != null ? DateTime.tryParse(json['created_at']) ?? DateTime.now() : DateTime.now(),
+      id: json['id']?.toString() ?? '',
+      pharmacyId: (json['pharmacy_id'] as num?)?.toInt() ?? 2,
+      branchId: (json['branch_id'] as num?)?.toInt() ?? 2,
+      invoiceNumber: json['invoice_number']?.toString() ?? '-',
+      totalAmount: (json['total_amount'] as num?)?.toDouble() ?? 0.0,
+      discount: (json['discount'] as num?)?.toDouble() ?? 0.0,
+      netAmount: (json['net_amount'] as num?)?.toDouble() ??
+          ((json['total_amount'] as num?)?.toDouble() ?? 0.0),
+      paymentMethod: json['payment_method']?.toString() ?? 'نقدي',
+      cashierName: json['cashier_name']?.toString() ?? 'الكاشير',
+      customerName: json['customer_name']?.toString() ?? 'عميل نقدي',
+      itemsCount: (json['items_count'] as num?)?.toInt() ?? 0,
+      status: json['status']?.toString() ?? 'completed',
+      createdAt:
+          DateTime.tryParse(json['created_at']?.toString() ?? '')?.toLocal() ??
+              DateTime.now(),
     );
   }
-
-  Map<String, dynamic> toJson() => {
-    'id': id,
-    'pharmacy_id': pharmacyId,
-    'branch_id': branchId,
-    'invoice_number': invoiceNumber,
-    'total_amount': totalAmount,
-    'discount_amount': discountAmount,
-    'net_amount': netAmount,
-    'paid_amount': paidAmount,
-    'payment_method': paymentMethod,
-    'cashier_name': cashierName,
-    'customer_name': customerName,
-    'created_at': createdAt.toIso8601String(),
-  };
 }
 
-class CloudDayClosing {
-  final int id;
-  final int pharmacyId;
-  final int? branchId;
-  final DateTime date;
-  final double totalSales;
-  final double totalReturns;
-  final double totalExpenses;
-  final double netProfit;
-  final double cashInDrawer;
+class CloudSaleItem {
+  final String id;
+  final String invoiceNumber;
+  final int medicineId;
+  final String medicineName;
+  final String barcode;
+  final int quantity;
+  final String unit;
+  final double unitPrice;
+  final double totalPrice;
+
+  const CloudSaleItem({
+    required this.id,
+    required this.invoiceNumber,
+    required this.medicineId,
+    required this.medicineName,
+    required this.barcode,
+    required this.quantity,
+    required this.unit,
+    required this.unitPrice,
+    required this.totalPrice,
+  });
+
+  factory CloudSaleItem.fromJson(Map<String, dynamic> json) {
+    return CloudSaleItem(
+      id: json['id']?.toString() ?? '',
+      invoiceNumber: json['invoice_number']?.toString() ?? '',
+      medicineId: (json['medicine_id'] as num?)?.toInt() ?? 0,
+      medicineName: json['medicine_name']?.toString() ?? 'صنف',
+      barcode: json['barcode']?.toString() ?? '',
+      quantity: (json['quantity'] as num?)?.toInt() ?? 1,
+      unit: json['unit']?.toString() ?? 'حبة',
+      unitPrice: (json['unit_price'] as num?)?.toDouble() ?? 0.0,
+      totalPrice: (json['total_price'] as num?)?.toDouble() ?? 0.0,
+    );
+  }
+}
+
+class CloudPurchase {
+  final String id;
+  final String purchaseNumber;
+  final int? supplierId;
+  final String supplierName;
+  final String supplierInvoiceRef;
+  final double totalAmount;
+  final double paidAmount;
+  final double remainingAmount;
+  final int itemsCount;
+  final String status;
+  final String notes;
   final DateTime createdAt;
 
-  CloudDayClosing({
+  const CloudPurchase({
     required this.id,
-    required this.pharmacyId,
-    this.branchId,
-    required this.date,
-    required this.totalSales,
-    required this.totalReturns,
-    required this.totalExpenses,
-    required this.netProfit,
-    required this.cashInDrawer,
+    required this.purchaseNumber,
+    this.supplierId,
+    required this.supplierName,
+    required this.supplierInvoiceRef,
+    required this.totalAmount,
+    required this.paidAmount,
+    required this.remainingAmount,
+    required this.itemsCount,
+    required this.status,
+    required this.notes,
     required this.createdAt,
   });
 
-  factory CloudDayClosing.fromJson(Map<String, dynamic> json) {
-    return CloudDayClosing(
-      id: json['id'] is int ? json['id'] : int.tryParse(json['id'].toString()) ?? 0,
-      pharmacyId: json['pharmacy_id'] is int ? json['pharmacy_id'] : int.tryParse(json['pharmacy_id'].toString()) ?? 1,
-      branchId: json['branch_id'] != null ? int.tryParse(json['branch_id'].toString()) : null,
-      date: json['date'] != null ? DateTime.tryParse(json['date']) ?? DateTime.now() : DateTime.now(),
-      totalSales: (json['total_sales'] != null) ? (double.tryParse(json['total_sales'].toString()) ?? 0.0) : 0.0,
-      totalReturns: (json['total_returns'] != null) ? (double.tryParse(json['total_returns'].toString()) ?? 0.0) : 0.0,
-      totalExpenses: (json['total_expenses'] != null) ? (double.tryParse(json['total_expenses'].toString()) ?? 0.0) : 0.0,
-      netProfit: (json['net_profit'] != null) ? (double.tryParse(json['net_profit'].toString()) ?? 0.0) : 0.0,
-      cashInDrawer: (json['cash_in_drawer'] != null) ? (double.tryParse(json['cash_in_drawer'].toString()) ?? 0.0) : 0.0,
-      createdAt: json['created_at'] != null ? DateTime.tryParse(json['created_at']) ?? DateTime.now() : DateTime.now(),
+  factory CloudPurchase.fromJson(Map<String, dynamic> json) {
+    final total = (json['total_amount'] as num?)?.toDouble() ?? 0.0;
+    final paid = (json['paid_amount'] as num?)?.toDouble() ?? 0.0;
+    final rem = (json['remaining_amount'] as num?)?.toDouble() ??
+        ((total - paid) < 0 ? 0.0 : (total - paid));
+    return CloudPurchase(
+      id: json['id']?.toString() ?? '',
+      purchaseNumber: json['purchase_number']?.toString() ?? '-',
+      supplierId: (json['supplier_id'] as num?)?.toInt(),
+      supplierName: json['supplier_name']?.toString() ?? 'مورد',
+      supplierInvoiceRef: json['supplier_invoice_ref']?.toString() ?? '-',
+      totalAmount: total,
+      paidAmount: paid,
+      remainingAmount: rem,
+      itemsCount: (json['items_count'] as num?)?.toInt() ?? 0,
+      status: json['status']?.toString() ?? 'received',
+      notes: json['notes']?.toString() ?? '',
+      createdAt:
+          DateTime.tryParse(json['created_at']?.toString() ?? '')?.toLocal() ??
+              DateTime.now(),
     );
   }
+}
 
-  Map<String, dynamic> toJson() => {
-    'id': id,
-    'pharmacy_id': pharmacyId,
-    'branch_id': branchId,
-    'date': date.toIso8601String(),
-    'total_sales': totalSales,
-    'total_returns': totalReturns,
-    'total_expenses': totalExpenses,
-    'net_profit': netProfit,
-    'cash_in_drawer': cashInDrawer,
-    'created_at': createdAt.toIso8601String(),
-  };
+class CloudPurchaseItem {
+  final String id;
+  final String purchaseNumber;
+  final int medicineId;
+  final String medicineName;
+  final String batchNumber;
+  final String expiryDate;
+  final int quantity;
+  final double unitCost;
+  final double sellingPrice;
+  final double totalCost;
+
+  const CloudPurchaseItem({
+    required this.id,
+    required this.purchaseNumber,
+    required this.medicineId,
+    required this.medicineName,
+    required this.batchNumber,
+    required this.expiryDate,
+    required this.quantity,
+    required this.unitCost,
+    required this.sellingPrice,
+    required this.totalCost,
+  });
+
+  factory CloudPurchaseItem.fromJson(Map<String, dynamic> json) {
+    return CloudPurchaseItem(
+      id: json['id']?.toString() ?? '',
+      purchaseNumber: json['purchase_number']?.toString() ?? '',
+      medicineId: (json['medicine_id'] as num?)?.toInt() ?? 0,
+      medicineName: json['medicine_name']?.toString() ?? 'صنف',
+      batchNumber: json['batch_number']?.toString() ?? '-',
+      expiryDate: json['expiry_date']?.toString() ?? '-',
+      quantity: (json['quantity'] as num?)?.toInt() ?? 0,
+      unitCost: (json['unit_cost'] as num?)?.toDouble() ?? 0.0,
+      sellingPrice: (json['selling_price'] as num?)?.toDouble() ?? 0.0,
+      totalCost: (json['total_cost'] as num?)?.toDouble() ?? 0.0,
+    );
+  }
+}
+
+class CloudReturn {
+  final String id;
+  final int localId;
+  final String returnType;
+  final String referenceNumber;
+  final String customerOrSupplier;
+  final String medicineName;
+  final int quantity;
+  final double totalAmount;
+  final String settlementMethod;
+  final String paymentMethod;
+  final String reason;
+  final DateTime createdAt;
+
+  const CloudReturn({
+    required this.id,
+    required this.localId,
+    required this.returnType,
+    required this.referenceNumber,
+    required this.customerOrSupplier,
+    required this.medicineName,
+    required this.quantity,
+    required this.totalAmount,
+    required this.settlementMethod,
+    required this.paymentMethod,
+    required this.reason,
+    required this.createdAt,
+  });
+
+  factory CloudReturn.fromJson(Map<String, dynamic> json) {
+    return CloudReturn(
+      id: json['id']?.toString() ?? '',
+      localId: (json['local_id'] as num?)?.toInt() ?? 0,
+      returnType: json['return_type']?.toString() ?? 'مرتجع عميل',
+      referenceNumber: json['reference_number']?.toString() ?? '-',
+      customerOrSupplier: json['customer_or_supplier']?.toString() ?? '-',
+      medicineName: json['medicine_name']?.toString() ?? 'صنف',
+      quantity: (json['quantity'] as num?)?.toInt() ?? 0,
+      totalAmount: (json['total_amount'] as num?)?.toDouble() ?? 0.0,
+      settlementMethod: json['settlement_method']?.toString() ?? 'refund',
+      paymentMethod: json['payment_method']?.toString() ?? 'نقدي',
+      reason: json['reason']?.toString() ?? '',
+      createdAt:
+          DateTime.tryParse(json['created_at']?.toString() ?? '')?.toLocal() ??
+              DateTime.now(),
+    );
+  }
 }
 
 class CloudMedicine {
-  final int id;
-  final int pharmacyId;
+  final String id;
+  final int localId;
+  final String barcode;
   final String nameAr;
-  final String? nameEn;
-  final String? nameScientific;
-  final String? barcode;
-  final String? sku;
+  final String nameEn;
+  final String nameScientific;
+  final String medicineType;
+  final String categoryName;
+  final String companyName;
+  final String supplierName;
   final double sellingPrice;
   final double purchasePrice;
+  final int qtyPerStrip;
+  final double stripSellingPrice;
+  final double stripPurchasePrice;
+  final int qtyPerPack;
+  final double packSellingPrice;
+  final double packPurchasePrice;
+  final int qtyPerCarton;
+  final double cartonSellingPrice;
+  final double cartonPurchasePrice;
   final int availableQuantity;
   final int reorderLevel;
+  final String unit;
+  final String? reserveField1;
+  final String? reserveField2;
+  final String? reserveField3;
 
-  CloudMedicine({
+  const CloudMedicine({
     required this.id,
-    required this.pharmacyId,
+    required this.localId,
+    required this.barcode,
     required this.nameAr,
-    this.nameEn,
-    this.nameScientific,
-    this.barcode,
-    this.sku,
+    required this.nameEn,
+    required this.nameScientific,
+    required this.medicineType,
+    required this.categoryName,
+    required this.companyName,
+    required this.supplierName,
     required this.sellingPrice,
     required this.purchasePrice,
-    this.availableQuantity = 0,
-    this.reorderLevel = 5,
+    this.qtyPerStrip = 1,
+    this.stripSellingPrice = 0,
+    this.stripPurchasePrice = 0,
+    this.qtyPerPack = 1,
+    this.packSellingPrice = 0,
+    this.packPurchasePrice = 0,
+    this.qtyPerCarton = 1,
+    this.cartonSellingPrice = 0,
+    this.cartonPurchasePrice = 0,
+    required this.availableQuantity,
+    required this.reorderLevel,
+    required this.unit,
+    this.reserveField1,
+    this.reserveField2,
+    this.reserveField3,
   });
 
   factory CloudMedicine.fromJson(Map<String, dynamic> json) {
+    final lid = (json['local_id'] as num?)?.toInt() ??
+        (int.tryParse(json['id']?.toString() ?? '') ?? 0);
     return CloudMedicine(
-      id: json['id'] is int ? json['id'] : int.tryParse(json['id']?.toString() ?? '0') ?? 0,
-      pharmacyId: json['pharmacy_id'] is int ? json['pharmacy_id'] : int.tryParse(json['pharmacy_id']?.toString() ?? '1') ?? 1,
-      nameAr: json['name_ar'] ?? '',
-      nameEn: json['name_en'],
-      nameScientific: json['name_scientific'],
-      barcode: json['barcode'],
-      sku: json['sku'],
-      sellingPrice: (json['selling_price'] != null) ? (double.tryParse(json['selling_price'].toString()) ?? 0.0) : 0.0,
-      purchasePrice: (json['purchase_price'] != null) ? (double.tryParse(json['purchase_price'].toString()) ?? 0.0) : 0.0,
-      availableQuantity: json['available_quantity'] is int ? json['available_quantity'] : int.tryParse(json['available_quantity']?.toString() ?? '0') ?? 0,
-      reorderLevel: json['reorder_level'] is int ? json['reorder_level'] : int.tryParse(json['reorder_level']?.toString() ?? '5') ?? 5,
+      id: json['id']?.toString() ?? '',
+      localId: lid,
+      barcode: json['barcode']?.toString() ?? '',
+      nameAr: json['name_ar']?.toString() ?? '',
+      nameEn: json['name_en']?.toString() ?? '',
+      nameScientific: json['name_scientific']?.toString() ?? '',
+      medicineType: json['medicine_type']?.toString() ?? 'أدوية أخرى',
+      categoryName: json['category_name']?.toString() ?? '',
+      companyName: json['company_name']?.toString() ?? '',
+      supplierName: json['supplier_name']?.toString() ?? '',
+      sellingPrice: (json['selling_price'] as num?)?.toDouble() ?? 0.0,
+      purchasePrice: (json['purchase_price'] as num?)?.toDouble() ?? 0.0,
+      qtyPerStrip: (json['qty_per_strip'] as num?)?.toInt() ?? 1,
+      stripSellingPrice: (json['strip_selling_price'] as num?)?.toDouble() ?? 0.0,
+      stripPurchasePrice: (json['strip_purchase_price'] as num?)?.toDouble() ?? 0.0,
+      qtyPerPack: (json['qty_per_pack'] as num?)?.toInt() ?? 1,
+      packSellingPrice: (json['pack_selling_price'] as num?)?.toDouble() ?? 0.0,
+      packPurchasePrice: (json['pack_purchase_price'] as num?)?.toDouble() ?? 0.0,
+      qtyPerCarton: (json['qty_per_carton'] as num?)?.toInt() ?? 1,
+      cartonSellingPrice: (json['carton_selling_price'] as num?)?.toDouble() ?? 0.0,
+      cartonPurchasePrice: (json['carton_purchase_price'] as num?)?.toDouble() ?? 0.0,
+      availableQuantity: (json['available_quantity'] as num?)?.toInt() ?? 0,
+      reorderLevel: (json['reorder_level'] as num?)?.toInt() ?? 10,
+      unit: json['unit']?.toString() ?? 'علبة',
+      reserveField1: json['reserve_field1']?.toString(),
+      reserveField2: json['reserve_field2']?.toString(),
+      reserveField3: json['reserve_field3']?.toString(),
+    );
+  }
+}
+
+class CloudBatch {
+  final String id;
+  final int localId;
+  final int medicineId;
+  final String medicineName;
+  final String barcode;
+  final String batchNumber;
+  final DateTime expiryDate;
+  final int quantity;
+  final double purchasePrice;
+  final double sellingPrice;
+
+  const CloudBatch({
+    required this.id,
+    required this.localId,
+    required this.medicineId,
+    required this.medicineName,
+    required this.barcode,
+    required this.batchNumber,
+    required this.expiryDate,
+    required this.quantity,
+    required this.purchasePrice,
+    required this.sellingPrice,
+  });
+
+  bool get isExpired => expiryDate.isBefore(DateTime.now());
+  int get daysUntilExpiry => expiryDate.difference(DateTime.now()).inDays;
+
+  factory CloudBatch.fromJson(Map<String, dynamic> json) {
+    return CloudBatch(
+      id: json['id']?.toString() ?? '',
+      localId: (json['local_id'] as num?)?.toInt() ?? 0,
+      medicineId: (json['medicine_id'] as num?)?.toInt() ?? 0,
+      medicineName: json['medicine_name']?.toString() ?? 'صنف',
+      barcode: json['barcode']?.toString() ?? '',
+      batchNumber: json['batch_number']?.toString() ?? '-',
+      expiryDate:
+          DateTime.tryParse(json['expiry_date']?.toString() ?? '') ??
+              DateTime.now().add(const Duration(days: 365)),
+      quantity: (json['quantity'] as num?)?.toInt() ?? 0,
+      purchasePrice: (json['purchase_price'] as num?)?.toDouble() ?? 0.0,
+      sellingPrice: (json['selling_price'] as num?)?.toDouble() ?? 0.0,
     );
   }
 }
 
 class CloudSupplier {
-  final int id;
-  final int pharmacyId;
+  final String id;
+  final int localId;
   final String name;
-  final String? phone;
-  final String? companyName;
-  final double balance;
+  final String phone;
+  final double totalDebt;
+  final double totalPurchases;
+  final double totalPaid;
+  final String representedCompanies;
+  final String notes;
 
-  // Compatibility helpers for screens and backward compatibility
-  String? get contactInfo => phone;
-  String? get notes => companyName;
-  bool get isActive => true;
-
-  CloudSupplier({
+  const CloudSupplier({
     required this.id,
-    required this.pharmacyId,
+    required this.localId,
     required this.name,
-    this.phone,
-    this.companyName,
-    this.balance = 0.0,
+    required this.phone,
+    required this.totalDebt,
+    required this.totalPurchases,
+    required this.totalPaid,
+    required this.representedCompanies,
+    required this.notes,
   });
 
   factory CloudSupplier.fromJson(Map<String, dynamic> json) {
     return CloudSupplier(
-      id: json['id'] is int ? json['id'] : int.tryParse(json['id']?.toString() ?? '0') ?? 0,
-      pharmacyId: json['pharmacy_id'] is int ? json['pharmacy_id'] : int.tryParse(json['pharmacy_id']?.toString() ?? '1') ?? 1,
-      name: json['name'] ?? '',
-      phone: json['phone']?.toString() ?? json['contact_info']?.toString(),
-      companyName: json['company_name']?.toString() ?? json['notes']?.toString(),
-      balance: (json['balance'] != null) ? (double.tryParse(json['balance'].toString()) ?? 0.0) : 0.0,
+      id: json['id']?.toString() ?? '',
+      localId: (json['local_id'] as num?)?.toInt() ?? 0,
+      name: json['name']?.toString() ?? 'مورد',
+      phone: json['phone']?.toString() ?? '',
+      totalDebt: (json['total_debt'] as num?)?.toDouble() ?? 0.0,
+      totalPurchases: (json['total_purchases'] as num?)?.toDouble() ?? 0.0,
+      totalPaid: (json['total_paid'] as num?)?.toDouble() ?? 0.0,
+      representedCompanies: json['represented_companies']?.toString() ?? '',
+      notes: json['notes']?.toString() ?? '',
+    );
+  }
+}
+
+class CloudCustomer {
+  final String id;
+  final int localId;
+  final String name;
+  final String phone;
+  final double totalDebt;
+  final String notes;
+
+  const CloudCustomer({
+    required this.id,
+    required this.localId,
+    required this.name,
+    required this.phone,
+    required this.totalDebt,
+    required this.notes,
+  });
+
+  factory CloudCustomer.fromJson(Map<String, dynamic> json) {
+    return CloudCustomer(
+      id: json['id']?.toString() ?? '',
+      localId: (json['local_id'] as num?)?.toInt() ?? 0,
+      name: json['name']?.toString() ?? 'عميل',
+      phone: json['phone']?.toString() ?? '',
+      totalDebt: (json['total_debt'] as num?)?.toDouble() ?? 0.0,
+      notes: json['notes']?.toString() ?? '',
+    );
+  }
+}
+
+class CloudExpense {
+  final String id;
+  final int localId;
+  final String title;
+  final double amount;
+  final String category;
+  final String paymentMethod;
+  final String notes;
+  final DateTime createdAt;
+
+  const CloudExpense({
+    required this.id,
+    required this.localId,
+    required this.title,
+    required this.amount,
+    required this.category,
+    required this.paymentMethod,
+    required this.notes,
+    required this.createdAt,
+  });
+
+  factory CloudExpense.fromJson(Map<String, dynamic> json) {
+    return CloudExpense(
+      id: json['id']?.toString() ?? '',
+      localId: (json['local_id'] as num?)?.toInt() ?? 0,
+      title: json['title']?.toString() ?? 'مصروف',
+      amount: (json['amount'] as num?)?.toDouble() ?? 0.0,
+      category: json['category']?.toString() ?? 'عام',
+      paymentMethod: json['payment_method']?.toString() ?? 'نقدي',
+      notes: json['notes']?.toString() ?? '',
+      createdAt:
+          DateTime.tryParse(json['created_at']?.toString() ?? '')?.toLocal() ??
+              DateTime.now(),
+    );
+  }
+}
+
+class CloudDayClosing {
+  final String id;
+  final String closingDate;
+  final double totalSales;
+  final double totalReturns;
+  final double totalExpenses;
+  final double totalVendorPayments;
+  final double costOfGoodsSold;
+  final double netProfit;
+  final double cashInDrawer;
+  final String closingUser;
+
+  const CloudDayClosing({
+    required this.id,
+    required this.closingDate,
+    required this.totalSales,
+    required this.totalReturns,
+    required this.totalExpenses,
+    required this.totalVendorPayments,
+    required this.costOfGoodsSold,
+    required this.netProfit,
+    required this.cashInDrawer,
+    required this.closingUser,
+  });
+
+  factory CloudDayClosing.fromJson(Map<String, dynamic> json) {
+    return CloudDayClosing(
+      id: json['id']?.toString() ?? '',
+      closingDate: json['closing_date']?.toString() ?? '-',
+      totalSales: (json['total_sales'] as num?)?.toDouble() ?? 0.0,
+      totalReturns: (json['total_returns'] as num?)?.toDouble() ?? 0.0,
+      totalExpenses: (json['total_expenses'] as num?)?.toDouble() ?? 0.0,
+      totalVendorPayments: (json['total_vendor_payments'] as num?)?.toDouble() ?? 0.0,
+      costOfGoodsSold: (json['cost_of_goods_sold'] as num?)?.toDouble() ?? 0.0,
+      netProfit: (json['net_profit'] as num?)?.toDouble() ?? 0.0,
+      cashInDrawer: (json['cash_in_drawer'] as num?)?.toDouble() ?? 0.0,
+      closingUser: json['closing_user']?.toString() ?? 'النظام',
+    );
+  }
+}
+
+class CloudShift {
+  final String shiftId;
+  final int shiftNumber;
+  final String cashierName;
+  final bool isClosed;
+  final double openingCash;
+  final double expectedCashInDrawer;
+  final double totalSales;
+  final double cashSales;
+  final double walletSales;
+  final double creditSales;
+  final double totalReturns;
+  final double totalExpenses;
+  final DateTime startedAt;
+  final DateTime updatedAt;
+
+  const CloudShift({
+    required this.shiftId,
+    required this.shiftNumber,
+    required this.cashierName,
+    required this.isClosed,
+    required this.openingCash,
+    required this.expectedCashInDrawer,
+    required this.totalSales,
+    required this.cashSales,
+    required this.walletSales,
+    required this.creditSales,
+    required this.totalReturns,
+    required this.totalExpenses,
+    required this.startedAt,
+    required this.updatedAt,
+  });
+
+  factory CloudShift.fromJson(Map<String, dynamic> json) {
+    return CloudShift(
+      shiftId: json['shift_id']?.toString() ?? '',
+      shiftNumber: (json['shift_number'] as num?)?.toInt() ?? 0,
+      cashierName: json['cashier_name']?.toString() ?? 'الصندوق الرئيسي',
+      isClosed: json['is_closed'] == true,
+      openingCash: (json['opening_cash'] as num?)?.toDouble() ?? 0.0,
+      expectedCashInDrawer:
+          (json['expected_cash_in_drawer'] as num?)?.toDouble() ?? 0.0,
+      totalSales: (json['total_sales'] as num?)?.toDouble() ?? 0.0,
+      cashSales: (json['cash_sales'] as num?)?.toDouble() ?? 0.0,
+      walletSales: (json['wallet_sales'] as num?)?.toDouble() ?? 0.0,
+      creditSales: (json['credit_sales'] as num?)?.toDouble() ?? 0.0,
+      totalReturns: (json['total_returns'] as num?)?.toDouble() ?? 0.0,
+      totalExpenses: (json['total_expenses'] as num?)?.toDouble() ?? 0.0,
+      startedAt:
+          DateTime.tryParse(json['started_at']?.toString() ?? '')?.toLocal() ??
+              DateTime.now(),
+      updatedAt:
+          DateTime.tryParse(json['updated_at']?.toString() ?? '')?.toLocal() ??
+              DateTime.now(),
+    );
+  }
+}
+
+class CloudPrescription {
+  final String id;
+  final int localId;
+  final String prescriptionNumber;
+  final String customerName;
+  final String doctorName;
+  final String doctorSpecialty;
+  final String diagnosis;
+  final String notes;
+  final DateTime issueDate;
+
+  const CloudPrescription({
+    required this.id,
+    required this.localId,
+    required this.prescriptionNumber,
+    required this.customerName,
+    required this.doctorName,
+    required this.doctorSpecialty,
+    required this.diagnosis,
+    required this.notes,
+    required this.issueDate,
+  });
+
+  factory CloudPrescription.fromJson(Map<String, dynamic> json) {
+    return CloudPrescription(
+      id: json['id']?.toString() ?? '',
+      localId: (json['local_id'] as num?)?.toInt() ?? 0,
+      prescriptionNumber: json['prescription_number']?.toString() ?? '-',
+      customerName: json['customer_name']?.toString() ?? 'مريض',
+      doctorName: json['doctor_name']?.toString() ?? '-',
+      doctorSpecialty: json['doctor_specialty']?.toString() ?? '',
+      diagnosis: json['diagnosis']?.toString() ?? '',
+      notes: json['notes']?.toString() ?? '',
+      issueDate:
+          DateTime.tryParse(json['issue_date']?.toString() ?? '')?.toLocal() ??
+              DateTime.now(),
+    );
+  }
+}
+
+class CloudWallet {
+  final String id;
+  final int localId;
+  final String name;
+  final bool isActive;
+
+  const CloudWallet({
+    required this.id,
+    required this.localId,
+    required this.name,
+    required this.isActive,
+  });
+
+  factory CloudWallet.fromJson(Map<String, dynamic> json) {
+    return CloudWallet(
+      id: json['id']?.toString() ?? '',
+      localId: (json['local_id'] as num?)?.toInt() ?? 0,
+      name: json['name']?.toString() ?? 'محفظة',
+      isActive: json['is_active'] != false,
+    );
+  }
+}
+
+class CloudWantedItem {
+  final String id;
+  final int localId;
+  final String medicineName;
+  final String scientificName;
+  final int requestedQty;
+  final String customerName;
+  final String customerPhone;
+  final String notes;
+  final bool isFulfilled;
+  final DateTime createdAt;
+
+  const CloudWantedItem({
+    required this.id,
+    required this.localId,
+    required this.medicineName,
+    required this.scientificName,
+    required this.requestedQty,
+    required this.customerName,
+    required this.customerPhone,
+    required this.notes,
+    required this.isFulfilled,
+    required this.createdAt,
+  });
+
+  factory CloudWantedItem.fromJson(Map<String, dynamic> json) {
+    return CloudWantedItem(
+      id: json['id']?.toString() ?? '',
+      localId: (json['local_id'] as num?)?.toInt() ?? 0,
+      medicineName: json['medicine_name']?.toString() ?? '',
+      scientificName: json['scientific_name']?.toString() ?? '',
+      requestedQty: (json['requested_qty'] as num?)?.toInt() ?? 1,
+      customerName: json['customer_name']?.toString() ?? '',
+      customerPhone: json['customer_phone']?.toString() ?? '',
+      notes: json['notes']?.toString() ?? '',
+      isFulfilled: json['is_fulfilled'] == true,
+      createdAt:
+          DateTime.tryParse(json['created_at']?.toString() ?? '')?.toLocal() ??
+              DateTime.now(),
+    );
+  }
+}
+
+class CloudWorker {
+  final String id;
+  final int localId;
+  final String name;
+  final String role;
+  final String phone;
+  final double baseSalary;
+  final bool isActive;
+
+  const CloudWorker({
+    required this.id,
+    required this.localId,
+    required this.name,
+    required this.role,
+    required this.phone,
+    required this.baseSalary,
+    required this.isActive,
+  });
+
+  factory CloudWorker.fromJson(Map<String, dynamic> json) {
+    return CloudWorker(
+      id: json['id']?.toString() ?? '',
+      localId: (json['local_id'] as num?)?.toInt() ?? 0,
+      name: json['name']?.toString() ?? 'موظف',
+      role: json['role']?.toString() ?? 'صيدلي',
+      phone: json['phone']?.toString() ?? '',
+      baseSalary: (json['base_salary'] as num?)?.toDouble() ?? 0.0,
+      isActive: json['is_active'] != false,
+    );
+  }
+}
+
+class CloudStreamFrame {
+  final String frameType;
+  final String imageBase64;
+  final DateTime capturedAt;
+  final Uint8List? decodedBytes;
+
+  CloudStreamFrame({
+    required this.frameType,
+    required this.imageBase64,
+    required this.capturedAt,
+    Uint8List? preDecoded,
+  }) : decodedBytes = preDecoded ?? _tryDecode(imageBase64);
+
+  static Uint8List? _tryDecode(String b64) {
+    if (b64.isEmpty) return null;
+    try {
+      return base64Decode(b64);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  factory CloudStreamFrame.fromJson(Map<String, dynamic> json) {
+    return CloudStreamFrame(
+      frameType: (json['stream_type'] ?? json['channel'] ?? json['frame_type'] ?? 'screen').toString(),
+      imageBase64: (json['frame_data'] ?? json['frame_base64'] ?? json['image_base64'] ?? '').toString(),
+      capturedAt: DateTime.tryParse(
+                (json['created_at'] ?? json['timestamp'] ?? json['captured_at'] ?? '').toString(),
+              )?.toLocal() ??
+          DateTime.now(),
+    );
+  }
+}
+
+class LiveStreamUpdate {
+  final String frameType;
+  final Uint8List bytes;
+  final int byteLength;
+  final DateTime capturedAt;
+  final String profile;
+
+  const LiveStreamUpdate({
+    required this.frameType,
+    required this.bytes,
+    required this.byteLength,
+    required this.capturedAt,
+    this.profile = 'auto',
+  });
+}
+
+class TeleConsultation {
+  final String id;
+  final String senderName;
+  final String title;
+  final String notes;
+  final String? imageBase64;
+  final String? imageUrl;
+  final String status;
+  final String urgency;
+  final String patientName;
+  final String? ownerReply;
+  final List<String> suggestedMedicines;
+  final DateTime createdAt;
+  final DateTime? repliedAt;
+
+  const TeleConsultation({
+    required this.id,
+    required this.senderName,
+    required this.title,
+    required this.notes,
+    this.imageBase64,
+    this.imageUrl,
+    required this.status,
+    required this.urgency,
+    required this.patientName,
+    this.ownerReply,
+    required this.suggestedMedicines,
+    required this.createdAt,
+    this.repliedAt,
+  });
+
+  Uint8List? get imageBytes {
+    if (imageBase64 == null || imageBase64!.isEmpty) return null;
+    try {
+      return base64Decode(imageBase64!);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  factory TeleConsultation.fromJson(Map<String, dynamic> json) {
+    List<String> meds = [];
+    final raw = json['suggested_medicines'];
+    if (raw is List) {
+      meds = raw.map((e) => e.toString()).toList();
+    } else if (raw is String && raw.isNotEmpty) {
+      try {
+        final d = jsonDecode(raw);
+        if (d is List) meds = d.map((e) => e.toString()).toList();
+      } catch (_) {}
+    }
+
+    return TeleConsultation(
+      id: json['id']?.toString() ?? '',
+      senderName: json['sender_name']?.toString() ?? 'الصيدلي المناوب',
+      title: json['title']?.toString() ?? 'روشتة طبية',
+      notes: json['notes']?.toString() ?? '',
+      imageBase64: json['image_base64']?.toString(),
+      imageUrl: json['image_url']?.toString(),
+      status: json['status']?.toString() ?? 'pending',
+      urgency: json['urgency']?.toString() ?? 'normal',
+      patientName: json['patient_name']?.toString() ?? '',
+      ownerReply: json['owner_reply']?.toString(),
+      suggestedMedicines: meds,
+      createdAt:
+          DateTime.tryParse(json['created_at']?.toString() ?? '')?.toLocal() ??
+              DateTime.now(),
+      repliedAt: json['replied_at'] != null
+          ? DateTime.tryParse(json['replied_at'].toString())?.toLocal()
+          : null,
+    );
+  }
+}
+
+class OwnerChatMessage {
+  final String id;
+  final String senderType; // 'owner' | 'cashier'
+  final String senderName;
+  final String messageText;
+  final String? imageBase64;
+  final DateTime createdAt;
+
+  const OwnerChatMessage({
+    required this.id,
+    required this.senderType,
+    required this.senderName,
+    required this.messageText,
+    this.imageBase64,
+    required this.createdAt,
+  });
+
+  bool get isOwner => senderType == 'owner' || senderType == 'admin';
+
+  factory OwnerChatMessage.fromJson(Map<String, dynamic> json) {
+    return OwnerChatMessage(
+      id: json['id']?.toString() ?? '',
+      senderType:
+          (json['sender_type'] ?? json['sender'] ?? 'cashier').toString(),
+      senderName: json['sender_name']?.toString() ?? 'النظام',
+      messageText:
+          (json['message_text'] ?? json['message'] ?? '').toString(),
+      imageBase64: json['image_base64']?.toString(),
+      createdAt:
+          DateTime.tryParse(json['created_at']?.toString() ?? '')?.toLocal() ??
+              DateTime.now(),
     );
   }
 }
@@ -222,315 +921,77 @@ class CloudSupplier {
 class CloudBackupRecord {
   final String id;
   final String fileName;
-  final int fileSize;
+  final String fileSize;
+  final String backupType;
+  final String status;
+  final String notes;
   final DateTime createdAt;
-  final String type; // local, cloud, telegram_vault
-  final String summaryText;
 
-  CloudBackupRecord({
+  const CloudBackupRecord({
     required this.id,
     required this.fileName,
     required this.fileSize,
+    required this.backupType,
+    required this.status,
+    required this.notes,
     required this.createdAt,
-    required this.type,
-    required this.summaryText,
   });
 
   factory CloudBackupRecord.fromJson(Map<String, dynamic> json) {
     return CloudBackupRecord(
-      id: json['id']?.toString() ?? 'bk-${DateTime.now().millisecondsSinceEpoch}',
-      fileName: json['file_name'] ?? 'PharmaOS_Backup.pharmaos_backup',
-      fileSize: json['file_size_bytes'] is int
-          ? json['file_size_bytes']
-          : int.tryParse(json['file_size_bytes']?.toString() ?? json['file_size']?.toString() ?? '0') ?? 0,
-      createdAt: json['created_at'] != null ? DateTime.tryParse(json['created_at']) ?? DateTime.now() : DateTime.now(),
-      type: json['backup_source'] ?? json['type'] ?? 'cloud',
-      summaryText: json['trigger_reason'] ?? json['summary_text'] ?? 'نسخة احتياطية شاملة مشفرة',
-    );
-  }
-}
-
-class StreamFrame {
-  final String id;
-  final String channel; // screen, camera
-  final int pharmacyId;
-  final String branchId;
-  final String deviceId;
-  final String frameBase64;
-  final int fps;
-  final DateTime timestamp;
-
-  StreamFrame({
-    this.id = '',
-    required this.channel,
-    required this.pharmacyId,
-    required this.branchId,
-    required this.deviceId,
-    required this.frameBase64,
-    this.fps = 15,
-    required this.timestamp,
-  });
-
-  factory StreamFrame.fromJson(Map<String, dynamic> json) {
-    final rawFrame = (json['frame_base64'] != null && json['frame_base64'].toString().isNotEmpty)
-        ? json['frame_base64'].toString()
-        : (json['frame_data']?.toString() ?? '');
-    final rawTime = json['timestamp'] ?? json['created_at'];
-    return StreamFrame(
       id: json['id']?.toString() ?? '',
-      channel: json['channel']?.toString() ?? json['stream_type']?.toString() ?? 'screen',
-      pharmacyId: json['pharmacy_id'] is int ? json['pharmacy_id'] : int.tryParse(json['pharmacy_id']?.toString() ?? '1') ?? 1,
-      branchId: json['branch_id']?.toString() ?? '1',
-      deviceId: json['device_id']?.toString() ?? 'POS-01',
-      frameBase64: rawFrame,
-      fps: json['fps'] is int ? json['fps'] : int.tryParse(json['fps']?.toString() ?? '15') ?? 15,
-      timestamp: rawTime != null ? DateTime.tryParse(rawTime.toString()) ?? DateTime.now() : DateTime.now(),
+      fileName: json['file_name']?.toString() ?? 'backup.db',
+      fileSize: json['file_size']?.toString() ?? '-',
+      backupType: json['backup_type']?.toString() ?? 'auto',
+      status: json['status']?.toString() ?? 'completed',
+      notes: json['notes']?.toString() ?? '',
+      createdAt:
+          DateTime.tryParse(json['created_at']?.toString() ?? '')?.toLocal() ??
+              DateTime.now(),
     );
   }
 }
 
-class RemotePurchaseItem {
-  final int? medicineId;
-  final String medicineName;
-  final String? barcode;
-  final String batchNumber;
-  final DateTime expiryDate;
-  final int quantity;
-  final double purchasePrice;
-  final double sellingPrice;
-  final double discount;
+class DashboardSummary {
+  final double todaySales;
+  final int todayInvoicesCount;
+  final double todayPurchases;
+  final double todayReturns;
+  final double todayExpenses;
+  final double cashInDrawer;
+  final double walletSalesToday;
+  final double creditSalesToday;
+  final double totalSupplierDebt;
+  final double totalCustomerDebt;
+  final int expiringSoonCount;
+  final int lowStockCount;
+  final int pendingConsultationsCount;
+  final int unreadWantedCount;
+  final double lastClosingProfit;
+  final CloudShift? activeShift;
+  final List<CloudSale> recentSales;
+  final List<CloudBatch> alertBatches;
+  final bool isFromCache;
 
-  RemotePurchaseItem({
-    this.medicineId,
-    required this.medicineName,
-    this.barcode,
-    required this.batchNumber,
-    required this.expiryDate,
-    required this.quantity,
-    required this.purchasePrice,
-    required this.sellingPrice,
-    this.discount = 0.0,
+  const DashboardSummary({
+    required this.todaySales,
+    required this.todayInvoicesCount,
+    required this.todayPurchases,
+    required this.todayReturns,
+    required this.todayExpenses,
+    required this.cashInDrawer,
+    required this.walletSalesToday,
+    required this.creditSalesToday,
+    required this.totalSupplierDebt,
+    required this.totalCustomerDebt,
+    required this.expiringSoonCount,
+    required this.lowStockCount,
+    required this.pendingConsultationsCount,
+    required this.unreadWantedCount,
+    required this.lastClosingProfit,
+    this.activeShift,
+    required this.recentSales,
+    required this.alertBatches,
+    this.isFromCache = false,
   });
-
-  factory RemotePurchaseItem.fromJson(Map<String, dynamic> json) {
-    return RemotePurchaseItem(
-      medicineId: json['medicine_id'] != null ? int.tryParse(json['medicine_id'].toString()) : null,
-      medicineName: json['medicine_name'] ?? '',
-      barcode: json['barcode'],
-      batchNumber: json['batch_number'] ?? '',
-      expiryDate: json['expiry_date'] != null ? DateTime.tryParse(json['expiry_date']) ?? DateTime.now() : DateTime.now(),
-      quantity: json['quantity'] is int ? json['quantity'] : int.tryParse(json['quantity']?.toString() ?? '1') ?? 1,
-      purchasePrice: (json['purchase_price'] != null) ? (double.tryParse(json['purchase_price'].toString()) ?? 0.0) : 0.0,
-      sellingPrice: (json['selling_price'] != null) ? (double.tryParse(json['selling_price'].toString()) ?? 0.0) : 0.0,
-      discount: (json['discount'] != null) ? (double.tryParse(json['discount'].toString()) ?? 0.0) : 0.0,
-    );
-  }
-
-  Map<String, dynamic> toJson() => {
-        'medicine_id': medicineId,
-        'medicine_name': medicineName,
-        'barcode': barcode,
-        'batch_number': batchNumber,
-        'expiry_date': expiryDate.toIso8601String(),
-        'quantity': quantity,
-        'purchase_price': purchasePrice,
-        'selling_price': sellingPrice,
-        'discount': discount,
-      };
-}
-
-class RemotePurchaseInvoice {
-  final String invoiceNumber;
-  final int? supplierId;
-  final String supplierName;
-  final DateTime invoiceDate;
-  final DateTime? dueDate;
-  final String paymentType; // cash, credit
-  final String? notes;
-  final List<RemotePurchaseItem> items;
-  final double totalAmount;
-  final double discount;
-  final double paidAmount;
-
-  RemotePurchaseInvoice({
-    required this.invoiceNumber,
-    this.supplierId,
-    required this.supplierName,
-    required this.invoiceDate,
-    this.dueDate,
-    this.paymentType = 'cash',
-    this.notes,
-    required this.items,
-    required this.totalAmount,
-    this.discount = 0.0,
-    required this.paidAmount,
-  });
-
-  factory RemotePurchaseInvoice.fromJson(Map<String, dynamic> json) {
-    var rawItems = json['items'];
-    List<RemotePurchaseItem> parsed = [];
-    if (rawItems is List) {
-      parsed = rawItems.map((e) => RemotePurchaseItem.fromJson(Map<String, dynamic>.from(e))).toList();
-    }
-
-    return RemotePurchaseInvoice(
-      invoiceNumber: json['invoice_number'] ?? 'PUR-${DateTime.now().millisecondsSinceEpoch}',
-      supplierId: json['supplier_id'] != null ? int.tryParse(json['supplier_id'].toString()) : null,
-      supplierName: json['supplier_name'] ?? 'مورد عام',
-      invoiceDate: json['invoice_date'] != null ? DateTime.tryParse(json['invoice_date']) ?? DateTime.now() : DateTime.now(),
-      dueDate: json['due_date'] != null ? DateTime.tryParse(json['due_date']) : null,
-      paymentType: json['payment_type'] ?? 'cash',
-      notes: json['notes'],
-      items: parsed,
-      totalAmount: (json['total_amount'] != null) ? (double.tryParse(json['total_amount'].toString()) ?? 0.0) : 0.0,
-      discount: (json['discount'] != null) ? (double.tryParse(json['discount'].toString()) ?? 0.0) : 0.0,
-      paidAmount: (json['paid_amount'] != null) ? (double.tryParse(json['paid_amount'].toString()) ?? 0.0) : 0.0,
-    );
-  }
-
-  Map<String, dynamic> toJson() => {
-        'invoice_number': invoiceNumber,
-        'supplier_id': supplierId,
-        'supplier_name': supplierName,
-        'invoice_date': invoiceDate.toIso8601String(),
-        'due_date': dueDate?.toIso8601String(),
-        'payment_type': paymentType,
-        'notes': notes,
-        'items': items.map((e) => e.toJson()).toList(),
-        'total_amount': totalAmount,
-        'discount': discount,
-        'paid_amount': paidAmount,
-      };
-}
-
-class ChatMessage {
-  final String id;
-  final int pharmacyId;
-  final String? branchId;
-  final String? deviceId;
-  final String senderName;
-  final String senderRole; // owner, cashier, pharmacist
-  final String senderType; // owner, cashier
-  final String text;
-  final String? audioBase64;
-  final String? imageBase64;
-  final String? imageUrl;
-  final bool isRead;
-  final DateTime createdAt;
-
-  ChatMessage({
-    required this.id,
-    required this.pharmacyId,
-    this.branchId,
-    this.deviceId,
-    required this.senderName,
-    required this.senderRole,
-    this.senderType = 'cashier',
-    required this.text,
-    this.audioBase64,
-    this.imageBase64,
-    this.imageUrl,
-    this.isRead = false,
-    required this.createdAt,
-  });
-
-  factory ChatMessage.fromJson(Map<String, dynamic> json) {
-    final sType = json['sender_type']?.toString() ?? json['sender_role']?.toString() ?? 'cashier';
-    final isOwner = sType == 'owner';
-    final msgText = json['message_text']?.toString() ?? json['text']?.toString() ?? '';
-    final attach = json['attachment_url']?.toString() ?? json['image_url']?.toString();
-    final isAudio = attach != null && attach.startsWith('data:audio');
-    final isImage = attach != null && !isAudio;
-
-    return ChatMessage(
-      id: json['id']?.toString() ?? '',
-      pharmacyId: json['pharmacy_id'] is int ? json['pharmacy_id'] : int.tryParse(json['pharmacy_id']?.toString() ?? '1') ?? 1,
-      branchId: json['branch_id']?.toString(),
-      deviceId: json['device_id']?.toString(),
-      senderName: isOwner ? 'المدير العام' : (json['sender_name'] ?? 'كاشير الصيدلية'),
-      senderRole: sType,
-      senderType: sType,
-      text: msgText,
-      audioBase64: isAudio ? attach : json['audio_base64']?.toString(),
-      imageBase64: isImage ? attach : json['image_base64']?.toString(),
-      imageUrl: attach,
-      isRead: json['read_at'] != null || json['is_read'] == true || json['is_read'] == 1,
-      createdAt: json['created_at'] != null ? DateTime.tryParse(json['created_at']) ?? DateTime.now() : DateTime.now(),
-    );
-  }
-
-  Map<String, dynamic> toJson() => {
-        'id': id,
-        'pharmacy_id': pharmacyId,
-        'branch_id': branchId != null ? int.tryParse(branchId!) : null,
-        'sender_type': senderType,
-        'message_text': text,
-        'attachment_url': imageUrl ?? imageBase64 ?? audioBase64,
-        'created_at': createdAt.toIso8601String(),
-      };
-}
-
-class OwnerTeleConsultation {
-  final int id;
-  final int pharmacyId;
-  final int? branchId;
-  final String pharmacistName;
-  final String title;
-  final String? patientName;
-  final String? notes;
-  final String? imageBase64;
-  final String? imageUrl;
-  final String? voiceBase64;
-  final String status;
-  final String urgency;
-  final String? suggestedMedicines;
-  final String? managerReply;
-  final String? managerName;
-  final DateTime createdAt;
-  final DateTime? answeredAt;
-  final DateTime? resolvedAt;
-
-  OwnerTeleConsultation({
-    required this.id,
-    required this.pharmacyId,
-    this.branchId,
-    required this.pharmacistName,
-    required this.title,
-    this.patientName,
-    this.notes,
-    this.imageBase64,
-    this.imageUrl,
-    this.voiceBase64,
-    required this.status,
-    required this.urgency,
-    this.suggestedMedicines,
-    this.managerReply,
-    this.managerName,
-    required this.createdAt,
-    this.answeredAt,
-    this.resolvedAt,
-  });
-
-  factory OwnerTeleConsultation.fromJson(Map<String, dynamic> json) {
-    return OwnerTeleConsultation(
-      id: json['id'] is int ? json['id'] : int.tryParse(json['id'].toString()) ?? 0,
-      pharmacyId: json['pharmacy_id'] is int ? json['pharmacy_id'] : int.tryParse(json['pharmacy_id'].toString()) ?? 1,
-      branchId: json['branch_id'] != null ? int.tryParse(json['branch_id'].toString()) : null,
-      pharmacistName: json['pharmacist_name'] ?? 'الصيدلي',
-      title: json['title'] ?? 'استشارة طبية',
-      patientName: json['patient_name'],
-      notes: json['notes'],
-      imageBase64: json['image_base64'],
-      imageUrl: json['image_url'],
-      voiceBase64: json['voice_base64'],
-      status: json['status'] ?? 'pending',
-      urgency: json['urgency'] ?? 'normal',
-      suggestedMedicines: json['suggested_medicines'],
-      managerReply: json['manager_reply'],
-      managerName: json['manager_name'],
-      createdAt: json['created_at'] != null ? DateTime.tryParse(json['created_at']) ?? DateTime.now() : DateTime.now(),
-      answeredAt: json['answered_at'] != null ? DateTime.tryParse(json['answered_at']) : null,
-      resolvedAt: json['resolved_at'] != null ? DateTime.tryParse(json['resolved_at']) : null,
-    );
-  }
 }

@@ -8,10 +8,12 @@ import 'package:intl/intl.dart' hide TextDirection;
 import '../providers/inventory_provider.dart';
 import '../widgets/inventory_widget.dart';
 import '../widgets/receive_stock_dialog.dart';
+import '../widgets/write_off_stock_dialog.dart';
 import '../../../barcode/presentation/widgets/scan_medicine_barcode_dialog.dart';
 import '../../domain/entities/inventory_entity.dart';
 import '../../../../core/security/role_guard.dart';
 import '../../../../core/di/service_locator.dart';
+import '../../../../core/utils/unit_converter.dart';
 import '../../../medicines/domain/repositories/medicines_repository.dart';
 import '../../../medicines/presentation/providers/medicines_provider.dart';
 import '../../../medicines/presentation/screens/medicine_form_screen.dart';
@@ -48,92 +50,7 @@ class _InventoryScreenState extends ConsumerState<InventoryScreen> {
       ref: ref,
       permission: AppPermission.editInventory,
       onGranted: () {
-        final qtyController = TextEditingController();
-        final reasonController = TextEditingController(text: 'تالف/منتهي الصلاحية');
-
-        showDialog(
-          context: context,
-          builder: (ctx) => Directionality(
-            textDirection: TextDirection.rtl,
-            child: AlertDialog(
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-              title: Row(
-                children: [
-                  const Icon(Icons.delete_sweep, color: Colors.red),
-                  const SizedBox(width: 8),
-                  Expanded(child: Text('إتلاف صنف: ${stock.medicineName}')),
-                ],
-              ),
-              content: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text('الكمية المتوفرة: ${stock.totalQuantity}', style: const TextStyle(fontWeight: FontWeight.bold)),
-                  const SizedBox(height: 12),
-                  TextField(
-                    controller: qtyController,
-                    keyboardType: TextInputType.number,
-                    decoration: const InputDecoration(
-                      labelText: 'الكمية المراد إتلافها (بالحبة)',
-                      border: OutlineInputBorder(),
-                      isDense: true,
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-                  TextField(
-                    controller: reasonController,
-                    decoration: const InputDecoration(
-                      labelText: 'سبب الإتلاف (إلزامي)',
-                      border: OutlineInputBorder(),
-                      isDense: true,
-                    ),
-                  ),
-                ],
-              ),
-              actions: [
-                TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('إلغاء')),
-                FilledButton.icon(
-                  style: FilledButton.styleFrom(backgroundColor: Colors.red),
-                  icon: const Icon(Icons.delete_forever),
-                  label: const Text('تأكيد الإتلاف'),
-                  onPressed: () async {
-                    final qty = int.tryParse(qtyController.text) ?? 0;
-                    final reason = reasonController.text.trim();
-
-                    if (qty <= 0 || qty > stock.totalQuantity) {
-                      ScaffoldMessenger.of(ctx).showSnackBar(const SnackBar(content: Text('كمية غير صالحة')));
-                      return;
-                    }
-                    if (reason.isEmpty) {
-                      ScaffoldMessenger.of(ctx).showSnackBar(const SnackBar(content: Text('الرجاء إدخال السبب')));
-                      return;
-                    }
-
-                    final success = await ref.read(inventoryNotifierProvider.notifier).writeOffStock(
-                          medicineId: stock.medicineId,
-                          quantity: qty,
-                          reason: reason,
-                        );
-
-                    if (context.mounted) {
-                      Navigator.pop(ctx);
-                      if (success) {
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          const SnackBar(backgroundColor: Colors.green, content: Text('تم تسجيل الإتلاف بنجاح')),
-                        );
-                      } else {
-                        final error = ref.read(inventoryNotifierProvider).errorMessage;
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          SnackBar(backgroundColor: Colors.red, content: Text(error ?? 'فشل الإتلاف')),
-                        );
-                      }
-                    }
-                  },
-                ),
-              ],
-            ),
-          ),
-        );
+        WriteOffStockDialog.show(context, stock: stock);
       },
     );
   }
@@ -202,24 +119,45 @@ class _InventoryScreenState extends ConsumerState<InventoryScreen> {
   }
 
   Future<void> _showBarcodeDialog(BuildContext context, StockSummary stock) async {
+    final pricing = UnitConverter.resolvePricing(
+      medicineType: stock.medicineType,
+      unit: stock.unit,
+      purchasePrice: stock.purchasePrice,
+      sellingPrice: stock.sellingPrice,
+      qtyPerCarton: stock.qtyPerCarton,
+      qtyPerPack: stock.qtyPerPack,
+      qtyPerStrip: stock.qtyPerStrip,
+      cartonPurchasePrice: stock.cartonPurchasePrice,
+      cartonSellingPrice: stock.cartonSellingPrice,
+      packPurchasePrice: stock.packPurchasePrice,
+      packSellingPrice: stock.packSellingPrice,
+      stripPurchasePrice: stock.stripPurchasePrice,
+      stripSellingPrice: stock.stripSellingPrice,
+    );
+
     await ScanMedicineBarcodeDialog.show(
       context,
       medicineId: stock.medicineId,
       medicineName: stock.medicineName,
       currentBarcode: stock.barcode,
-      sellingPrice: stock.packSellingPrice ?? stock.sellingPrice,
+      sellingPrice: pricing.packSell ?? pricing.unitSell,
+      purchasePrice: pricing.packPurchase ?? pricing.unitPurchase,
       companyName: stock.companyName,
       supplierName: stock.supplierName,
-      onBarcodeSaved: (newBarcode) async {
+      stockExpiryDate: stock.expiryDate,
+      stockBatchNumber: stock.batchNumber,
+      stockTotalQuantity: stock.totalQuantity,
+      onBarcodeSavedWithOverride: (newBarcode, forceOverride) async {
         final medRepo = sl<MedicinesRepository>();
-        final med = await medRepo.getById(stock.medicineId);
-        if (med != null) {
-          final updated = med.copyWith(barcode: newBarcode);
-          final ok = await ref.read(medicinesNotifierProvider.notifier).updateMedicine(updated);
-          if (ok) {
-            await ref.read(inventoryNotifierProvider.notifier).loadAll();
-            return true;
-          }
+        final ok = await medRepo.updateBarcode(
+          stock.medicineId,
+          newBarcode,
+          forceOverride: forceOverride,
+        );
+        if (ok) {
+          await ref.read(inventoryNotifierProvider.notifier).loadAll();
+          await ref.read(medicinesNotifierProvider.notifier).loadAll();
+          return true;
         }
         return false;
       },
@@ -234,7 +172,10 @@ class _InventoryScreenState extends ConsumerState<InventoryScreen> {
     Navigator.push(
       context,
       MaterialPageRoute(
-        builder: (_) => MedicineFormScreen(existing: med),
+        builder: (_) => MedicineFormScreen(
+          existing: med,
+          stockContext: stock,
+        ),
       ),
     ).then((_) {
       ref.read(inventoryNotifierProvider.notifier).loadAll();
@@ -427,7 +368,7 @@ class _InventoryScreenState extends ConsumerState<InventoryScreen> {
     return SingleChildScrollView(
       scrollDirection: Axis.horizontal,
       child: SizedBox(
-        width: 1750, // العرض الكلي للجدول
+        width: 1840, // العرض الكلي للجدول
         child: Column(
           children: [
             // رأس الجدول
@@ -446,12 +387,12 @@ class _InventoryScreenState extends ConsumerState<InventoryScreen> {
                   SizedBox(width: 160, child: Text('الاسم العلمي', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold))),
                   SizedBox(width: 130, child: Text('الشركة المصنعة', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold))),
                   SizedBox(width: 130, child: Text('المورد / الوكيل', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold))),
-                  SizedBox(width: 110, child: Text('التعبئة', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold))),
-                  SizedBox(width: 95, child: Text('سعر الباكت', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold))),
+                  SizedBox(width: 150, child: Text('التعبئة', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold))),
+                  SizedBox(width: 105, child: Text('سعر الباكت', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold))),
                   SizedBox(width: 95, child: Text('سعر الشريط', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold))),
                   SizedBox(width: 95, child: Text('سعر الحبة', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold))),
                   SizedBox(width: 105, child: Text('تاريخ الانتهاء', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold))),
-                  SizedBox(width: 110, child: Text('الرصيد الفعلي', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold))),
+                  SizedBox(width: 145, child: Text('الرصيد الفعلي', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold))),
                   Expanded(child: Text('إجراءات', textAlign: TextAlign.center, style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold))),
                 ],
               ),
@@ -474,28 +415,56 @@ class _InventoryScreenState extends ConsumerState<InventoryScreen> {
                   itemBuilder: (context, index) {
                     final stock = items[index];
 
-                    final packStr = stock.qtyPerPack != null && stock.qtyPerPack! > 0 ? '${stock.qtyPerPack} باكت' : '';
-                    final stripStr = stock.qtyPerStrip != null && stock.qtyPerStrip! > 0 ? '${stock.qtyPerStrip} شريط' : '';
-                    final packing = [packStr, stripStr].where((s) => s.isNotEmpty).join(' / ');
+                    final pricing = UnitConverter.resolvePricing(
+                      medicineType: stock.medicineType,
+                      unit: stock.unit,
+                      purchasePrice: stock.purchasePrice,
+                      sellingPrice: stock.sellingPrice,
+                      qtyPerCarton: stock.qtyPerCarton,
+                      qtyPerPack: stock.qtyPerPack,
+                      qtyPerStrip: stock.qtyPerStrip,
+                      cartonPurchasePrice: stock.cartonPurchasePrice,
+                      cartonSellingPrice: stock.cartonSellingPrice,
+                      packPurchasePrice: stock.packPurchasePrice,
+                      packSellingPrice: stock.packSellingPrice,
+                      stripPurchasePrice: stock.stripPurchasePrice,
+                      stripSellingPrice: stock.stripSellingPrice,
+                    );
 
-                    String detailedQty = '${stock.totalQuantity}';
-                    final qStrip = stock.qtyPerStrip ?? 1;
-                    final qPack = stock.qtyPerPack ?? 1;
+                    final packing = UnitConverter.formatPacking(
+                      qtyPerCarton: stock.qtyPerCarton,
+                      qtyPerPack: stock.qtyPerPack,
+                      qtyPerStrip: stock.qtyPerStrip,
+                      medicineType: stock.medicineType,
+                      fallbackUnit: stock.unit,
+                    );
 
-                    if (qStrip > 0 && qPack > 0) {
-                      final pillsPerPack = qPack * qStrip;
-                      final packs = stock.totalQuantity ~/ pillsPerPack;
-                      final remainingAfterPack = stock.totalQuantity % pillsPerPack;
-                      final strips = remainingAfterPack ~/ qStrip;
-                      final pills = remainingAfterPack % qStrip;
+                    final detailedQty = UnitConverter.formatQuantity(
+                      totalPills: stock.totalQuantity,
+                      qtyPerCarton: stock.qtyPerCarton,
+                      qtyPerPack: stock.qtyPerPack,
+                      qtyPerStrip: stock.qtyPerStrip,
+                      medicineType: stock.medicineType,
+                    );
 
-                      List<String> parts = [];
-                      if (packs > 0) parts.add('$packs باكت');
-                      if (strips > 0) parts.add('$strips شريط');
-                      if (pills > 0 || (packs == 0 && strips == 0)) parts.add('$pills حبة');
-
-                      detailedQty = parts.join(' و ');
+                    final String packColText;
+                    if (stock.medicineType == 3 || stock.medicineType == 4) {
+                      packColText = (pricing.cartonSell != null && pricing.cartonSell! > 0)
+                          ? '${UnitConverter.formatPrice(pricing.cartonSell!)} (كرتون)'
+                          : '-';
+                    } else {
+                      packColText = (pricing.packSell != null && pricing.packSell! > 0)
+                          ? UnitConverter.formatPrice(pricing.packSell!)
+                          : '-';
                     }
+
+                    final stripColText = (stock.medicineType == 1 && pricing.stripSell != null && pricing.stripSell! > 0)
+                        ? UnitConverter.formatPrice(pricing.stripSell!)
+                        : '-';
+
+                    final unitColText = stock.medicineType == 3
+                        ? '${UnitConverter.formatPrice(pricing.unitSell)} (علبة)'
+                        : UnitConverter.formatPrice(pricing.unitSell);
 
                     final expiryDateStr = stock.expiryDate != null ? DateFormat('yyyy-MM-dd').format(stock.expiryDate!) : '-';
                     final isExpired = stock.expiryDate != null && stock.expiryDate!.isBefore(DateTime.now());
@@ -509,7 +478,9 @@ class _InventoryScreenState extends ConsumerState<InventoryScreen> {
                             SizedBox(
                               width: 130,
                               child: Text(
-                                stock.barcode.isNotEmpty ? stock.barcode : '${stock.medicineId}',
+                                (stock.barcode.isNotEmpty && !stock.barcode.startsWith('CLR-'))
+                                    ? stock.barcode
+                                    : '${stock.medicineId}',
                                 style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.grey),
                               ),
                             ),
@@ -549,27 +520,27 @@ class _InventoryScreenState extends ConsumerState<InventoryScreen> {
                               child: Text(stock.supplierName ?? '-', style: const TextStyle(fontSize: 12, color: Colors.purple), overflow: TextOverflow.ellipsis),
                             ),
                             SizedBox(
-                              width: 110,
-                              child: Text(packing.isNotEmpty ? packing : stock.unit, style: const TextStyle(fontSize: 12), overflow: TextOverflow.ellipsis),
+                              width: 150,
+                              child: Text(packing, style: const TextStyle(fontSize: 12), overflow: TextOverflow.ellipsis),
                             ),
                             SizedBox(
-                              width: 95,
+                              width: 105,
                               child: Text(
-                                stock.packSellingPrice != null && stock.packSellingPrice! > 0 ? stock.packSellingPrice!.toStringAsFixed(0) : '-',
+                                packColText,
                                 style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.indigo, fontSize: 13),
                               ),
                             ),
                             SizedBox(
                               width: 95,
                               child: Text(
-                                stock.stripSellingPrice != null && stock.stripSellingPrice! > 0 ? stock.stripSellingPrice!.toStringAsFixed(0) : '-',
+                                stripColText,
                                 style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.teal, fontSize: 13),
                               ),
                             ),
                             SizedBox(
                               width: 95,
                               child: Text(
-                                stock.sellingPrice.toStringAsFixed(0),
+                                unitColText,
                                 style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.green, fontSize: 13),
                               ),
                             ),
@@ -581,7 +552,7 @@ class _InventoryScreenState extends ConsumerState<InventoryScreen> {
                               ),
                             ),
                             SizedBox(
-                              width: 110,
+                              width: 145,
                               child: Container(
                                 padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                                 decoration: BoxDecoration(
@@ -589,7 +560,7 @@ class _InventoryScreenState extends ConsumerState<InventoryScreen> {
                                   borderRadius: BorderRadius.circular(6),
                                 ),
                                 child: Text(
-                                  detailedQty,
+                                  '$detailedQty (${stock.totalQuantity})',
                                   style: TextStyle(
                                     fontWeight: FontWeight.bold,
                                     fontSize: 12,

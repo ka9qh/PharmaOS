@@ -1,135 +1,161 @@
-// ثيم تطبيق المدير الاحترافي الفاخر - PharmaOS Owner Theme
-// تصميم Glassmorphism باللون الزمردي والداكن والذهبي
+// ثيم تطبيق المدير البسيط والفاتح والاحترافي - PharmaOS Owner Light Theme
 import 'package:flutter/material.dart';
 
 class OwnerTheme {
-  // الألوان الأساسية
-  static const Color primaryEmerald = Color(0xFF059669);
-  static const Color primaryEmeraldLight = Color(0xFF10B981);
-  static const Color accentGold = Color(0xFFF59E0B);
-  static const Color accentGoldLight = Color(0xFFFBBF24);
-  static const Color darkBg = Color(0xFF0A0F1D);
-  static const Color darkCard = Color(0xFF131B2E);
-  static const Color darkCardElevated = Color(0xFF1E293B);
-  static const Color surfaceBorder = Color(0xFF2A364F);
+  // ألوان فاتحة بسيطة ومريحة للعين
+  static const Color primaryTeal = Color(0xFF0F766E);
+  static const Color primaryTealLight = Color(0xFF0D9488);
+  static const Color primaryTealSoft = Color(0xFFCCFBF1);
+  static const Color accentAmber = Color(0xFFD97706);
+  static const Color accentBlue = Color(0xFF2563EB);
+  static const Color dangerRed = Color(0xFFDC2626);
+  static const Color successGreen = Color(0xFF16A34A);
 
-  // تدرجات لونية فاخرة
-  static const LinearGradient emeraldGradient = LinearGradient(
-    colors: [Color(0xFF047857), Color(0xFF10B981)],
-    begin: Alignment.topLeft,
-    end: Alignment.bottomRight,
-  );
+  static const Color lightBg = Color(0xFFF8FAFC);
+  static const Color cardBg = Color(0xFFFFFFFF);
+  static const Color subtleBg = Color(0xFFF1F5F9);
+  static const Color borderColor = Color(0xFFE2E8F0);
+  static const Color textPrimary = Color(0xFF0F172A);
+  static const Color textSecondary = Color(0xFF475569);
+  static const Color textMuted = Color(0xFF64748B);
 
-  static const LinearGradient goldGradient = LinearGradient(
-    colors: [Color(0xFFD97706), Color(0xFFFBBF24)],
-    begin: Alignment.topLeft,
-    end: Alignment.bottomRight,
-  );
+  // ثوابت توافق اختيارية محولة إلى ألوان فاتحة نظيفة
+  static const Color primaryEmerald = primaryTeal;
+  static const Color primaryEmeraldLight = primaryTealLight;
+  static const Color accentGold = accentAmber;
+  static const Color accentGoldLight = Color(0xFFF59E0B);
+  static const Color darkBg = lightBg;
+  static const Color darkCard = cardBg;
+  static const Color darkCardElevated = subtleBg;
+  static const Color surfaceBorder = borderColor;
 
-  static const LinearGradient darkCardGradient = LinearGradient(
-    colors: [Color(0xFF162032), Color(0xFF0F172A)],
-    begin: Alignment.topCenter,
-    end: Alignment.bottomCenter,
-  );
-
-  static const LinearGradient bgMeshGradient = LinearGradient(
-    colors: [Color(0xFF0B132B), Color(0xFF080C16), Color(0xFF0A192F)],
-    begin: Alignment.topLeft,
-    end: Alignment.bottomRight,
-  );
-
-  // إعدادات الثيم العام
   static ThemeData get themeData {
     return ThemeData(
       useMaterial3: true,
-      brightness: Brightness.dark,
-      scaffoldBackgroundColor: darkBg,
-      primaryColor: primaryEmerald,
-      colorScheme: const ColorScheme.dark(
-        primary: primaryEmeraldLight,
-        secondary: accentGold,
-        surface: darkCard,
-        background: darkBg,
+      brightness: Brightness.light,
+      scaffoldBackgroundColor: lightBg,
+      primaryColor: primaryTeal,
+      colorScheme: const ColorScheme.light(
+        primary: primaryTeal,
+        secondary: accentBlue,
+        surface: cardBg,
         onPrimary: Colors.white,
-        onSecondary: Colors.black,
-        onSurface: Colors.white,
+        onSecondary: Colors.white,
+        onSurface: textPrimary,
+        error: dangerRed,
       ),
       fontFamily: 'Cairo',
       appBarTheme: const AppBarTheme(
-        backgroundColor: darkCard,
+        backgroundColor: cardBg,
+        foregroundColor: textPrimary,
+        surfaceTintColor: Colors.transparent,
         elevation: 0,
         centerTitle: false,
         titleTextStyle: TextStyle(
-          color: Colors.white,
-          fontSize: 18,
-          fontWeight: FontWeight.bold,
+          color: textPrimary,
+          fontSize: 17,
+          fontWeight: FontWeight.w700,
           fontFamily: 'Cairo',
         ),
-        iconTheme: IconThemeData(color: Colors.white),
+        iconTheme: IconThemeData(color: textPrimary),
       ),
       cardTheme: CardThemeData(
-        color: darkCard,
-        elevation: 4,
+        color: cardBg,
+        elevation: 0,
+        surfaceTintColor: Colors.transparent,
         shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(16),
-          side: const BorderSide(color: surfaceBorder, width: 1),
+          borderRadius: BorderRadius.circular(14),
+          side: const BorderSide(color: borderColor, width: 1),
         ),
+      ),
+      dividerTheme: const DividerThemeData(
+        color: borderColor,
+        thickness: 1,
+      ),
+      dataTableTheme: const DataTableThemeData(
+        headingRowColor: WidgetStatePropertyAll(subtleBg),
+        headingTextStyle: TextStyle(
+          color: textPrimary,
+          fontWeight: FontWeight.w700,
+          fontSize: 12,
+          fontFamily: 'Cairo',
+        ),
+        dataTextStyle: TextStyle(
+          color: textPrimary,
+          fontSize: 12,
+          fontFamily: 'Cairo',
+        ),
+        dividerThickness: 0.7,
       ),
       elevatedButtonTheme: ElevatedButtonThemeData(
         style: ElevatedButton.styleFrom(
-          backgroundColor: primaryEmerald,
+          backgroundColor: primaryTeal,
           foregroundColor: Colors.white,
-          elevation: 4,
-          padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 14),
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+          elevation: 0,
+          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
           textStyle: const TextStyle(
-            fontSize: 15,
-            fontWeight: FontWeight.bold,
+            fontSize: 14,
+            fontWeight: FontWeight.w700,
+            fontFamily: 'Cairo',
+          ),
+        ),
+      ),
+      outlinedButtonTheme: OutlinedButtonThemeData(
+        style: OutlinedButton.styleFrom(
+          foregroundColor: primaryTeal,
+          side: const BorderSide(color: borderColor),
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+          textStyle: const TextStyle(
+            fontSize: 13,
+            fontWeight: FontWeight.w600,
             fontFamily: 'Cairo',
           ),
         ),
       ),
       inputDecorationTheme: InputDecorationTheme(
         filled: true,
-        fillColor: darkCardElevated,
-        contentPadding: const EdgeInsets.symmetric(horizontal: 18, vertical: 14),
+        fillColor: cardBg,
+        contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
         border: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(14),
-          borderSide: const BorderSide(color: surfaceBorder),
+          borderRadius: BorderRadius.circular(10),
+          borderSide: const BorderSide(color: borderColor),
         ),
         enabledBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(14),
-          borderSide: const BorderSide(color: surfaceBorder),
+          borderRadius: BorderRadius.circular(10),
+          borderSide: const BorderSide(color: borderColor),
         ),
         focusedBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(14),
-          borderSide: const BorderSide(color: primaryEmeraldLight, width: 1.5),
+          borderRadius: BorderRadius.circular(10),
+          borderSide: const BorderSide(color: primaryTeal, width: 1.5),
         ),
-        hintStyle: const TextStyle(color: Colors.white38, fontSize: 13),
+        hintStyle: const TextStyle(color: textMuted, fontSize: 13),
+        labelStyle: const TextStyle(color: textSecondary, fontSize: 13),
       ),
     );
   }
 
-  // زخرفة البطاقات الزجاجية Glassmorphism
-  static BoxDecoration glassCardDecoration({
-    Color? borderColor,
-    double borderRadius = 18,
+  static BoxDecoration cardDecoration({
+    Color? borderColorOverride,
+    double borderRadius = 14,
     Color? bgColor,
   }) {
     return BoxDecoration(
-      color: bgColor ?? const Color(0xFF131C31).withOpacity(0.85),
+      color: bgColor ?? cardBg,
       borderRadius: BorderRadius.circular(borderRadius),
-      border: Border.all(
-        color: borderColor ?? const Color(0xFF2A3958).withOpacity(0.6),
-        width: 1.2,
-      ),
-      boxShadow: [
-        BoxShadow(
-          color: Colors.black.withOpacity(0.3),
-          blurRadius: 20,
-          offset: const Offset(0, 8),
-        ),
-      ],
+      border: Border.all(color: borderColorOverride ?? borderColor, width: 1),
     );
   }
+
+  static BoxDecoration glassCardDecoration({
+    Color? borderColor,
+    double borderRadius = 14,
+    Color? bgColor,
+  }) =>
+      cardDecoration(
+        borderColorOverride: borderColor,
+        borderRadius: borderRadius,
+        bgColor: bgColor,
+      );
 }

@@ -54,7 +54,7 @@ Future<void> main() async {
       // رفع النسخ الاحتياطية المعلقة (طابور العمل دون اتصال)
       await BackupOfflineQueueService.syncOfflineQueue();
       
-      await CloudSyncService.triggerFullSync();
+      CloudSyncService().initDesktopLiveSync();
     } catch (e) {
       debugPrint('Background initialization warning: $e');
     }

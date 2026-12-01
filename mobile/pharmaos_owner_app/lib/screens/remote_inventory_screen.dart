@@ -1,254 +1,282 @@
-// شاشة المخزون الشامل وتعديل الأسعار الفوري عن بعد (Excel Grid View) - PharmaOS Owner App
+// شاشة المخزون المتوفر + كتالوج الـ 33,558 دواء + الدفعات والصلاحية + النواقص (جداول نظام كاملة)
 import 'package:flutter/material.dart';
+import 'package:intl/intl.dart' hide TextDirection;
 import '../models/models.dart';
+import '../services/catalog_db_service.dart';
 import '../services/owner_api_service.dart';
 import '../theme/owner_theme.dart';
-import '../widgets/luxury_background.dart';
-import 'dart:async';
 
 class RemoteInventoryScreen extends StatefulWidget {
-  const RemoteInventoryScreen({super.key});
+  final OwnerConfig config;
+
+  const RemoteInventoryScreen({super.key, required this.config});
 
   @override
   State<RemoteInventoryScreen> createState() => _RemoteInventoryScreenState();
 }
 
-class _RemoteInventoryScreenState extends State<RemoteInventoryScreen> {
-  final TextEditingController _searchController = TextEditingController();
-  List<CloudMedicine> _medicines = [];
-  List<CloudMedicine> _filteredMedicines = [];
-  bool _isLoading = true;
-  bool _isGridView = true; // نمط الجدول الشامل Excel vs بطاقات
-  Timer? _refreshTimer;
+class _RemoteInventoryScreenState extends State<RemoteInventoryScreen>
+    with SingleTickerProviderStateMixin {
+  late final TabController _tabController;
+  final _searchCtrl = TextEditingController();
+  final _fmt = NumberFormat('#,##0.##', 'en');
+
+  String _selectedType = 'الكل';
+  static const List<String> _typeFilters = [
+    'الكل',
+    'حبوب وأقراص',
+    'إبر وحقن',
+    'علب وزجاج ومغديات',
+    'فراشات وسرنجات',
+    'أدوية أخرى',
+  ];
+
+  // بيانات السحابة المباشرة
+  List<CloudMedicine> _liveMedicines = [];
+  List<CloudBatch> _batches = [];
+  List<CloudWantedItem> _wanted = [];
+  bool _loadingCloud = true;
+
+  // بيانات الكتالوج المدمج (33,558 دواء)
+  List<CatalogMedicineRow> _catalogRows = [];
+  int _catalogTotalMatched = 0;
+  int _catalogPage = 0;
+  static const int _pageSize = 60;
+  bool _loadingCatalog = true;
 
   @override
   void initState() {
     super.initState();
-    _loadMedicines();
-    _refreshTimer = Timer.periodic(const Duration(seconds: 10), (_) {
-      if (mounted && _searchController.text.trim().isEmpty) {
-        _loadMedicines(silent: true);
-      }
-    });
+    _tabController = TabController(length: 4, vsync: this);
+    _loadAll();
   }
 
   @override
   void dispose() {
-    _refreshTimer?.cancel();
-    _searchController.dispose();
+    _tabController.dispose();
+    _searchCtrl.dispose();
     super.dispose();
   }
 
-  Future<void> _loadMedicines({bool silent = false}) async {
-    if (!silent) setState(() => _isLoading = true);
-    final list = await OwnerApiService.fetchMedicinesCatalog();
-    if (mounted) {
+  Future<void> _loadAll() async {
+    await Future.wait([_loadCloudData(), _loadCatalogPage(resetPage: true)]);
+  }
+
+  Future<void> _loadCloudData() async {
+    if (mounted) setState(() => _loadingCloud = true);
+    try {
+      final results = await Future.wait([
+        OwnerApiService.fetchMedicinesLive(widget.config, limit: 800),
+        OwnerApiService.fetchBatches(widget.config, limit: 500),
+        OwnerApiService.fetchWantedItems(widget.config),
+      ]);
+      if (!mounted) return;
       setState(() {
-        _medicines = list;
-        _filteredMedicines = list;
-        _isLoading = false;
+        _liveMedicines = results[0] as List<CloudMedicine>;
+        _batches = results[1] as List<CloudBatch>;
+        _wanted = results[2] as List<CloudWantedItem>;
+        _loadingCloud = false;
       });
+    } catch (_) {
+      if (mounted) setState(() => _loadingCloud = false);
     }
   }
 
-  void _filter(String query) {
-    if (query.trim().isEmpty) {
-      setState(() => _filteredMedicines = _medicines);
-      return;
-    }
-    final q = query.trim().toLowerCase();
+  Future<void> _loadCatalogPage({bool resetPage = false}) async {
+    if (resetPage) _catalogPage = 0;
+    if (mounted) setState(() => _loadingCatalog = true);
+    final q = _searchCtrl.text.trim();
+    final filterType = _selectedType == 'الكل' ? null : _selectedType;
+    final rows = await CatalogDbService.searchMedicines(
+      query: q,
+      medicineType: filterType,
+      limit: _pageSize,
+      offset: _catalogPage * _pageSize,
+    );
+    final count = await CatalogDbService.countMedicines(
+      query: q,
+      medicineType: filterType,
+    );
+    if (!mounted) return;
     setState(() {
-      _filteredMedicines = _medicines.where((m) {
-        return m.nameAr.toLowerCase().contains(q) ||
-            (m.nameEn != null && m.nameEn!.toLowerCase().contains(q)) ||
-            (m.barcode != null && m.barcode!.contains(q));
-      }).toList();
+      _catalogRows = rows;
+      _catalogTotalMatched = count;
+      _loadingCatalog = false;
     });
   }
 
-  void _openPriceEditor(CloudMedicine med) {
-    final sellController = TextEditingController(text: med.sellingPrice.toStringAsFixed(0));
-    final purController = TextEditingController(text: med.purchasePrice.toStringAsFixed(0));
-
-    showDialog(
-      context: context,
-      builder: (ctx) => Directionality(
-        textDirection: TextDirection.rtl,
-        child: AlertDialog(
-          backgroundColor: OwnerTheme.darkCard,
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
-          title: Row(
-            children: [
-              Icon(Icons.price_change_rounded, color: OwnerTheme.accentGold, size: 22),
-              const SizedBox(width: 8),
-              const Text('تعديل سعر الدواء الفوري', style: TextStyle(color: Colors.white, fontSize: 16)),
-            ],
-          ),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                med.nameAr,
-                style: const TextStyle(color: OwnerTheme.primaryEmeraldLight, fontWeight: FontWeight.bold, fontSize: 15),
-              ),
-              if (med.barcode != null) Text('الباركود: ${med.barcode}', style: TextStyle(color: Colors.white.withOpacity(0.5), fontSize: 11)),
-              const SizedBox(height: 16),
-              TextField(
-                controller: sellController,
-                keyboardType: TextInputType.number,
-                style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
-                decoration: const InputDecoration(labelText: 'سعر البيع الجديد (ر.ي)'),
-              ),
-              const SizedBox(height: 10),
-              TextField(
-                controller: purController,
-                keyboardType: TextInputType.number,
-                style: const TextStyle(color: Colors.white),
-                decoration: const InputDecoration(labelText: 'سعر التكلفة / الشراء (ر.ي)'),
-              ),
-              const SizedBox(height: 12),
-              Text(
-                '⚡ يتزامن التعديل فورياً في أجزاء من الثانية مع أجهزة النظام المكتبي والكاشيرات مع إشعار مباشر.',
-                style: TextStyle(color: Colors.white.withOpacity(0.4), fontSize: 11),
-              ),
-            ],
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(ctx),
-              child: const Text('إلغاء', style: TextStyle(color: Colors.white60)),
-            ),
-            FilledButton(
-              style: FilledButton.styleFrom(backgroundColor: OwnerTheme.primaryEmerald),
-              onPressed: () async {
-                final newSell = double.tryParse(sellController.text) ?? med.sellingPrice;
-                final newPur = double.tryParse(purController.text) ?? med.purchasePrice;
-                Navigator.pop(ctx);
-
-                await OwnerApiService.updateMedicinePrice(
-                  medicineId: med.id,
-                  medicineName: med.nameAr,
-                  newSellingPrice: newSell,
-                  newPurchasePrice: newPur,
-                );
-
-                _loadMedicines();
-
-                if (mounted) {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    SnackBar(
-                      backgroundColor: OwnerTheme.primaryEmerald,
-                      content: Text('تم تعديل وتزامن سعر [${med.nameAr}] بنجاح إلى $newSell ر.ي'),
-                    ),
-                  );
-                }
-              },
-              child: const Text('تطبيق التعديل الفوري'),
-            ),
-          ],
-        ),
-      ),
-    );
+  List<CloudMedicine> get _filteredLiveMedicines {
+    final q = _searchCtrl.text.trim().toLowerCase();
+    return _liveMedicines.where((m) {
+      if (_selectedType != 'الكل' && m.medicineType != _selectedType) {
+        return false;
+      }
+      if (q.isEmpty) return true;
+      return m.nameAr.toLowerCase().contains(q) ||
+          m.nameEn.toLowerCase().contains(q) ||
+          m.nameScientific.toLowerCase().contains(q) ||
+          m.barcode.toLowerCase().contains(q) ||
+          m.companyName.toLowerCase().contains(q);
+    }).toList();
   }
 
-  void _openAddMedicineDialog() {
-    final nameAr = TextEditingController();
-    final nameEn = TextEditingController();
-    final barcode = TextEditingController();
-    final sell = TextEditingController();
-    final pur = TextEditingController();
+  List<CloudBatch> get _filteredBatches {
+    final q = _searchCtrl.text.trim().toLowerCase();
+    return _batches.where((b) {
+      if (q.isEmpty) return true;
+      return b.medicineName.toLowerCase().contains(q) ||
+          b.barcode.toLowerCase().contains(q) ||
+          b.batchNumber.toLowerCase().contains(q);
+    }).toList();
+  }
 
-    showDialog(
+  Future<void> _openPriceEditDialog({
+    required int localMedicineId,
+    required String barcode,
+    required String medicineName,
+    required double currentSellingPrice,
+    required double currentStripPrice,
+    required double currentPackPrice,
+    required double currentCartonPrice,
+  }) async {
+    final unitCtrl = TextEditingController(text: currentSellingPrice.toString());
+    final stripCtrl = TextEditingController(text: currentStripPrice.toString());
+    final packCtrl = TextEditingController(text: currentPackPrice.toString());
+    final cartonCtrl = TextEditingController(text: currentCartonPrice.toString());
+
+    final confirmed = await showDialog<bool>(
       context: context,
       builder: (ctx) => Directionality(
         textDirection: TextDirection.rtl,
         child: AlertDialog(
-          backgroundColor: OwnerTheme.darkCard,
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
-          title: const Text('إضافة دواء جديد للمخزون 💊', style: TextStyle(color: Colors.white, fontSize: 16)),
+          title: Text('تعديل أسعار: $medicineName', style: const TextStyle(fontSize: 15)),
           content: SingleChildScrollView(
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                TextField(controller: nameAr, style: const TextStyle(color: Colors.white), decoration: const InputDecoration(labelText: 'الاسم بالعربي *')),
-                const SizedBox(height: 8),
-                TextField(controller: nameEn, style: const TextStyle(color: Colors.white), decoration: const InputDecoration(labelText: 'الاسم بالإنجليزي')),
-                const SizedBox(height: 8),
-                TextField(controller: barcode, style: const TextStyle(color: Colors.white), decoration: const InputDecoration(labelText: 'الباركود')),
-                const SizedBox(height: 8),
-                TextField(controller: sell, keyboardType: TextInputType.number, style: const TextStyle(color: Colors.white), decoration: const InputDecoration(labelText: 'سعر البيع (ر.ي) *')),
-                const SizedBox(height: 8),
-                TextField(controller: pur, keyboardType: TextInputType.number, style: const TextStyle(color: Colors.white), decoration: const InputDecoration(labelText: 'سعر الشراء (ر.ي)')),
+                TextField(
+                  controller: unitCtrl,
+                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                  decoration: const InputDecoration(labelText: 'سعر بيع الحبة/الأساسي'),
+                ),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: stripCtrl,
+                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                  decoration: const InputDecoration(labelText: 'سعر بيع الشريط'),
+                ),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: packCtrl,
+                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                  decoration: const InputDecoration(labelText: 'سعر بيع الباكت/العلبة'),
+                ),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: cartonCtrl,
+                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                  decoration: const InputDecoration(labelText: 'سعر بيع الكرتون'),
+                ),
               ],
             ),
           ),
           actions: [
-            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('إلغاء')),
-            FilledButton(
-              style: FilledButton.styleFrom(backgroundColor: OwnerTheme.primaryEmerald),
-              onPressed: () async {
-                if (nameAr.text.trim().isEmpty) return;
-                Navigator.pop(ctx);
-                await OwnerApiService.addMedicine(
-                  nameAr: nameAr.text.trim(),
-                  nameEn: nameEn.text.trim().isNotEmpty ? nameEn.text.trim() : null,
-                  barcode: barcode.text.trim().isNotEmpty ? barcode.text.trim() : null,
-                  sellingPrice: double.tryParse(sell.text) ?? 0.0,
-                  purchasePrice: double.tryParse(pur.text) ?? 0.0,
-                );
-                _loadMedicines();
-              },
-              child: const Text('حفظ وإرسال للنظام'),
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('إلغاء'),
+            ),
+            ElevatedButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('إرسال التعديل للنظام'),
             ),
           ],
         ),
       ),
     );
+
+    if (confirmed != true) return;
+
+    final ok = await OwnerApiService.updateMedicinePrice(
+      cfg: widget.config,
+      localMedicineId: localMedicineId,
+      barcode: barcode,
+      medicineName: medicineName,
+      newSellingPrice: double.tryParse(unitCtrl.text) ?? currentSellingPrice,
+      newStripPrice: double.tryParse(stripCtrl.text),
+      newPackPrice: double.tryParse(packCtrl.text),
+      newCartonPrice: double.tryParse(cartonCtrl.text),
+    );
+
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          ok
+              ? 'تم إرسال تعديل الأسعار لنظام الصيدلية بنجاح'
+              : 'تعذر إرسال التعديل — تحقق من اتصال السحابة',
+        ),
+        backgroundColor: ok ? OwnerTheme.successGreen : OwnerTheme.dangerRed,
+      ),
+    );
   }
 
-  void _openAddSupplierDialog() {
-    final name = TextEditingController();
-    final phone = TextEditingController();
-    final notes = TextEditingController();
-
-    showDialog(
+  Future<void> _showAlternativesSheet(int id, String title, String scientificName) async {
+    final alts = await CatalogDbService.getAlternatives(id, scientificName);
+    if (!mounted) return;
+    showModalBottomSheet(
       context: context,
-      builder: (ctx) => Directionality(
+      isScrollControlled: true,
+      backgroundColor: OwnerTheme.cardBg,
+      builder: (_) => Directionality(
         textDirection: TextDirection.rtl,
-        child: AlertDialog(
-          backgroundColor: OwnerTheme.darkCard,
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
-          title: const Text('إضافة مورد جديد 🤝', style: TextStyle(color: Colors.white, fontSize: 16)),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              TextField(controller: name, style: const TextStyle(color: Colors.white), decoration: const InputDecoration(labelText: 'اسم المورد / الشركة *')),
-              const SizedBox(height: 8),
-              TextField(controller: phone, style: const TextStyle(color: Colors.white), decoration: const InputDecoration(labelText: 'هاتف المندوب')),
-              const SizedBox(height: 8),
-              TextField(controller: notes, style: const TextStyle(color: Colors.white), decoration: const InputDecoration(labelText: 'ملاحظات')),
-            ],
-          ),
-          actions: [
-            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('إلغاء')),
-            FilledButton(
-              style: FilledButton.styleFrom(backgroundColor: OwnerTheme.primaryEmerald),
-              onPressed: () async {
-                if (name.text.trim().isEmpty) return;
-                Navigator.pop(ctx);
-                await OwnerApiService.addSupplier(
-                  name: name.text.trim(),
-                  contactInfo: phone.text.trim(),
-                  notes: notes.text.trim(),
-                );
-                ScaffoldMessenger.of(context).showSnackBar(
-                  const SnackBar(content: Text('تمت إضافة وتزامن المورد مع النظام المكتبي')),
-                );
-              },
-              child: const Text('حفظ المورد'),
+        child: DraggableScrollableSheet(
+          expand: false,
+          initialChildSize: 0.6,
+          builder: (_, scrollCtrl) => Padding(
+            padding: const EdgeInsets.all(14),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'بدائل $title',
+                  style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w800),
+                ),
+                Text(
+                  'المادة العلمية: ${scientificName.isEmpty ? 'غير محددة' : scientificName}',
+                  style: const TextStyle(fontSize: 12, color: OwnerTheme.textSecondary),
+                ),
+                const Divider(height: 18),
+                Expanded(
+                  child: alts.isEmpty
+                      ? const Center(child: Text('لا توجد بدائل مسجلة لهذه المادة العلمية'))
+                      : ListView(
+                          controller: scrollCtrl,
+                          children: [
+                            SingleChildScrollView(
+                              scrollDirection: Axis.horizontal,
+                              child: DataTable(
+                                columns: const [
+                                  DataColumn(label: Text('الاسم التجاري')),
+                                  DataColumn(label: Text('الشركة')),
+                                  DataColumn(label: Text('سعر الباكت')),
+                                  DataColumn(label: Text('سعر الحبة')),
+                                ],
+                                rows: alts
+                                    .map((a) => DataRow(cells: [
+                                          DataCell(Text(a.nameAr)),
+                                          DataCell(Text(a.companyName ?? '-')),
+                                          DataCell(Text('${_fmt.format(a.packSellingPrice)} ر.ي')),
+                                          DataCell(Text('${_fmt.format(a.sellingPrice)} ر.ي')),
+                                        ]))
+                                    .toList(),
+                              ),
+                            ),
+                          ],
+                        ),
+                ),
+              ],
             ),
-          ],
+          ),
         ),
       ),
     );
@@ -256,181 +284,439 @@ class _RemoteInventoryScreenState extends State<RemoteInventoryScreen> {
 
   @override
   Widget build(BuildContext context) {
-    return LuxuryBackground(
-      child: Directionality(
-        textDirection: TextDirection.rtl,
-        child: Scaffold(
-          backgroundColor: Colors.transparent,
-          appBar: AppBar(
-            backgroundColor: const Color(0xFF0C1322).withValues(alpha: 0.85),
-            elevation: 0,
-            title: const Text('المخزون والأسعار الحية 📊'),
-          actions: [
-            IconButton(
-              tooltip: _isGridView ? 'عرض البطاقات' : 'عرض جدول Excel',
-              icon: Icon(_isGridView ? Icons.table_chart_rounded : Icons.grid_view_rounded),
-              onPressed: () => setState(() => _isGridView = !_isGridView),
-            ),
-            IconButton(
-              tooltip: 'إضافة مورد',
-              icon: const Icon(Icons.person_add_alt_1_rounded),
-              onPressed: _openAddSupplierDialog,
-            ),
-            IconButton(
-              tooltip: 'تحديث المخزون',
-              icon: const Icon(Icons.refresh_rounded),
-              onPressed: _loadMedicines,
-            ),
-          ],
-        ),
-        floatingActionButton: FloatingActionButton.extended(
-          backgroundColor: OwnerTheme.primaryEmerald,
-          icon: const Icon(Icons.add_rounded, color: Colors.white),
-          label: const Text('إضافة دواء جديد', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
-          onPressed: _openAddMedicineDialog,
-        ),
-        body: Column(
-          children: [
-            // شريط البحث المباشر
-            Padding(
-              padding: const EdgeInsets.all(16),
-              child: TextField(
-                controller: _searchController,
-                style: const TextStyle(color: Colors.white),
-                decoration: InputDecoration(
-                  hintText: 'ابحث بالاسم العربي، الإنجليزي أو الباركود...',
-                  prefixIcon: const Icon(Icons.search_rounded, color: OwnerTheme.primaryEmeraldLight),
-                  suffixIcon: _searchController.text.isNotEmpty
-                      ? IconButton(
-                          icon: const Icon(Icons.clear, color: Colors.white54),
-                          onPressed: () {
-                            _searchController.clear();
-                            _filter('');
-                          },
-                        )
-                      : null,
-                ),
-                onChanged: _filter,
-              ),
-            ),
-
-            // قائمة / جدول الأدوية
-            Expanded(
-              child: _isLoading
-                  ? const Center(child: CircularProgressIndicator(color: OwnerTheme.primaryEmeraldLight))
-                  : _filteredMedicines.isEmpty
-                      ? Center(
-                          child: Padding(
-                            padding: const EdgeInsets.all(24.0),
-                            child: Column(
-                              mainAxisAlignment: MainAxisAlignment.center,
-                              children: [
-                                Icon(Icons.inventory_2_outlined, size: 64, color: Colors.white.withOpacity(0.3)),
-                                const SizedBox(height: 16),
-                                Text(
-                                  _searchController.text.isNotEmpty
-                                      ? 'لا توجد نتائج مطابقة لبحثك'
-                                      : 'لا توجد أدوية متزامنة سحابياً بعد\nاضغط على زر (مزامنة سحابية الآن) في بوابة تطبيق المدير على النظام المكتبي',
-                                  textAlign: TextAlign.center,
-                                  style: TextStyle(color: Colors.white.withOpacity(0.6), fontSize: 13, height: 1.5),
-                                ),
-                                const SizedBox(height: 16),
-                                FilledButton.icon(
-                                  style: FilledButton.styleFrom(backgroundColor: OwnerTheme.primaryEmerald),
-                                  icon: const Icon(Icons.refresh_rounded, size: 18),
-                                  label: const Text('تحديث المخزون الآن'),
-                                  onPressed: _loadMedicines,
-                                ),
-                              ],
-                            ),
-                          ),
-                        )
-                      : _isGridView
-                          ? _buildExcelTableView()
-                          : _buildCardListView(),
-            ),
+    return Scaffold(
+      backgroundColor: OwnerTheme.lightBg,
+      appBar: AppBar(
+        title: const Text('إدارة المخزون وكتالوج الأدوية'),
+        actions: [
+          IconButton(
+            tooltip: 'تحديث البيانات',
+            onPressed: _loadAll,
+            icon: const Icon(Icons.refresh_rounded),
+          ),
+        ],
+        bottom: TabBar(
+          controller: _tabController,
+          isScrollable: true,
+          labelColor: OwnerTheme.primaryTeal,
+          unselectedLabelColor: OwnerTheme.textSecondary,
+          indicatorColor: OwnerTheme.primaryTeal,
+          tabs: [
+            Tab(text: 'المخزون المتوفر (${_liveMedicines.length})'),
+            Tab(text: 'دليل الأدوية (${_fmt.format(_catalogTotalMatched)})'),
+            Tab(text: 'الدفعات والصلاحية (${_batches.length})'),
+            Tab(text: 'النواقص والطلبات (${_wanted.length})'),
           ],
         ),
       ),
-    ),
-  );
-}
-
-  Widget _buildExcelTableView() {
-    return SingleChildScrollView(
-      scrollDirection: Axis.horizontal,
-      child: SingleChildScrollView(
-        child: DataTable(
-          headingRowColor: MaterialStateProperty.all(OwnerTheme.darkCardElevated),
-          dataRowColor: MaterialStateProperty.all(OwnerTheme.darkCard),
-          border: TableBorder.all(color: OwnerTheme.surfaceBorder, width: 0.8),
-          columns: const [
-            DataColumn(label: Text('اسم الصنف', style: TextStyle(color: OwnerTheme.accentGoldLight, fontWeight: FontWeight.bold))),
-            DataColumn(label: Text('سعر البيع (ر.ي)', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold))),
-            DataColumn(label: Text('سعر الشراء (ر.ي)', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold))),
-            DataColumn(label: Text('الكمية', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold))),
-            DataColumn(label: Text('الباركود', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold))),
-            DataColumn(label: Text('إجراء', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold))),
-          ],
-          rows: _filteredMedicines.map((m) {
-            return DataRow(
-              cells: [
-                DataCell(
-                  Text(m.nameAr, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
-                ),
-                DataCell(
-                  Text('${m.sellingPrice.toStringAsFixed(0)} ر.ي', style: const TextStyle(color: Color(0xFF34D399), fontWeight: FontWeight.bold)),
-                ),
-                DataCell(
-                  Text('${m.purchasePrice.toStringAsFixed(0)} ر.ي', style: const TextStyle(color: Colors.white70)),
-                ),
-                DataCell(
-                  Text('${m.availableQuantity}', style: const TextStyle(color: Colors.white)),
-                ),
-                DataCell(
-                  Text(m.barcode ?? '-', style: TextStyle(color: Colors.white.withOpacity(0.4), fontSize: 11)),
-                ),
-                DataCell(
-                  IconButton(
-                    icon: const Icon(Icons.edit_note_rounded, color: OwnerTheme.accentGold),
-                    tooltip: 'تعديل السعر',
-                    onPressed: () => _openPriceEditor(m),
-                  ),
-                ),
+      body: Column(
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(12, 10, 12, 6),
+            child: TextField(
+              controller: _searchCtrl,
+              onChanged: (_) => _loadCatalogPage(resetPage: true),
+              decoration: InputDecoration(
+                hintText: 'ابحث بالاسم العربي، الإنجليزي، المادة العلمية، أو الباركود...',
+                prefixIcon: const Icon(Icons.search_rounded),
+                suffixIcon: _searchCtrl.text.isNotEmpty
+                    ? IconButton(
+                        icon: const Icon(Icons.clear),
+                        onPressed: () {
+                          _searchCtrl.clear();
+                          _loadCatalogPage(resetPage: true);
+                        },
+                      )
+                    : null,
+              ),
+            ),
+          ),
+          SizedBox(
+            height: 40,
+            child: ListView.separated(
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+              scrollDirection: Axis.horizontal,
+              itemBuilder: (_, i) {
+                final t = _typeFilters[i];
+                final selected = _selectedType == t;
+                return ChoiceChip(
+                  label: Text(t, style: const TextStyle(fontSize: 11.5)),
+                  selected: selected,
+                  selectedColor: OwnerTheme.primaryTealSoft,
+                  onSelected: (_) {
+                    setState(() => _selectedType = t);
+                    _loadCatalogPage(resetPage: true);
+                  },
+                );
+              },
+              separatorBuilder: (_, __) => const SizedBox(width: 6),
+              itemCount: _typeFilters.length,
+            ),
+          ),
+          const SizedBox(height: 6),
+          Expanded(
+            child: TabBarView(
+              controller: _tabController,
+              children: [
+                _buildLiveInventoryTable(),
+                _buildCatalogTable(),
+                _buildBatchesTable(),
+                _buildWantedTable(),
               ],
-            );
-          }).toList(),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildLiveInventoryTable() {
+    if (_loadingCloud && _liveMedicines.isEmpty) {
+      return const Center(child: CircularProgressIndicator());
+    }
+    final list = _filteredLiveMedicines;
+    if (list.isEmpty) {
+      return const Center(
+        child: Text(
+          'لا توجد أصناف مخزون مطابقة متزامنة من النظام بعد',
+          style: TextStyle(color: OwnerTheme.textMuted),
+        ),
+      );
+    }
+
+    return Container(
+      margin: const EdgeInsets.all(10),
+      decoration: OwnerTheme.cardDecoration(),
+      child: Scrollbar(
+        child: SingleChildScrollView(
+          scrollDirection: Axis.vertical,
+          child: SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: DataTable(
+              columnSpacing: 16,
+              horizontalMargin: 12,
+              columns: const [
+                DataColumn(label: Text('الاسم التجاري (عربي)')),
+                DataColumn(label: Text('الاسم الإنجليزي')),
+                DataColumn(label: Text('المادة العلمية')),
+                DataColumn(label: Text('الشركة المصنعة')),
+                DataColumn(label: Text('المورد / الوكيل')),
+                DataColumn(label: Text('التعبئة')),
+                DataColumn(label: Text('سعر الباكت')),
+                DataColumn(label: Text('سعر الشريط')),
+                DataColumn(label: Text('سعر الحبة')),
+                DataColumn(label: Text('الرصيد الفعلي')),
+                DataColumn(label: Text('حد التنبيه')),
+                DataColumn(label: Text('الباركود')),
+                DataColumn(label: Text('إجراءات')),
+              ],
+              rows: list.map((m) {
+                final low = m.availableQuantity <= m.reorderLevel;
+                final packDesc = '${m.qtyPerStrip} شريط × ${m.qtyPerPack} حبة';
+                return DataRow(
+                  cells: [
+                    DataCell(Text(m.nameAr, style: const TextStyle(fontWeight: FontWeight.w700))),
+                    DataCell(Text(m.nameEn)),
+                    DataCell(Text(m.nameScientific, style: const TextStyle(color: OwnerTheme.primaryTeal))),
+                    DataCell(Text(m.companyName.isEmpty ? '-' : m.companyName)),
+                    DataCell(Text(m.supplierName.isEmpty ? '-' : m.supplierName)),
+                    DataCell(Text(packDesc)),
+                    DataCell(Text('${_fmt.format(m.packSellingPrice)} ر.ي')),
+                    DataCell(Text('${_fmt.format(m.stripSellingPrice)} ر.ي')),
+                    DataCell(Text('${_fmt.format(m.sellingPrice)} ر.ي', style: const TextStyle(fontWeight: FontWeight.w700, color: OwnerTheme.successGreen))),
+                    DataCell(
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                        decoration: BoxDecoration(
+                          color: (low ? OwnerTheme.dangerRed : OwnerTheme.primaryTeal).withOpacity(0.1),
+                          borderRadius: BorderRadius.circular(6),
+                        ),
+                        child: Text(
+                          '${m.availableQuantity} ${m.unit}',
+                          style: TextStyle(
+                            fontWeight: FontWeight.w700,
+                            color: low ? OwnerTheme.dangerRed : OwnerTheme.primaryTeal,
+                          ),
+                        ),
+                      ),
+                    ),
+                    DataCell(Text('${m.reorderLevel}')),
+                    DataCell(Text(m.barcode)),
+                    DataCell(
+                      Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          IconButton(
+                            tooltip: 'تعديل الأسعار',
+                            icon: const Icon(Icons.edit_outlined, size: 18, color: OwnerTheme.accentBlue),
+                            onPressed: () => _openPriceEditDialog(
+                              localMedicineId: m.localId,
+                              barcode: m.barcode,
+                              medicineName: m.nameAr,
+                              currentSellingPrice: m.sellingPrice,
+                              currentStripPrice: m.stripSellingPrice,
+                              currentPackPrice: m.packSellingPrice,
+                              currentCartonPrice: m.cartonSellingPrice,
+                            ),
+                          ),
+                          IconButton(
+                            tooltip: 'البدائل العلمية',
+                            icon: const Icon(Icons.alt_route_rounded, size: 18, color: OwnerTheme.primaryTeal),
+                            onPressed: () => _showAlternativesSheet(
+                              m.localId,
+                              m.nameAr,
+                              m.nameScientific,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                );
+              }).toList(),
+            ),
+          ),
         ),
       ),
     );
   }
 
-  Widget _buildCardListView() {
-    return ListView.builder(
-      padding: const EdgeInsets.symmetric(horizontal: 16),
-      itemCount: _filteredMedicines.length,
-      itemBuilder: (context, index) {
-        final m = _filteredMedicines[index];
-        return Container(
-          margin: const EdgeInsets.only(bottom: 10),
-          decoration: OwnerTheme.glassCardDecoration(),
-          child: ListTile(
-            title: Text(m.nameAr, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
-            subtitle: Text('الباركود: ${m.barcode ?? 'لا يوجد'} | الكمية: ${m.availableQuantity}', style: TextStyle(color: Colors.white.withOpacity(0.5), fontSize: 12)),
-            trailing: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Text('${m.sellingPrice.toStringAsFixed(0)} ر.ي', style: const TextStyle(color: Color(0xFF34D399), fontSize: 15, fontWeight: FontWeight.bold)),
-                const SizedBox(width: 8),
-                IconButton(
-                  icon: const Icon(Icons.edit_rounded, color: OwnerTheme.accentGold, size: 20),
-                  onPressed: () => _openPriceEditor(m),
+  Widget _buildCatalogTable() {
+    if (_loadingCatalog && _catalogRows.isEmpty) {
+      return const Center(child: CircularProgressIndicator());
+    }
+
+    final totalPages = (_catalogTotalMatched / _pageSize).ceil().clamp(1, 99999);
+    final currentPageDisplay = _catalogPage + 1;
+
+    return Column(
+      children: [
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Text(
+                'النتائج: ${_fmt.format(_catalogTotalMatched)} دواء (صفحة $currentPageDisplay من $totalPages)',
+                style: const TextStyle(fontSize: 11.5, color: OwnerTheme.textSecondary, fontWeight: FontWeight.w600),
+              ),
+              Row(
+                children: [
+                  IconButton(
+                    icon: const Icon(Icons.chevron_right),
+                    onPressed: _catalogPage > 0
+                        ? () {
+                            _catalogPage--;
+                            _loadCatalogPage();
+                          }
+                        : null,
+                  ),
+                  IconButton(
+                    icon: const Icon(Icons.chevron_left),
+                    onPressed: (_catalogPage + 1) < totalPages
+                        ? () {
+                            _catalogPage++;
+                            _loadCatalogPage();
+                          }
+                        : null,
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+        Expanded(
+          child: Container(
+            margin: const EdgeInsets.fromLTRB(10, 0, 10, 10),
+            decoration: OwnerTheme.cardDecoration(),
+            child: Scrollbar(
+              child: SingleChildScrollView(
+                scrollDirection: Axis.vertical,
+                child: SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  child: DataTable(
+                    columnSpacing: 16,
+                    horizontalMargin: 12,
+                    columns: const [
+                      DataColumn(label: Text('#')),
+                      DataColumn(label: Text('الاسم التجاري (عربي)')),
+                      DataColumn(label: Text('الاسم الإنجليزي')),
+                      DataColumn(label: Text('المادة العلمية')),
+                      DataColumn(label: Text('التصنيف/الشكل')),
+                      DataColumn(label: Text('الشركة المصنعة')),
+                      DataColumn(label: Text('المورد')),
+                      DataColumn(label: Text('سعر الباكت')),
+                      DataColumn(label: Text('سعر الشريط')),
+                      DataColumn(label: Text('سعر الحبة')),
+                      DataColumn(label: Text('الباركود')),
+                      DataColumn(label: Text('إجراءات')),
+                    ],
+                    rows: _catalogRows.map((m) {
+                      return DataRow(
+                        cells: [
+                          DataCell(Text('${m.id}')),
+                          DataCell(Text(m.nameAr, style: const TextStyle(fontWeight: FontWeight.w700))),
+                          DataCell(Text(m.nameEn)),
+                          DataCell(Text(m.nameScientific, style: const TextStyle(color: OwnerTheme.primaryTeal))),
+                          DataCell(Text(m.medicineType)),
+                          DataCell(Text(m.companyName ?? '-')),
+                          DataCell(Text(m.supplierName ?? '-')),
+                          DataCell(Text('${_fmt.format(m.packSellingPrice)} ر.ي')),
+                          DataCell(Text('${_fmt.format(m.stripSellingPrice)} ر.ي')),
+                          DataCell(Text('${_fmt.format(m.sellingPrice)} ر.ي')),
+                          DataCell(Text(m.barcode)),
+                          DataCell(
+                            Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                IconButton(
+                                  tooltip: 'تعديل السعر بالنظام',
+                                  icon: const Icon(Icons.edit_outlined, size: 18, color: OwnerTheme.accentBlue),
+                                  onPressed: () => _openPriceEditDialog(
+                                    localMedicineId: m.id,
+                                    barcode: m.barcode,
+                                    medicineName: m.nameAr,
+                                    currentSellingPrice: m.sellingPrice,
+                                    currentStripPrice: m.stripSellingPrice,
+                                    currentPackPrice: m.packSellingPrice,
+                                    currentCartonPrice: m.cartonSellingPrice,
+                                  ),
+                                ),
+                                IconButton(
+                                  tooltip: 'عرض البدائل',
+                                  icon: const Icon(Icons.alt_route_rounded, size: 18, color: OwnerTheme.primaryTeal),
+                                  onPressed: () => _showAlternativesSheet(
+                                    m.id,
+                                    m.nameAr,
+                                    m.nameScientific,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      );
+                    }).toList(),
+                  ),
                 ),
-              ],
+              ),
             ),
           ),
-        );
-      },
+        ),
+      ],
+    );
+  }
+
+  Widget _buildBatchesTable() {
+    final list = _filteredBatches;
+    if (list.isEmpty) {
+      return const Center(
+        child: Text('لا توجد دفعات متزامنة حالياً', style: TextStyle(color: OwnerTheme.textMuted)),
+      );
+    }
+
+    return Container(
+      margin: const EdgeInsets.all(10),
+      decoration: OwnerTheme.cardDecoration(),
+      child: Scrollbar(
+        child: SingleChildScrollView(
+          scrollDirection: Axis.vertical,
+          child: SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: DataTable(
+              columnSpacing: 16,
+              horizontalMargin: 12,
+              columns: const [
+                DataColumn(label: Text('اسم الدواء')),
+                DataColumn(label: Text('الباركود')),
+                DataColumn(label: Text('رقم التشغيلة')),
+                DataColumn(label: Text('الكمية')),
+                DataColumn(label: Text('تاريخ الانتهاء')),
+                DataColumn(label: Text('سعر الشراء')),
+                DataColumn(label: Text('سعر البيع')),
+                DataColumn(label: Text('الحالة')),
+              ],
+              rows: list.map((b) {
+                final expired = b.isExpired;
+                final near = b.daysUntilExpiry <= 90;
+                final color = expired
+                    ? OwnerTheme.dangerRed
+                    : (near ? OwnerTheme.accentAmber : OwnerTheme.successGreen);
+                final status = expired
+                    ? 'منتهي'
+                    : (near ? 'قريب الانتهاء (${b.daysUntilExpiry} ي)' : 'صالح');
+                return DataRow(
+                  cells: [
+                    DataCell(Text(b.medicineName, style: const TextStyle(fontWeight: FontWeight.w700))),
+                    DataCell(Text(b.barcode)),
+                    DataCell(Text(b.batchNumber)),
+                    DataCell(Text('${b.quantity}')),
+                    DataCell(Text(DateFormat('yyyy-MM-dd').format(b.expiryDate))),
+                    DataCell(Text('${_fmt.format(b.purchasePrice)} ر.ي')),
+                    DataCell(Text('${_fmt.format(b.sellingPrice)} ر.ي')),
+                    DataCell(Text(status, style: TextStyle(color: color, fontWeight: FontWeight.w700))),
+                  ],
+                );
+              }).toList(),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildWantedTable() {
+    if (_wanted.isEmpty) {
+      return const Center(
+        child: Text('لا توجد نواقص مسجلة من العملاء', style: TextStyle(color: OwnerTheme.textMuted)),
+      );
+    }
+
+    return Container(
+      margin: const EdgeInsets.all(10),
+      decoration: OwnerTheme.cardDecoration(),
+      child: Scrollbar(
+        child: SingleChildScrollView(
+          scrollDirection: Axis.vertical,
+          child: SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: DataTable(
+              columnSpacing: 16,
+              horizontalMargin: 12,
+              columns: const [
+                DataColumn(label: Text('الدواء المطلوب')),
+                DataColumn(label: Text('الشركة / التفاصيل')),
+                DataColumn(label: Text('عدد الطلبات')),
+                DataColumn(label: Text('العملاء')),
+                DataColumn(label: Text('الهاتف')),
+                DataColumn(label: Text('الحالة')),
+                DataColumn(label: Text('التاريخ')),
+              ],
+              rows: _wanted.map((w) {
+                return DataRow(
+                  cells: [
+                    DataCell(Text(w.medicineName, style: const TextStyle(fontWeight: FontWeight.w700))),
+                    DataCell(Text(w.scientificName.isEmpty ? '-' : w.scientificName)),
+                    DataCell(Text('${w.requestedQty}')),
+                    DataCell(Text(w.customerName.isEmpty ? '-' : w.customerName)),
+                    DataCell(Text(w.customerPhone.isEmpty ? '-' : w.customerPhone)),
+                    DataCell(
+                      Text(
+                        w.isFulfilled ? 'تم التوفير' : 'مطلوب',
+                        style: TextStyle(
+                          color: w.isFulfilled ? OwnerTheme.successGreen : OwnerTheme.dangerRed,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ),
+                    DataCell(Text(DateFormat('yyyy/MM/dd').format(w.createdAt))),
+                  ],
+                );
+              }).toList(),
+            ),
+          ),
+        ),
+      ),
     );
   }
 }

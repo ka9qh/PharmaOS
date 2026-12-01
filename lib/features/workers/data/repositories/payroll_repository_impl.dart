@@ -155,23 +155,23 @@ class PayrollRepositoryImpl implements PayrollRepository {
 
       // القيد المحاسبي: حـ/ الرواتب والأجور (مدين) ⬅️ حـ/ الصندوق (دائن)
       try {
-        final salaryExpAccId = await _glRepo.getAccountIdByCode('5101'); // مصروف الرواتب
+        var salaryExpAccId = await _glRepo.getAccountIdByCode('5202'); // مصروف الرواتب والأجور
         final cashAccId = await _glRepo.getAccountIdByCode('1101'); // الصندوق
 
         if (salaryExpAccId == null) {
           // إنشاء حساب مصروف الرواتب إذا لم يوجد
-          await _glRepo.addAccount(
-            code: '5101',
+          salaryExpAccId = await _glRepo.addAccount(
+            code: '5202',
             name: 'الرواتب والأجور',
-            type: 'expense',
+            type: 'Expense',
             isHeader: false,
           );
         }
         
         final worker = await (_db.select(_db.workers)..where((w) => w.id.equals(row.workerId))).getSingle();
         
-        final expAccId = salaryExpAccId ?? await _glRepo.getAccountIdByCode('5101');
-        if (expAccId != null && cashAccId != null) {
+        final expAccId = salaryExpAccId;
+        if (cashAccId != null) {
           await _glRepo.postJournalEntry(
             referenceNumber: 'JE-SAL-${row.year}${row.month.toString().padLeft(2, '0')}-${row.workerId}',
             date: DateTime.now(),

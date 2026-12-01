@@ -3,7 +3,10 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:intl/intl.dart' hide TextDirection;
 import '../../../medicines/presentation/providers/medicines_provider.dart';
 import '../../../medicines/domain/entities/medicines_entity.dart';
+import '../../../medicines/domain/repositories/medicines_repository.dart';
 import '../../../barcode/presentation/widgets/scan_medicine_barcode_dialog.dart';
+import '../../../../core/di/service_locator.dart';
+import '../../../../core/utils/unit_converter.dart';
 import '../providers/inventory_provider.dart';
 
 class ReceiveStockDialog extends ConsumerStatefulWidget {
@@ -84,33 +87,46 @@ class _ReceiveStockDialogState extends ConsumerState<ReceiveStockDialog> {
   }
 
   void _selectMedicine(MedicineEntity med) {
+    final safeType = (med.medicineType >= 0 && med.medicineType <= 3) ? med.medicineType : 0;
+    final pricing = UnitConverter.resolvePricing(
+      medicineType: med.medicineType,
+      unit: med.unit,
+      purchasePrice: med.purchasePrice,
+      sellingPrice: med.sellingPrice,
+      qtyPerCarton: med.qtyPerCarton,
+      qtyPerPack: med.qtyPerPack,
+      qtyPerStrip: med.qtyPerStrip,
+      cartonPurchasePrice: med.cartonPurchasePrice,
+      cartonSellingPrice: med.cartonSellingPrice,
+      packPurchasePrice: med.packPurchasePrice,
+      packSellingPrice: med.packSellingPrice,
+      stripPurchasePrice: med.stripPurchasePrice,
+      stripSellingPrice: med.stripSellingPrice,
+    );
+
     setState(() {
       _selectedMedicine = med;
-      _medicineType = med.medicineType != 0 ? med.medicineType : 1;
+      _medicineType = safeType;
 
-      if (med.qtyPerPack != null && med.qtyPerPack! > 0) {
-        _stripsPerPackController.text = med.qtyPerPack.toString();
-      }
-      if (med.qtyPerStrip != null && med.qtyPerStrip! > 0) {
-        _pillsPerStripController.text = med.qtyPerStrip.toString();
-      }
-
-      final packSell = med.packSellingPrice ?? (med.sellingPrice > 0 ? med.sellingPrice : 100.0);
-      final packPurch = med.packPurchasePrice ?? (med.purchasePrice > 0 ? med.purchasePrice : (packSell * 0.8));
-
-      _packSellingPriceController.text = packSell.toStringAsFixed(0);
-      _packPurchasePriceController.text = packPurch.toStringAsFixed(0);
-      
-      if (med.stripSellingPrice != null && med.stripSellingPrice! > 0) {
-        _stripSellingPriceController.text = med.stripSellingPrice!.toStringAsFixed(1);
-        _stripPurchasePriceController.text = (med.stripPurchasePrice ?? (med.stripSellingPrice! * 0.8)).toStringAsFixed(1);
-        
-        _unitSellingPriceController.text = med.sellingPrice.toStringAsFixed(1);
-        _unitPurchasePriceController.text = med.purchasePrice.toStringAsFixed(1);
+      _stripsPerPackController.text = pricing.qtyPerPack.toString();
+      _pillsPerStripController.text = pricing.qtyPerStrip.toString();
+      if (pricing.qtyPerCarton > 0) {
+        _packsPerCartonController.text = pricing.qtyPerCarton.toString();
       } else {
-        _recalculatePricesFromPack();
+        _packsPerCartonController.text = _medicineType == 3 ? '12' : '48';
       }
-      
+
+      _packSellingPriceController.text =
+          UnitConverter.formatPrice(pricing.packSell ?? pricing.unitSell);
+      _packPurchasePriceController.text =
+          UnitConverter.formatPrice(pricing.packPurchase ?? pricing.unitPurchase);
+      _stripSellingPriceController.text =
+          UnitConverter.formatPrice(pricing.stripSell ?? pricing.unitSell);
+      _stripPurchasePriceController.text =
+          UnitConverter.formatPrice(pricing.stripPurchase ?? pricing.unitPurchase);
+      _unitSellingPriceController.text = UnitConverter.formatPrice(pricing.unitSell);
+      _unitPurchasePriceController.text = UnitConverter.formatPrice(pricing.unitPurchase);
+
       _recalculateQuantities();
     });
   }
@@ -122,11 +138,15 @@ class _ReceiveStockDialogState extends ConsumerState<ReceiveStockDialog> {
 
     final totalPacks = (cartons * packsPerCarton) + directPacks;
 
-    final stripsPerPack = int.tryParse(_stripsPerPackController.text) ?? 1;
-    final pillsPerStrip = int.tryParse(_pillsPerStripController.text) ?? 1;
+    final stripsPerPack = (_medicineType == 1 || _medicineType == 2)
+        ? (int.tryParse(_stripsPerPackController.text) ?? 1)
+        : 1;
+    final pillsPerStrip = _medicineType == 1
+        ? (int.tryParse(_pillsPerStripController.text) ?? 1)
+        : 1;
 
-    final totalStrips = totalPacks * stripsPerPack;
-    final totalPills = totalStrips * pillsPerStrip;
+    final totalStrips = _medicineType == 1 ? totalPacks * stripsPerPack : 0;
+    final totalPills = totalPacks * stripsPerPack * pillsPerStrip;
 
     setState(() {
       _calculatedTotalPacks = totalPacks;
@@ -139,19 +159,27 @@ class _ReceiveStockDialogState extends ConsumerState<ReceiveStockDialog> {
     final packSell = double.tryParse(_packSellingPriceController.text) ?? 0;
     final packPurch = double.tryParse(_packPurchasePriceController.text) ?? (packSell * 0.8);
 
-    final stripsPerPack = int.tryParse(_stripsPerPackController.text) ?? 1;
-    final pillsPerStrip = int.tryParse(_pillsPerStripController.text) ?? 1;
+    final stripsPerPack = (_medicineType == 1 || _medicineType == 2)
+        ? ((int.tryParse(_stripsPerPackController.text) ?? 1) > 0
+            ? int.tryParse(_stripsPerPackController.text)!
+            : 1)
+        : 1;
+    final pillsPerStrip = _medicineType == 1
+        ? ((int.tryParse(_pillsPerStripController.text) ?? 1) > 0
+            ? int.tryParse(_pillsPerStripController.text)!
+            : 1)
+        : 1;
 
-    final stripSell = stripsPerPack > 0 ? (packSell / stripsPerPack) : packSell;
-    final stripPurch = stripsPerPack > 0 ? (packPurch / stripsPerPack) : packPurch;
+    final stripSell = _medicineType == 1 ? (packSell / stripsPerPack) : packSell;
+    final stripPurch = _medicineType == 1 ? (packPurch / stripsPerPack) : packPurch;
 
-    final pillSell = pillsPerStrip > 0 ? (stripSell / pillsPerStrip) : stripSell;
-    final pillPurch = pillsPerStrip > 0 ? (stripPurch / pillsPerStrip) : stripPurch;
+    final unitSell = packSell / (stripsPerPack * pillsPerStrip);
+    final unitPurch = packPurch / (stripsPerPack * pillsPerStrip);
 
-    _stripSellingPriceController.text = stripSell.toStringAsFixed(1);
-    _stripPurchasePriceController.text = stripPurch.toStringAsFixed(1);
-    _unitSellingPriceController.text = pillSell.toStringAsFixed(1);
-    _unitPurchasePriceController.text = pillPurch.toStringAsFixed(1);
+    _stripSellingPriceController.text = UnitConverter.formatPrice(stripSell);
+    _stripPurchasePriceController.text = UnitConverter.formatPrice(stripPurch);
+    _unitSellingPriceController.text = UnitConverter.formatPrice(unitSell);
+    _unitPurchasePriceController.text = UnitConverter.formatPrice(unitPurch);
   }
 
   Future<void> _saveStock() async {
@@ -172,6 +200,8 @@ class _ReceiveStockDialogState extends ConsumerState<ReceiveStockDialog> {
 
     final unitPurchPrice = double.tryParse(_unitPurchasePriceController.text) ??
         (double.tryParse(_packPurchasePriceController.text) ?? 0);
+    final unitSellPrice = double.tryParse(_unitSellingPriceController.text) ??
+        _selectedMedicine!.sellingPrice;
 
     setState(() {
       _isSaving = true;
@@ -189,23 +219,60 @@ class _ReceiveStockDialogState extends ConsumerState<ReceiveStockDialog> {
             purchasePrice: unitPurchPrice,
           );
 
-      // تحديث أسعار وتعبئة الدواء
-      final qtyPerPack = int.tryParse(_stripsPerPackController.text);
-      final qtyPerStrip = int.tryParse(_pillsPerStripController.text);
+      // تحديث أسعار وتعبئة الدواء بشكل متطابق تماماً
+      final packsPerCarton = int.tryParse(_packsPerCartonController.text);
+      final qtyPerPack = (_medicineType == 1 || _medicineType == 2)
+          ? (int.tryParse(_stripsPerPackController.text) ?? 1)
+          : 1;
+      final qtyPerStrip = _medicineType == 1
+          ? (int.tryParse(_pillsPerStripController.text) ?? 1)
+          : 1;
       final packSell = double.tryParse(_packSellingPriceController.text);
       final packPurch = double.tryParse(_packPurchasePriceController.text);
-      final stripSell = double.tryParse(_stripSellingPriceController.text);
-      final stripPurch = double.tryParse(_stripPurchasePriceController.text);
+      final stripSell = _medicineType == 1 ? double.tryParse(_stripSellingPriceController.text) : null;
+      final stripPurch = _medicineType == 1 ? double.tryParse(_stripPurchasePriceController.text) : null;
 
-      final updatedMed = _selectedMedicine!.copyWith(
+      final effectiveUnit = _medicineType == 2
+          ? 'حبة (إبرة)'
+          : (_medicineType == 3
+              ? 'علبة'
+              : (_medicineType == 1 ? 'حبة' : _selectedMedicine!.unit));
+
+      final existing = _selectedMedicine!;
+      final updatedMed = MedicineEntity(
+        id: existing.id,
+        nameAr: existing.nameAr,
+        nameEn: existing.nameEn,
+        nameScientific: existing.nameScientific,
+        categoryId: existing.categoryId,
+        categoryName: existing.categoryName,
+        companyId: existing.companyId,
+        companyName: existing.companyName,
+        supplierId: existing.supplierId,
+        supplierName: existing.supplierName,
+        sku: existing.sku,
+        barcode: existing.barcode,
+        unit: effectiveUnit,
         purchasePrice: unitPurchPrice,
-        sellingPrice: double.tryParse(_unitSellingPriceController.text) ?? _selectedMedicine!.sellingPrice,
+        sellingPrice: unitSellPrice,
         qtyPerPack: qtyPerPack,
         qtyPerStrip: qtyPerStrip,
-        packPurchasePrice: packPurch,
-        packSellingPrice: packSell,
+        qtyPerCarton: (packsPerCarton != null && packsPerCarton > 0) ? packsPerCarton : existing.qtyPerCarton,
+        packPurchasePrice: (_medicineType == 1 || _medicineType == 2) ? packPurch : null,
+        packSellingPrice: (_medicineType == 1 || _medicineType == 2) ? packSell : null,
         stripPurchasePrice: stripPurch,
         stripSellingPrice: stripSell,
+        cartonPurchasePrice: (_medicineType == 3 && packsPerCarton != null && packsPerCarton > 0)
+            ? unitPurchPrice * packsPerCarton
+            : existing.cartonPurchasePrice,
+        cartonSellingPrice: (_medicineType == 3 && packsPerCarton != null && packsPerCarton > 0)
+            ? unitSellPrice * packsPerCarton
+            : existing.cartonSellingPrice,
+        reorderLevel: existing.reorderLevel,
+        isActive: existing.isActive,
+        reserveField1: existing.reserveField1,
+        reserveField2: existing.reserveField2,
+        reserveField3: existing.reserveField3,
         medicineType: _medicineType,
       );
       await ref.read(medicinesNotifierProvider.notifier).updateMedicine(updatedMed);
@@ -343,7 +410,7 @@ class _ReceiveStockDialogState extends ConsumerState<ReceiveStockDialog> {
                                     style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
                                   ),
                                   Text(
-                                    '${_selectedMedicine!.nameEn ?? ""} | علمي: ${_selectedMedicine!.nameScientific ?? ""} | باركود: ${_selectedMedicine!.barcode}',
+                                    '${_selectedMedicine!.nameEn ?? ""} | علمي: ${_selectedMedicine!.nameScientific ?? ""} | باركود: ${(_selectedMedicine!.barcode.isEmpty || _selectedMedicine!.barcode.startsWith('CLR-')) ? 'غير محدد' : _selectedMedicine!.barcode}',
                                     style: TextStyle(fontSize: 12, color: Colors.blue.shade900),
                                   ),
                                 ],
@@ -353,19 +420,46 @@ class _ReceiveStockDialogState extends ConsumerState<ReceiveStockDialog> {
                               icon: const Icon(Icons.qr_code_scanner, color: Color(0xFF2563EB)),
                               tooltip: 'قراءة ومسح باركود الشركة بالقارئ',
                               onPressed: () async {
+                                final med = _selectedMedicine!;
+                                final pricing = UnitConverter.resolvePricing(
+                                  medicineType: med.medicineType,
+                                  unit: med.unit,
+                                  purchasePrice: med.purchasePrice,
+                                  sellingPrice: med.sellingPrice,
+                                  qtyPerCarton: med.qtyPerCarton,
+                                  qtyPerPack: med.qtyPerPack,
+                                  qtyPerStrip: med.qtyPerStrip,
+                                  cartonPurchasePrice: med.cartonPurchasePrice,
+                                  cartonSellingPrice: med.cartonSellingPrice,
+                                  packPurchasePrice: med.packPurchasePrice,
+                                  packSellingPrice: med.packSellingPrice,
+                                  stripPurchasePrice: med.stripPurchasePrice,
+                                  stripSellingPrice: med.stripSellingPrice,
+                                );
                                 await ScanMedicineBarcodeDialog.show(
                                   context,
-                                  medicineId: _selectedMedicine!.id,
-                                  medicineName: _selectedMedicine!.nameAr,
-                                  currentBarcode: _selectedMedicine!.barcode,
-                                  sellingPrice: _selectedMedicine!.sellingPrice,
-                                  onBarcodeSaved: (newBarcode) async {
-                                    final updated = _selectedMedicine!.copyWith(barcode: newBarcode);
-                                    final ok = await ref.read(medicinesNotifierProvider.notifier).updateMedicine(updated);
+                                  medicineId: med.id,
+                                  medicineName: med.nameAr,
+                                  currentBarcode: med.barcode,
+                                  sellingPrice: pricing.packSell ?? pricing.unitSell,
+                                  purchasePrice: pricing.packPurchase ?? pricing.unitPurchase,
+                                  companyName: med.companyName,
+                                  supplierName: med.supplierName,
+                                  onBarcodeSavedWithOverride: (newBarcode, forceOverride) async {
+                                    final medRepo = sl<MedicinesRepository>();
+                                    final ok = await medRepo.updateBarcode(
+                                      med.id,
+                                      newBarcode,
+                                      forceOverride: forceOverride,
+                                    );
                                     if (ok) {
-                                      setState(() {
-                                        _selectedMedicine = updated;
-                                      });
+                                      final refreshed = await medRepo.getById(med.id);
+                                      if (mounted && refreshed != null) {
+                                        setState(() {
+                                          _selectedMedicine = refreshed;
+                                        });
+                                      }
+                                      await ref.read(medicinesNotifierProvider.notifier).loadAll();
                                       return true;
                                     }
                                     return false;
@@ -400,7 +494,12 @@ class _ReceiveStockDialogState extends ConsumerState<ReceiveStockDialog> {
                       onSelectionChanged: (newSet) {
                         setState(() {
                           _medicineType = newSet.first;
-                          if (_medicineType != 1) {
+                          if (_medicineType == 2) {
+                            if ((int.tryParse(_stripsPerPackController.text) ?? 0) <= 1) {
+                              _stripsPerPackController.text = '5';
+                            }
+                            _pillsPerStripController.text = '1';
+                          } else if (_medicineType != 1) {
                             _stripsPerPackController.text = '1';
                             _pillsPerStripController.text = '1';
                           }
@@ -578,36 +677,57 @@ class _ReceiveStockDialogState extends ConsumerState<ReceiveStockDialog> {
                           Expanded(
                             child: TextField(
                               controller: _stripPurchasePriceController,
-                              keyboardType: TextInputType.number,
-                                decoration: const InputDecoration(
-                                  labelText: 'سعر شراء الشريط',
-                                  border: OutlineInputBorder(),
-                                  suffixText: 'ر.ي',
-                                ),
+                              keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                              decoration: const InputDecoration(
+                                labelText: 'سعر شراء الشريط',
+                                border: OutlineInputBorder(),
+                                suffixText: 'ر.ي',
+                              ),
+                              onChanged: (val) {
+                                final stripPurch = double.tryParse(val) ?? 0;
+                                final s = (int.tryParse(_stripsPerPackController.text) ?? 1).clamp(1, 9999);
+                                final p = (int.tryParse(_pillsPerStripController.text) ?? 1).clamp(1, 9999);
+                                _packPurchasePriceController.text = UnitConverter.formatPrice(stripPurch * s);
+                                _unitPurchasePriceController.text = UnitConverter.formatPrice(stripPurch / p);
+                              },
                             ),
                           ),
                           const SizedBox(width: 12),
                           Expanded(
                             child: TextField(
                               controller: _stripSellingPriceController,
-                              keyboardType: TextInputType.number,
-                                decoration: const InputDecoration(
-                                  labelText: 'سعر بيع الشريط',
-                                  border: OutlineInputBorder(),
-                                  suffixText: 'ر.ي',
-                                ),
+                              keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                              decoration: const InputDecoration(
+                                labelText: 'سعر بيع الشريط',
+                                border: OutlineInputBorder(),
+                                suffixText: 'ر.ي',
+                              ),
+                              onChanged: (val) {
+                                final stripSell = double.tryParse(val) ?? 0;
+                                final s = (int.tryParse(_stripsPerPackController.text) ?? 1).clamp(1, 9999);
+                                final p = (int.tryParse(_pillsPerStripController.text) ?? 1).clamp(1, 9999);
+                                _packSellingPriceController.text = UnitConverter.formatPrice(stripSell * s);
+                                _unitSellingPriceController.text = UnitConverter.formatPrice(stripSell / p);
+                              },
                             ),
                           ),
                           const SizedBox(width: 12),
                           Expanded(
                             child: TextField(
                               controller: _unitSellingPriceController,
-                              keyboardType: TextInputType.number,
-                                decoration: const InputDecoration(
-                                  labelText: 'سعر بيع الحبة',
-                                  border: OutlineInputBorder(),
-                                  suffixText: 'ر.ي',
-                                ),
+                              keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                              decoration: const InputDecoration(
+                                labelText: 'سعر بيع الحبة',
+                                border: OutlineInputBorder(),
+                                suffixText: 'ر.ي',
+                              ),
+                              onChanged: (val) {
+                                final unitSell = double.tryParse(val) ?? 0;
+                                final s = (int.tryParse(_stripsPerPackController.text) ?? 1).clamp(1, 9999);
+                                final p = (int.tryParse(_pillsPerStripController.text) ?? 1).clamp(1, 9999);
+                                _stripSellingPriceController.text = UnitConverter.formatPrice(unitSell * p);
+                                _packSellingPriceController.text = UnitConverter.formatPrice(unitSell * p * s);
+                              },
                             ),
                           ),
                         ],

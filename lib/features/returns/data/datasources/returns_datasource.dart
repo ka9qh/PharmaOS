@@ -12,6 +12,7 @@ import '../../../../core/errors/app_exceptions.dart';
 import '../../domain/entities/returns_entity.dart';
 import '../../../accounting/domain/repositories/general_ledger_repository.dart';
 import '../../../accounting/domain/entities/accounting_entities.dart';
+import '../../../../core/services/cloud_sync_service.dart';
 
 abstract class ReturnsDataSource {
   Future<SaleLookupResult?> findSaleByInvoiceNumber(String invoiceNumber);
@@ -22,10 +23,13 @@ abstract class ReturnsDataSource {
   Future<void> createCustomerReturnTransactional({
     required int saleItemId,
     required int quantity,
-    required int qtyCarton,
-    required int qtyPack,
-    required int qtyStrip,
-    required int qtyPill,
+    int qtyCarton = 0,
+    int qtyPack = 0,
+    int qtyStrip = 0,
+    int qtyPill = 0,
+    String settlementMethod = 'refund',
+    String paymentMethod = 'نقدي',
+    int? walletId,
     String? reason,
     int? processedBy,
   });
@@ -33,6 +37,9 @@ abstract class ReturnsDataSource {
   Future<void> processBulkCustomerReturn({
     required int saleId,
     required Map<int, int> returnQuantities, // saleItemId -> quantity
+    String settlementMethod = 'refund',
+    String paymentMethod = 'نقدي',
+    int? walletId,
     String? reason,
     int? processedBy,
   });
@@ -40,10 +47,13 @@ abstract class ReturnsDataSource {
   Future<void> createVendorReturnTransactional({
     required int purchaseItemId,
     required int quantity,
-    required int qtyCarton,
-    required int qtyPack,
-    required int qtyStrip,
-    required int qtyPill,
+    int qtyCarton = 0,
+    int qtyPack = 0,
+    int qtyStrip = 0,
+    int qtyPill = 0,
+    String settlementMethod = 'refund',
+    String paymentMethod = 'نقدي',
+    int? walletId,
     String? reason,
     int? processedBy,
   });
@@ -84,6 +94,9 @@ class ReturnsDataSourceImpl implements ReturnsDataSource {
 
     final items = await (_db.select(_db.saleItems)..where((si) => si.saleId.equals(sale.id))).get();
     final medicineNames = await _medicineNameMap();
+    final netSaleFactor = (sale.subTotal > 0 && sale.discount > 0)
+        ? ((sale.subTotal - sale.discount) / sale.subTotal).clamp(0.0, 1.0)
+        : 1.0;
 
     final lookups = <SaleItemLookup>[];
     for (final item in items) {
@@ -95,6 +108,11 @@ class ReturnsDataSourceImpl implements ReturnsDataSource {
         originalQuantity: item.quantity,
         alreadyReturned: returned,
         unitPrice: item.unitPrice,
+        conversionFactor: item.conversionFactor > 0 ? item.conversionFactor : 1,
+        taxRate: item.taxRate,
+        netSaleFactor: netSaleFactor,
+        salePaymentMethod: sale.paymentMethod,
+        saleWalletId: sale.walletId,
       ));
     }
 
@@ -185,20 +203,40 @@ class ReturnsDataSourceImpl implements ReturnsDataSource {
         .write(SalesCompanion(status: Value(newStatus)));
   }
 
+  String _normalizeSettlement(String raw, String originalPaymentMethod) {
+    if (originalPaymentMethod == 'آجل') {
+      return raw == 'replacement' ? 'replacement' : 'deduction';
+    }
+    if (raw == 'deduction' || raw == 'replacement' || raw == 'refund') return raw;
+    return 'refund';
+  }
+
+  String _normalizePaymentMethod(String raw, String originalPaymentMethod) {
+    if (originalPaymentMethod == 'آجل') return 'آجل';
+    if (raw == 'محفظة' || raw == 'محفظة إلكترونية') return 'محفظة';
+    if (raw == 'آجل') return 'آجل';
+    return 'نقدي';
+  }
+
   @override
   Future<void> createCustomerReturnTransactional({
     required int saleItemId,
     required int quantity,
-    required int qtyCarton,
-    required int qtyPack,
-    required int qtyStrip,
-    required int qtyPill,
+    int qtyCarton = 0,
+    int qtyPack = 0,
+    int qtyStrip = 0,
+    int qtyPill = 0,
+    String settlementMethod = 'refund',
+    String paymentMethod = 'نقدي',
+    int? walletId,
     String? reason,
     int? processedBy,
   }) async {
     await _db.transaction(() async {
       final saleItem =
           await (_db.select(_db.saleItems)..where((si) => si.id.equals(saleItemId))).getSingle();
+      final sale =
+          await (_db.select(_db.sales)..where((s) => s.id.equals(saleItem.saleId))).getSingle();
       final alreadyReturned = await _returnedQuantityForSaleItem(saleItemId);
       final maxReturnable = saleItem.quantity - alreadyReturned;
 
@@ -209,12 +247,25 @@ class ReturnsDataSourceImpl implements ReturnsDataSource {
         throw ReturnQuantityExceededException(medicine.nameAr);
       }
 
-      final amountRefunded = (saleItem.unitPrice / (saleItem.conversionFactor ?? 1)) * quantity;
+      final netFactor = (sale.subTotal > 0 && sale.discount > 0)
+          ? ((sale.subTotal - sale.discount) / sale.subTotal).clamp(0.0, 1.0)
+          : 1.0;
+      final baseUnitPrice = (saleItem.unitPrice / (saleItem.conversionFactor > 0 ? saleItem.conversionFactor : 1)) *
+          (1 + (saleItem.taxRate / 100)) *
+          netFactor;
+      final amountRefunded = baseUnitPrice * quantity;
+
+      final effSettlement = _normalizeSettlement(settlementMethod, sale.paymentMethod);
+      final effPayment = _normalizePaymentMethod(paymentMethod, sale.paymentMethod);
+      final effWalletId = effPayment == 'محفظة' ? (walletId ?? sale.walletId) : null;
 
       final returnId = await _db.into(_db.returns).insert(
             ReturnsCompanion.insert(
               saleId: Value(saleItem.saleId),
               totalAmount: Value(amountRefunded),
+              settlementMethod: Value(effSettlement),
+              paymentMethod: Value(effPayment),
+              walletId: Value(effWalletId),
               reason: Value(reason),
               processedBy: Value(processedBy),
             ),
@@ -241,7 +292,7 @@ class ReturnsDataSourceImpl implements ReturnsDataSource {
             await (_db.select(_db.batches)..where((b) => b.id.equals(saleItem.batchId!))).getSingle();
         await (_db.update(_db.batches)..where((b) => b.id.equals(batch.id)))
             .write(BatchesCompanion(quantity: Value(batch.quantity + quantity)));
-        batchCost = (batch.purchasePrice ?? 0) * quantity;
+        batchCost = batch.purchasePrice * quantity;
       }
 
       await _recomputeSaleStatus(saleItem.saleId);
@@ -256,9 +307,22 @@ class ReturnsDataSourceImpl implements ReturnsDataSource {
         final revAccId = await _glRepo.getAccountIdByCode('4101'); // Revenue (contra)
         final cogsAccId = await _glRepo.getAccountIdByCode('5101');
         
+        var bankAccId = await _glRepo.getAccountIdByCode('1104');
+        if (bankAccId == null && effPayment == 'محفظة') {
+          try {
+            bankAccId = await _glRepo.addAccount(
+              code: '1104',
+              name: 'البنك والمحافظ الإلكترونية',
+              type: 'Asset',
+            );
+          } catch (_) {}
+        }
+
         if (cashAccId != null && revAccId != null && invAccId != null && cogsAccId != null && arAccId != null) {
-          final isCredit = sale.paymentMethod == 'آجل';
-          final receivableAccId = isCredit ? arAccId : cashAccId;
+          final isCredit = effPayment == 'آجل';
+          final receivableAccId = isCredit
+              ? arAccId
+              : (effPayment == 'محفظة' ? (bankAccId ?? cashAccId) : cashAccId);
           
           await _glRepo.postJournalEntry(
             referenceNumber: 'SR-$returnId',
@@ -293,21 +357,35 @@ class ReturnsDataSourceImpl implements ReturnsDataSource {
         // ignore
       }
     });
+    CloudSyncService.scheduleSync(reason: 'customer_return_$saleItemId');
   }
 
   @override
   Future<void> processBulkCustomerReturn({
     required int saleId,
     required Map<int, int> returnQuantities,
+    String settlementMethod = 'refund',
+    String paymentMethod = 'نقدي',
+    int? walletId,
     String? reason,
     int? processedBy,
   }) async {
-    return _db.transaction(() async {
+    await _db.transaction(() async {
       final sale = await (_db.select(_db.sales)..where((s) => s.id.equals(saleId))).getSingle();
-      
+      final effSettlement = _normalizeSettlement(settlementMethod, sale.paymentMethod);
+      final effPayment = _normalizePaymentMethod(paymentMethod, sale.paymentMethod);
+      final effWalletId = effPayment == 'محفظة' ? (walletId ?? sale.walletId) : null;
+
+      final netFactor = (sale.subTotal > 0 && sale.discount > 0)
+          ? ((sale.subTotal - sale.discount) / sale.subTotal).clamp(0.0, 1.0)
+          : 1.0;
+
       final returnId = await _db.into(_db.returns).insert(
         ReturnsCompanion.insert(
           saleId: Value(saleId),
+          settlementMethod: Value(effSettlement),
+          paymentMethod: Value(effPayment),
+          walletId: Value(effWalletId),
           reason: Value(reason),
           processedBy: Value(processedBy),
         ),
@@ -330,7 +408,10 @@ class ReturnsDataSourceImpl implements ReturnsDataSource {
           throw ReturnQuantityExceededException(medicine.nameAr);
         }
 
-        final amountRefunded = (saleItem.unitPrice / (saleItem.conversionFactor ?? 1)) * quantity;
+        final baseUnitPrice = (saleItem.unitPrice / (saleItem.conversionFactor > 0 ? saleItem.conversionFactor : 1)) *
+            (1 + (saleItem.taxRate / 100)) *
+            netFactor;
+        final amountRefunded = baseUnitPrice * quantity;
         totalAmountRefunded += amountRefunded;
 
         await _db.into(_db.returnItems).insert(
@@ -348,7 +429,7 @@ class ReturnsDataSourceImpl implements ReturnsDataSource {
           final batch = await (_db.select(_db.batches)..where((b) => b.id.equals(saleItem.batchId!))).getSingle();
           await (_db.update(_db.batches)..where((b) => b.id.equals(batch.id)))
               .write(BatchesCompanion(quantity: Value(batch.quantity + quantity)));
-          totalBatchCost += (batch.purchasePrice ?? 0) * quantity;
+          totalBatchCost += batch.purchasePrice * quantity;
         }
       }
 
@@ -366,9 +447,22 @@ class ReturnsDataSourceImpl implements ReturnsDataSource {
         final revAccId = await _glRepo.getAccountIdByCode('4101');
         final cogsAccId = await _glRepo.getAccountIdByCode('5101');
         
+        var bankAccId = await _glRepo.getAccountIdByCode('1104');
+        if (bankAccId == null && effPayment == 'محفظة') {
+          try {
+            bankAccId = await _glRepo.addAccount(
+              code: '1104',
+              name: 'البنك والمحافظ الإلكترونية',
+              type: 'Asset',
+            );
+          } catch (_) {}
+        }
+
         if (cashAccId != null && revAccId != null && invAccId != null && cogsAccId != null && arAccId != null && totalAmountRefunded > 0) {
-          final isCredit = sale.paymentMethod == 'آجل';
-          final receivableAccId = isCredit ? arAccId : cashAccId;
+          final isCredit = effPayment == 'آجل';
+          final receivableAccId = isCredit
+              ? arAccId
+              : (effPayment == 'محفظة' ? (bankAccId ?? cashAccId) : cashAccId);
           
           await _glRepo.postJournalEntry(
             referenceNumber: 'SR-$returnId',
@@ -403,16 +497,20 @@ class ReturnsDataSourceImpl implements ReturnsDataSource {
         // ignore
       }
     });
+    CloudSyncService.scheduleSync(reason: 'bulk_return_$saleId');
   }
 
   @override
   Future<void> createVendorReturnTransactional({
     required int purchaseItemId,
     required int quantity,
-    required int qtyCarton,
-    required int qtyPack,
-    required int qtyStrip,
-    required int qtyPill,
+    int qtyCarton = 0,
+    int qtyPack = 0,
+    int qtyStrip = 0,
+    int qtyPill = 0,
+    String settlementMethod = 'refund',
+    String paymentMethod = 'نقدي',
+    int? walletId,
     String? reason,
     int? processedBy,
   }) async {
@@ -436,10 +534,19 @@ class ReturnsDataSourceImpl implements ReturnsDataSource {
 
       final returnedCost = purchaseItem.unitCost * quantity;
 
+      final effSettlement = settlementMethod == 'deduction' || settlementMethod == 'replacement'
+          ? settlementMethod
+          : 'refund';
+      final effPayment = (paymentMethod == 'محفظة' || paymentMethod == 'محفظة إلكترونية')
+          ? 'محفظة'
+          : 'نقدي';
       final returnId = await _db.into(_db.returns).insert(
             ReturnsCompanion.insert(
               purchaseId: Value(purchaseItem.purchaseId),
               totalAmount: Value(returnedCost),
+              settlementMethod: Value(effSettlement),
+              paymentMethod: Value(effPayment),
+              walletId: Value(effPayment == 'محفظة' ? walletId : null),
               reason: Value(reason),
               processedBy: Value(processedBy),
             ),
@@ -498,6 +605,7 @@ class ReturnsDataSourceImpl implements ReturnsDataSource {
         // ignore
       }
     });
+    CloudSyncService.scheduleSync(reason: 'vendor_return_$purchaseItemId');
   }
 
   @override

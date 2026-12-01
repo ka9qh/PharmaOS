@@ -106,7 +106,7 @@ class AppUpdaterService {
         textDirection: TextDirection.rtl,
         child: AlertDialog(
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
-          backgroundColor: const Color(0xFF1E293B),
+          backgroundColor: Colors.white,
           title: Row(
             children: [
               Container(
@@ -133,7 +133,7 @@ class AppUpdaterService {
                   children: [
                     const Text(
                       'تحديث جديد متوفر 🚀',
-                      style: TextStyle(color: Colors.white, fontSize: 17, fontWeight: FontWeight.bold),
+                      style: TextStyle(color: Color(0xFF0F172A), fontSize: 17, fontWeight: FontWeight.bold),
                     ),
                     Text(
                       'الإصدار v${update.version} (تاريخ: ${update.releaseDate.isNotEmpty ? update.releaseDate : "الآن"})',
@@ -152,9 +152,9 @@ class AppUpdaterService {
                 Container(
                   padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
                   decoration: BoxDecoration(
-                    color: const Color(0xFF0F172A),
+                    color: const Color(0xFFF1F5F9),
                     borderRadius: BorderRadius.circular(12),
-                    border: Border.all(color: Colors.white10),
+                    border: Border.all(color: const Color(0xFFE2E8F0)),
                   ),
                   child: Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
@@ -180,7 +180,7 @@ class AppUpdaterService {
                 const SizedBox(height: 16),
                 const Text(
                   'أبرز الإضافات والميزات في هذا التحديث:',
-                  style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 13),
+                  style: TextStyle(color: Color(0xFF0F172A), fontWeight: FontWeight.bold, fontSize: 13),
                 ),
                 const SizedBox(height: 10),
                 ...update.changelogAr.map(
@@ -197,7 +197,7 @@ class AppUpdaterService {
                         Expanded(
                           child: Text(
                             log,
-                            style: const TextStyle(color: Color(0xFFE2E8F0), fontSize: 12, height: 1.4),
+                            style: const TextStyle(color: Color(0xFF475569), fontSize: 12, height: 1.4),
                           ),
                         ),
                       ],
@@ -276,7 +276,7 @@ class AppUpdaterService {
         textDirection: TextDirection.rtl,
         child: AlertDialog(
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-          backgroundColor: const Color(0xFF1E293B),
+          backgroundColor: Colors.white,
           title: Row(
             children: [
               Container(

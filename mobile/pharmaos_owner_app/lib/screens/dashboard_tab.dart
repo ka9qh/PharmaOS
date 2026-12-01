@@ -1,609 +1,520 @@
-// تبويب لوحة المبيعات والرقابة المالية اللحظية - PharmaOS Owner App
+// لوحة التحكم الرئيسية الشاملة للمدير (تصميم بسيط وفاتح + جداول نظام كاملة)
 import 'dart:async';
-import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 import '../models/models.dart';
+import '../services/catalog_db_service.dart';
 import '../services/owner_api_service.dart';
-import '../services/app_updater_service.dart';
-import '../widgets/luxury_app_avatar.dart';
-import 'comprehensive_invoices_screen.dart';
+import '../theme/owner_theme.dart';
+import 'live_chat_screen.dart';
+import 'tele_pharmacy_tab.dart';
 
 class DashboardTab extends StatefulWidget {
-  const DashboardTab({super.key});
+  final OwnerConfig config;
+  final void Function(int tabIndex) onSwitchTab;
+
+  const DashboardTab({
+    super.key,
+    required this.config,
+    required this.onSwitchTab,
+  });
 
   @override
   State<DashboardTab> createState() => _DashboardTabState();
 }
 
 class _DashboardTabState extends State<DashboardTab> {
-  bool _isLoading = false;
-  OwnerTenantConfig? _config;
-  List<CloudSale> _sales = [];
-  List<CloudDayClosing> _closings = [];
-  double _todaySales = 0;
-  double _cashInDrawer = 0;
-  double _walletsSales = 0;
-  double _creditSales = 0;
-  int _todayInvoicesCount = 0;
-  OwnerAppUpdateInfo? _availableUpdate;
-  Timer? _refreshTimer;
+  DashboardSummary? _summary;
+  CatalogStats? _catalogStats;
+  bool _loading = true;
+  bool _syncingNow = false;
+  Timer? _autoRefreshTimer;
 
-  static const String _prefCachedSales = 'cached_dashboard_sales_v1';
-  static const String _prefCachedClosings = 'cached_dashboard_closings_v1';
+  final _fmt = NumberFormat('#,##0.##', 'en');
 
   @override
   void initState() {
     super.initState();
-    _loadCachedData();
-    _loadData(silent: true);
-    _checkUpdates();
-    // تحديث تلقائي كل 10 ثوانٍ (Reactivity)
-    _refreshTimer = Timer.periodic(const Duration(seconds: 10), (_) {
-      if (mounted) _loadData(silent: true);
-    });
-  }
-
-  Future<void> _loadCachedData() async {
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      final config = await OwnerApiService.getConfig();
-      final salesJson = prefs.getString(_prefCachedSales);
-      final closingsJson = prefs.getString(_prefCachedClosings);
-
-      List<CloudSale> cachedSales = [];
-      List<CloudDayClosing> cachedClosings = [];
-
-      if (salesJson != null) {
-        final list = jsonDecode(salesJson) as List;
-        cachedSales = list.map((j) => CloudSale.fromJson(j)).toList();
-      }
-      if (closingsJson != null) {
-        final list = jsonDecode(closingsJson) as List;
-        cachedClosings = list.map((j) => CloudDayClosing.fromJson(j)).toList();
-      }
-
-      if (mounted && (cachedSales.isNotEmpty || cachedClosings.isNotEmpty)) {
-        _applyData(cachedSales, cachedClosings, config: config);
-      }
-    } catch (_) {}
-  }
-
-  void _applyData(List<CloudSale> sales, List<CloudDayClosing> closings,
-      {OwnerTenantConfig? config}) {
-    double total = 0;
-    double cashTotal = 0;
-    double walletsTotal = 0;
-    double creditTotal = 0;
-    int count = 0;
-    final now = DateTime.now();
-
-    for (var s in sales) {
-      if (s.createdAt.year == now.year &&
-          s.createdAt.month == now.month &&
-          s.createdAt.day == now.day) {
-        total += s.netAmount;
-        final method = s.paymentMethod.toLowerCase();
-        if (method.contains('نقد') || method == 'cash') {
-          cashTotal += s.netAmount;
-        } else if (method.contains('آجل') ||
-            method.contains('اجل') ||
-            method == 'debt' ||
-            method == 'credit') {
-          creditTotal += s.netAmount;
-        } else {
-          walletsTotal += s.netAmount;
-        }
-        count++;
-      }
-    }
-
-    double drawer =
-        closings.isNotEmpty ? closings.first.cashInDrawer : cashTotal;
-
-    if (mounted) {
-      setState(() {
-        if (config != null) _config = config;
-        _sales = sales;
-        _closings = closings;
-        _todaySales = total;
-        _todayInvoicesCount = count;
-        _cashInDrawer = drawer;
-        _walletsSales = walletsTotal;
-        _creditSales = creditTotal;
-        _isLoading = false;
-      });
-    }
+    _loadData();
+    _autoRefreshTimer = Timer.periodic(
+      const Duration(seconds: 18),
+      (_) => _loadData(silent: true),
+    );
   }
 
   @override
   void dispose() {
-    _refreshTimer?.cancel();
+    _autoRefreshTimer?.cancel();
     super.dispose();
   }
 
-  Future<void> _checkUpdates() async {
-    final update = await AppUpdaterService.checkForUpdates();
-    if (mounted && update != null) {
-      setState(() => _availableUpdate = update);
+  Future<void> _loadData({bool silent = false}) async {
+    if (!silent && mounted) setState(() => _loading = true);
+    try {
+      final results = await Future.wait([
+        OwnerApiService.fetchDashboardSummary(widget.config),
+        CatalogDbService.getStats(),
+      ]);
+      if (!mounted) return;
+      setState(() {
+        _summary = results[0] as DashboardSummary;
+        _catalogStats = results[1] as CatalogStats;
+        _loading = false;
+      });
+    } catch (_) {
+      if (mounted) setState(() => _loading = false);
     }
   }
 
-  Future<void> _loadData({bool silent = false}) async {
-    if (!silent && _sales.isEmpty) setState(() => _isLoading = true);
-    try {
-      // جلب متوازي فوري لا يحجب الشاشة
-      final results = await Future.wait([
-        OwnerApiService.getConfig(),
-        OwnerApiService.fetchSales(limit: 50),
-        OwnerApiService.fetchDayClosings(limit: 15),
-      ]);
-
-      final config = results[0] as OwnerTenantConfig?;
-      final sales = results[1] as List<CloudSale>;
-      final closings = results[2] as List<CloudDayClosing>;
-
-      _applyData(sales, closings, config: config);
-
-      // حفظ الكاش محلياً في الخلفية لفتحه فورياً عند انقطاع أو ضعف النت
-      SharedPreferences.getInstance().then((prefs) {
-        try {
-          prefs.setString(_prefCachedSales,
-              jsonEncode(sales.map((s) => s.toJson()).toList()));
-          prefs.setString(_prefCachedClosings,
-              jsonEncode(closings.map((c) => c.toJson()).toList()));
-        } catch (_) {}
-      });
-    } catch (e) {
-      if (mounted && _sales.isEmpty) setState(() => _isLoading = false);
-    }
+  Future<void> _requestDesktopSync() async {
+    setState(() => _syncingNow = true);
+    await OwnerApiService.triggerRemoteSyncNow(widget.config);
+    await Future.delayed(const Duration(seconds: 2));
+    await _loadData(silent: true);
+    if (mounted) setState(() => _syncingNow = false);
   }
 
   @override
   Widget build(BuildContext context) {
-    final currencyFormat = NumberFormat('#,##0', 'ar');
+    final s = _summary;
+    final cat = _catalogStats;
 
     return Scaffold(
-      backgroundColor: Colors.transparent,
+      backgroundColor: OwnerTheme.lightBg,
       appBar: AppBar(
-        backgroundColor: const Color(0xFF0C1322).withValues(alpha: 0.85),
-        elevation: 0,
-        leading: const Padding(
-          padding: EdgeInsets.symmetric(horizontal: 8, vertical: 6),
-          child: LuxuryAppAvatar(size: 38, showBadge: true),
-        ),
         title: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
+            Text(widget.config.pharmacyName),
             Text(
-              _config?.pharmacyName ?? 'لوحة إدارة الصيدلية',
-              style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: Colors.white),
-            ),
-            Text(
-              'مرحباً ${_config?.managerName ?? "المدير"} • كود #${_config?.pharmacyId ?? 1}',
-              style: const TextStyle(fontSize: 11, color: Colors.cyanAccent),
+              'صيدلية #${widget.config.pharmacyId} • فرع #${widget.config.branchId}',
+              style: const TextStyle(fontSize: 11, color: OwnerTheme.textMuted),
             ),
           ],
         ),
         actions: [
-          Stack(
-            alignment: Alignment.center,
-            children: [
-              IconButton(
-                icon: const Icon(Icons.system_update_alt_rounded, color: Colors.white),
-                tooltip: 'فحص التحديثات وتنزيل الإصدار الجديد',
-                onPressed: () async {
-                  final update = await AppUpdaterService.checkForUpdates();
-                  if (!mounted) return;
-                  if (update != null) {
-                    setState(() => _availableUpdate = update);
-                    AppUpdaterService.showUpdateDialog(context, update);
-                  } else {
-                    AppUpdaterService.showNoUpdateDialog(context);
-                  }
-                },
-              ),
-              if (_availableUpdate != null)
-                Positioned(
-                  top: 8,
-                  right: 8,
-                  child: Container(
-                    padding: const EdgeInsets.all(4),
-                    decoration: const BoxDecoration(
-                      color: Color(0xFF10B981),
-                      shape: BoxShape.circle,
-                    ),
-                    child: const Text('!', style: TextStyle(color: Colors.white, fontSize: 9, fontWeight: FontWeight.bold)),
-                  ),
-                ),
-            ],
+          IconButton(
+            tooltip: 'مزامنة فورية مع النظام',
+            onPressed: _syncingNow ? null : _requestDesktopSync,
+            icon: _syncingNow
+                ? const SizedBox(
+                    width: 18,
+                    height: 18,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : const Icon(Icons.sync_rounded),
           ),
           IconButton(
-            icon: const Icon(Icons.refresh_rounded, color: Colors.white),
-            tooltip: 'تحديث البيانات اللحظية',
-            onPressed: _loadData,
+            tooltip: 'الدردشة مع الكاشير',
+            onPressed: () {
+              Navigator.of(context).push(
+                MaterialPageRoute(builder: (_) => LiveChatScreen(config: widget.config)),
+              );
+            },
+            icon: const Icon(Icons.chat_bubble_outline_rounded),
+          ),
+          IconButton(
+            tooltip: 'الاستشارات والروشتات',
+            onPressed: () {
+              Navigator.of(context).push(
+                MaterialPageRoute(builder: (_) => TelePharmacyTab(config: widget.config)),
+              );
+            },
+            icon: const Icon(Icons.medical_information_outlined),
           ),
         ],
       ),
-      body: _isLoading
-          ? const Center(child: CircularProgressIndicator(color: Colors.cyanAccent))
+      body: _loading && s == null
+          ? const Center(child: CircularProgressIndicator())
           : RefreshIndicator(
               onRefresh: _loadData,
-              color: Colors.cyanAccent,
-              child: SingleChildScrollView(
-                physics: const AlwaysScrollableScrollPhysics(),
-                padding: const EdgeInsets.all(16),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    // إشعار التحديث العائم في حال توفر إصدار جديد
-                    if (_availableUpdate != null) ...[
-                      InkWell(
-                        onTap: () => AppUpdaterService.showUpdateDialog(context, _availableUpdate!),
-                        borderRadius: BorderRadius.circular(16),
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-                          decoration: BoxDecoration(
-                            gradient: const LinearGradient(
-                              colors: [Color(0xFF065F46), Color(0xFF047857)],
-                            ),
-                            borderRadius: BorderRadius.circular(16),
-                            border: Border.all(color: const Color(0xFF34D399), width: 1.5),
-                            boxShadow: [
-                              BoxShadow(
-                                color: const Color(0xFF10B981).withOpacity(0.3),
-                                blurRadius: 10,
-                                offset: const Offset(0, 4),
-                              ),
-                            ],
-                          ),
-                          child: Row(
-                            children: [
-                              Container(
-                                padding: const EdgeInsets.all(8),
-                                decoration: const BoxDecoration(
-                                  color: Colors.white24,
-                                  shape: BoxShape.circle,
-                                ),
-                                child: const Icon(Icons.system_update_rounded, color: Colors.white, size: 22),
-                              ),
-                              const SizedBox(width: 12),
-                              Expanded(
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Text(
-                                      'تحديث جديد متاح لتطبيق المدير (v${_availableUpdate!.version}) 🚀',
-                                      style: const TextStyle(
-                                        color: Colors.white,
-                                        fontWeight: FontWeight.bold,
-                                        fontSize: 13,
-                                      ),
-                                    ),
-                                    const SizedBox(height: 2),
-                                    const Text(
-                                      'اضغط هنا لعرض تفاصيل التحديث والتثبيت الفوري',
-                                      style: TextStyle(color: Color(0xFFA7F3D0), fontSize: 11),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                              Container(
-                                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                                decoration: BoxDecoration(
-                                  color: Colors.white,
-                                  borderRadius: BorderRadius.circular(20),
-                                ),
-                                child: const Text(
-                                  'تحديث الآن 📥',
-                                  style: TextStyle(
-                                    color: Color(0xFF065F46),
-                                    fontWeight: FontWeight.bold,
-                                    fontSize: 11,
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
-                      const SizedBox(height: 16),
-                    ],
-                    // بطاقة الإيرادات الرئيسية
-                    Container(
-                      padding: const EdgeInsets.all(20),
-                      decoration: BoxDecoration(
-                        gradient: const LinearGradient(
-                          colors: [Color(0xFF4F46E5), Color(0xFF7C3AED)],
-                          begin: Alignment.topLeft,
-                          end: Alignment.bottomRight,
-                        ),
-                        borderRadius: BorderRadius.circular(20),
-                        boxShadow: [
-                          BoxShadow(
-                            color: const Color(0xFF6366F1).withOpacity(0.3),
-                            blurRadius: 15,
-                            offset: const Offset(0, 8),
-                          ),
-                        ],
-                      ),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Row(
-                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                            children: [
-                              const Text('مبيعات اليوم الإجمالية', style: TextStyle(color: Colors.white70, fontSize: 13)),
-                              Container(
-                                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                                decoration: BoxDecoration(
-                                  color: Colors.white.withOpacity(0.2),
-                                  borderRadius: BorderRadius.circular(12),
-                                ),
-                                child: const Row(
-                                  children: [
-                                    Icon(Icons.fiber_manual_record, color: Colors.greenAccent, size: 10),
-                                    SizedBox(width: 4),
-                                    Text('مباشر سحابي', style: TextStyle(color: Colors.white, fontSize: 11)),
-                                  ],
-                                ),
-                              ),
-                            ],
-                          ),
-                          const SizedBox(height: 12),
-                          Row(
-                            crossAxisAlignment: CrossAxisAlignment.baseline,
-                            textBaseline: TextBaseline.alphabetic,
-                            children: [
-                              Text(
-                                currencyFormat.format(_todaySales),
-                                style: const TextStyle(
-                                  fontSize: 32,
-                                  fontWeight: FontWeight.bold,
-                                  color: Colors.white,
-                                ),
-                              ),
-                              const SizedBox(width: 8),
-                              const Text('ريال يمني', style: TextStyle(fontSize: 14, color: Colors.white70)),
-                            ],
-                          ),
-                          const SizedBox(height: 16),
-                          Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                            decoration: BoxDecoration(
-                              color: Colors.black.withOpacity(0.18),
-                              borderRadius: BorderRadius.circular(12),
-                            ),
-                            child: Row(
-                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                              children: [
-                                _buildMiniStat(Icons.receipt_long_rounded, '$_todayInvoicesCount', 'العمليات'),
-                                Container(width: 1, height: 26, color: Colors.white12),
-                                _buildMiniStat(Icons.point_of_sale_rounded, '${currencyFormat.format(_cashInDrawer)}', 'نقد الدرج'),
-                                Container(width: 1, height: 26, color: Colors.white12),
-                                _buildMiniStat(Icons.account_balance_wallet_rounded, '${currencyFormat.format(_walletsSales)}', 'المحافظ'),
-                                Container(width: 1, height: 26, color: Colors.white12),
-                                _buildMiniStat(Icons.credit_score_rounded, '${currencyFormat.format(_creditSales)}', 'الآجل'),
-                              ],
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-
-                    const SizedBox(height: 20),
-
-                    // شبكة الإحصائيات السريعة
-                    Row(
-                      children: [
-                        Expanded(
-                          child: _buildMetricCard(
-                            title: 'الديون والمؤجل',
-                            value: '${currencyFormat.format(_creditSales)} ر.ي',
-                            subtitle: 'سجل العملاء متزامن',
-                            icon: Icons.account_balance_wallet_rounded,
-                            color: const Color(0xFFF59E0B),
-                          ),
-                        ),
-                        const SizedBox(width: 12),
-                        Expanded(
-                          child: _buildMetricCard(
-                            title: 'إقفال الوردية',
-                            value: _closings.isNotEmpty ? 'مطابق' : 'جاري العمل',
-                            subtitle: 'تقرير Z سحابي',
-                            icon: Icons.verified_rounded,
-                            color: const Color(0xFF10B981),
-                          ),
-                        ),
-                      ],
-                    ),
-
-                    const SizedBox(height: 24),
-
-                    // شريط آخر الفواتير المنفذة في الصيدلية
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        const Text(
-                          'آخر فواتير المبيعات اللحظية',
-                          style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: Colors.white),
-                        ),
-                        InkWell(
-                          borderRadius: BorderRadius.circular(8),
-                          onTap: () {
-                            Navigator.push(
-                              context,
-                              MaterialPageRoute(builder: (_) => const ComprehensiveInvoicesScreen()),
-                            );
-                          },
-                          child: Padding(
-                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                            child: Row(
-                              children: [
-                                Text(
-                                  'عرض الكل (${_sales.length})',
-                                  style: const TextStyle(fontSize: 12, color: Colors.cyanAccent, fontWeight: FontWeight.bold),
-                                ),
-                                const SizedBox(width: 4),
-                                const Icon(Icons.arrow_forward_ios_rounded, color: Colors.cyanAccent, size: 11),
-                              ],
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
+              child: ListView(
+                padding: const EdgeInsets.all(14),
+                children: [
+                  _buildConnectionBanner(s),
+                  const SizedBox(height: 12),
+                  if (s != null) ...[
+                    _buildShiftDrawerBanner(s),
                     const SizedBox(height: 12),
-
-                    if (_sales.isEmpty)
-                      Container(
-                        padding: const EdgeInsets.all(24),
-                        decoration: BoxDecoration(
-                          color: const Color(0xFF1E293B),
-                          borderRadius: BorderRadius.circular(16),
-                        ),
-                        child: const Center(
-                          child: Text('لا توجد مبيعات متزامنة بعد', style: TextStyle(color: Colors.grey)),
-                        ),
-                      )
-                    else
-                      ListView.separated(
-                        shrinkWrap: true,
-                        physics: const NeverScrollableScrollPhysics(),
-                        itemCount: _sales.take(15).length,
-                        separatorBuilder: (_, __) => const SizedBox(height: 8),
-                        itemBuilder: (ctx, index) {
-                          final sale = _sales[index];
-                          final timeStr = DateFormat('hh:mm a').format(sale.createdAt);
-
-                          final isCash = sale.paymentMethod.contains('نقد') || sale.paymentMethod.toLowerCase() == 'cash';
-                          final isCredit = sale.paymentMethod.contains('آجل') || sale.paymentMethod.contains('اجل') || sale.paymentMethod.toLowerCase() == 'debt';
-                          final badgeColor = isCash ? const Color(0xFF10B981) : (isCredit ? const Color(0xFFF59E0B) : const Color(0xFF8B5CF6));
-                          final badgeIcon = isCash ? Icons.payments_rounded : (isCredit ? Icons.receipt_long_rounded : Icons.account_balance_wallet_rounded);
-
-                          return InkWell(
-                            borderRadius: BorderRadius.circular(14),
-                            onTap: () => InvoiceDetailsSheet.show(context, sale),
-                            child: Container(
-                              padding: const EdgeInsets.all(12),
-                              decoration: BoxDecoration(
-                                color: const Color(0xFF1E293B),
-                                borderRadius: BorderRadius.circular(14),
-                                border: Border.all(color: Colors.white.withOpacity(0.05)),
-                              ),
-                              child: Row(
-                                children: [
-                                  Container(
-                                    padding: const EdgeInsets.all(10),
-                                    decoration: BoxDecoration(
-                                      color: badgeColor.withOpacity(0.15),
-                                      borderRadius: BorderRadius.circular(10),
-                                    ),
-                                    child: Icon(badgeIcon, color: badgeColor, size: 20),
-                                  ),
-                                  const SizedBox(width: 12),
-                                  Expanded(
-                                    child: Column(
-                                      crossAxisAlignment: CrossAxisAlignment.start,
-                                      children: [
-                                        Row(
-                                          children: [
-                                            Text(
-                                              'فاتورة #${sale.invoiceNumber}',
-                                              style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.white, fontSize: 13),
-                                            ),
-                                            const SizedBox(width: 6),
-                                            Container(
-                                              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                                              decoration: BoxDecoration(
-                                                color: badgeColor.withOpacity(0.2),
-                                                borderRadius: BorderRadius.circular(6),
-                                              ),
-                                              child: Text(
-                                                sale.paymentMethod,
-                                                style: TextStyle(color: badgeColor, fontSize: 10, fontWeight: FontWeight.bold),
-                                              ),
-                                            ),
-                                          ],
-                                        ),
-                                        const SizedBox(height: 3),
-                                        Text(
-                                          'كاشير: ${sale.cashierName ?? "المناوب"}${sale.customerName != null && sale.customerName!.isNotEmpty ? " • عميل: ${sale.customerName}" : ""}',
-                                          style: const TextStyle(color: Colors.grey, fontSize: 11),
-                                        ),
-                                      ],
-                                    ),
-                                  ),
-                                  Column(
-                                    crossAxisAlignment: CrossAxisAlignment.end,
-                                    children: [
-                                      Text(
-                                        '${currencyFormat.format(sale.netAmount)} ر.ي',
-                                        style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.greenAccent, fontSize: 14),
-                                      ),
-                                      const SizedBox(height: 2),
-                                      Text(timeStr, style: const TextStyle(color: Colors.grey, fontSize: 10)),
-                                    ],
-                                  ),
-                                  const SizedBox(width: 6),
-                                  const Icon(Icons.chevron_left_rounded, color: Colors.white24, size: 18),
-                                ],
-                              ),
-                            ),
-                          );
-                        },
-                      ),
+                    _buildKpiGrid(s, cat),
+                    const SizedBox(height: 14),
+                    _buildQuickAlertsRow(s),
+                    const SizedBox(height: 16),
+                    _buildRecentSalesTable(s),
+                    const SizedBox(height: 16),
+                    if (s.alertBatches.isNotEmpty) _buildExpiringBatchesTable(s),
                   ],
-                ),
+                ],
               ),
             ),
     );
   }
 
-  Widget _buildMiniStat(IconData icon, String value, String label) {
-    return Row(
+  Widget _buildConnectionBanner(DashboardSummary? s) {
+    return ValueListenableBuilder<bool>(
+      valueListenable: OwnerApiService.isCloudOnline,
+      builder: (_, online, __) {
+        final cached = s?.isFromCache ?? false;
+        final color = (online && !cached) ? OwnerTheme.successGreen : OwnerTheme.accentAmber;
+        final text = (online && !cached)
+            ? 'متصل بالسحابة — البيانات متزامنة مع النظام المكتبي'
+            : 'وضع العمل بالبيانات المحفوظة (الإنترنت ضعيف أو السيرفر غير متصل)';
+        return Container(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+          decoration: BoxDecoration(
+            color: color.withOpacity(0.08),
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(color: color.withOpacity(0.28)),
+          ),
+          child: Row(
+            children: [
+              Icon(
+                (online && !cached) ? Icons.cloud_done_outlined : Icons.cloud_off_outlined,
+                size: 18,
+                color: color,
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  text,
+                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: color),
+                ),
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _buildShiftDrawerBanner(DashboardSummary s) {
+    final sh = s.activeShift;
+    return Container(
+      padding: const EdgeInsets.all(14),
+      decoration: OwnerTheme.cardDecoration(),
+      child: Row(
+        children: [
+          Container(
+            padding: const EdgeInsets.all(10),
+            decoration: BoxDecoration(
+              color: OwnerTheme.primaryTealSoft,
+              borderRadius: BorderRadius.circular(10),
+            ),
+            child: const Icon(Icons.point_of_sale_outlined, color: OwnerTheme.primaryTeal),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  sh == null || sh.isClosed
+                      ? 'صندوق الصيدلية (الدرج الحالي)'
+                      : 'الوردية #${sh.shiftNumber} • ${sh.cashierName}',
+                  style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  'نقدي: ${_fmt.format(s.cashInDrawer)} ر.ي  •  محفظة: ${_fmt.format(s.walletSalesToday)}  •  آجل: ${_fmt.format(s.creditSalesToday)}',
+                  style: const TextStyle(fontSize: 11.5, color: OwnerTheme.textSecondary),
+                ),
+              ],
+            ),
+          ),
+          Text(
+            '${_fmt.format(s.cashInDrawer)}\nر.ي',
+            textAlign: TextAlign.center,
+            style: const TextStyle(
+              fontWeight: FontWeight.w800,
+              fontSize: 15,
+              color: OwnerTheme.primaryTeal,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildKpiGrid(DashboardSummary s, CatalogStats? cat) {
+    final cards = [
+      (
+        'مبيعات اليوم (${s.todayInvoicesCount})',
+        '${_fmt.format(s.todaySales)} ر.ي',
+        Icons.trending_up_rounded,
+        OwnerTheme.primaryTeal,
+        () => widget.onSwitchTab(2),
+      ),
+      (
+        'مشتريات اليوم',
+        '${_fmt.format(s.todayPurchases)} ر.ي',
+        Icons.shopping_bag_outlined,
+        OwnerTheme.accentBlue,
+        () => widget.onSwitchTab(2),
+      ),
+      (
+        'مرتجعات اليوم',
+        '${_fmt.format(s.todayReturns)} ر.ي',
+        Icons.assignment_return_outlined,
+        OwnerTheme.accentAmber,
+        () => widget.onSwitchTab(2),
+      ),
+      (
+        'مصاريف اليوم',
+        '${_fmt.format(s.todayExpenses)} ر.ي',
+        Icons.payments_outlined,
+        OwnerTheme.dangerRed,
+        () => widget.onSwitchTab(2),
+      ),
+      (
+        'ديون للموردين',
+        '${_fmt.format(s.totalSupplierDebt)} ر.ي',
+        Icons.local_shipping_outlined,
+        const Color(0xFF7C3AED),
+        () => widget.onSwitchTab(4),
+      ),
+      (
+        'ديون على العملاء',
+        '${_fmt.format(s.totalCustomerDebt)} ر.ي',
+        Icons.people_outline_rounded,
+        const Color(0xFF0284C7),
+        () => widget.onSwitchTab(4),
+      ),
+      (
+        'دليل الأدوية المدمج',
+        '${_fmt.format(cat?.medicinesCount ?? 33558)} صنف',
+        Icons.medication_outlined,
+        OwnerTheme.primaryTeal,
+        () => widget.onSwitchTab(1),
+      ),
+      (
+        'صافي ربح آخر إغلاق',
+        '${_fmt.format(s.lastClosingProfit)} ر.ي',
+        Icons.account_balance_wallet_outlined,
+        OwnerTheme.successGreen,
+        () => widget.onSwitchTab(2),
+      ),
+    ];
+
+    return GridView.builder(
+      shrinkWrap: true,
+      physics: const NeverScrollableScrollPhysics(),
+      itemCount: cards.length,
+      gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+        crossAxisCount: 2,
+        mainAxisSpacing: 10,
+        crossAxisSpacing: 10,
+        childAspectRatio: 1.85,
+      ),
+      itemBuilder: (_, i) {
+        final c = cards[i];
+        return InkWell(
+          onTap: c.$5,
+          borderRadius: BorderRadius.circular(14),
+          child: Container(
+            padding: const EdgeInsets.all(12),
+            decoration: OwnerTheme.cardDecoration(),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Row(
+                  children: [
+                    Icon(c.$3, size: 18, color: c.$4),
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: Text(
+                        c.$1,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontSize: 11.5,
+                          color: OwnerTheme.textSecondary,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                Text(
+                  c.$2,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 15,
+                    fontWeight: FontWeight.w800,
+                    color: c.$4,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _buildQuickAlertsRow(DashboardSummary s) {
+    return Wrap(
+      spacing: 8,
+      runSpacing: 8,
       children: [
-        Icon(icon, color: Colors.white70, size: 16),
-        const SizedBox(width: 6),
-        Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(value, style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.white, fontSize: 12)),
-            Text(label, style: const TextStyle(color: Colors.white60, fontSize: 10)),
-          ],
+        _alertChip(
+          icon: Icons.warning_amber_rounded,
+          label: 'قريبة الانتهاء: ${s.expiringSoonCount}',
+          color: OwnerTheme.accentAmber,
+          onTap: () => widget.onSwitchTab(1),
+        ),
+        _alertChip(
+          icon: Icons.inventory_outlined,
+          label: 'نواقص المخزون: ${s.lowStockCount}',
+          color: OwnerTheme.dangerRed,
+          onTap: () => widget.onSwitchTab(1),
+        ),
+        _alertChip(
+          icon: Icons.medical_services_outlined,
+          label: 'روشتات معلقة: ${s.pendingConsultationsCount}',
+          color: OwnerTheme.primaryTeal,
+          onTap: () => Navigator.of(context).push(
+            MaterialPageRoute(builder: (_) => TelePharmacyTab(config: widget.config)),
+          ),
+        ),
+        _alertChip(
+          icon: Icons.add_alert_outlined,
+          label: 'طلبات نواقص العملاء: ${s.unreadWantedCount}',
+          color: OwnerTheme.accentBlue,
+          onTap: () => widget.onSwitchTab(1),
         ),
       ],
     );
   }
 
-  Widget _buildMetricCard({
-    required String title,
-    required String value,
-    required String subtitle,
+  Widget _alertChip({
     required IconData icon,
+    required String label,
     required Color color,
+    required VoidCallback onTap,
   }) {
+    return ActionChip(
+      onPressed: onTap,
+      avatar: Icon(icon, size: 16, color: color),
+      label: Text(label, style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: color)),
+      backgroundColor: color.withOpacity(0.08),
+      side: BorderSide(color: color.withOpacity(0.25)),
+    );
+  }
+
+  Widget _buildRecentSalesTable(DashboardSummary s) {
     return Container(
-      padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(
-        color: const Color(0xFF1E293B),
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: Colors.white.withOpacity(0.06)),
-      ),
+      decoration: OwnerTheme.cardDecoration(),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              Text(title, style: const TextStyle(color: Colors.white70, fontSize: 12)),
-              Icon(icon, color: color, size: 20),
-            ],
+          Padding(
+            padding: const EdgeInsets.fromLTRB(14, 12, 14, 8),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                const Text(
+                  'أحدث فواتير المبيعات المباشرة',
+                  style: TextStyle(fontSize: 14, fontWeight: FontWeight.w800),
+                ),
+                TextButton(
+                  onPressed: () => widget.onSwitchTab(2),
+                  child: const Text('عرض كل الفواتير'),
+                ),
+              ],
+            ),
           ),
-          const SizedBox(height: 8),
-          Text(value, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: Colors.white)),
-          const SizedBox(height: 2),
-          Text(subtitle, style: TextStyle(color: color.withOpacity(0.8), fontSize: 10)),
+          if (s.recentSales.isEmpty)
+            const Padding(
+              padding: EdgeInsets.all(20),
+              child: Center(
+                child: Text(
+                  'لا توجد فواتير مبيعات متزامنة بعد',
+                  style: TextStyle(color: OwnerTheme.textMuted, fontSize: 12),
+                ),
+              ),
+            )
+          else
+            SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: DataTable(
+                columnSpacing: 18,
+                horizontalMargin: 14,
+                columns: const [
+                  DataColumn(label: Text('رقم الفاتورة')),
+                  DataColumn(label: Text('العميل')),
+                  DataColumn(label: Text('الدفع')),
+                  DataColumn(label: Text('الأصناف')),
+                  DataColumn(label: Text('الإجمالي')),
+                  DataColumn(label: Text('الوقت')),
+                ],
+                rows: s.recentSales.take(10).map((sale) {
+                  return DataRow(
+                    cells: [
+                      DataCell(Text(sale.invoiceNumber, style: const TextStyle(fontWeight: FontWeight.w700))),
+                      DataCell(Text(sale.customerName)),
+                      DataCell(Text(sale.paymentMethod)),
+                      DataCell(Text('${sale.itemsCount}')),
+                      DataCell(Text('${_fmt.format(sale.totalAmount)} ر.ي', style: const TextStyle(color: OwnerTheme.primaryTeal, fontWeight: FontWeight.w700))),
+                      DataCell(Text(DateFormat('MM/dd HH:mm').format(sale.createdAt))),
+                    ],
+                  );
+                }).toList(),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildExpiringBatchesTable(DashboardSummary s) {
+    return Container(
+      decoration: OwnerTheme.cardDecoration(),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Padding(
+            padding: EdgeInsets.fromLTRB(14, 12, 14, 8),
+            child: Text(
+              'دفعات الصلاحية المنتهية أو القريبة (خلال 90 يوم)',
+              style: TextStyle(fontSize: 14, fontWeight: FontWeight.w800),
+            ),
+          ),
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: DataTable(
+              columnSpacing: 16,
+              horizontalMargin: 14,
+              columns: const [
+                DataColumn(label: Text('الدواء')),
+                DataColumn(label: Text('رقم التشغيلة')),
+                DataColumn(label: Text('الرصيد')),
+                DataColumn(label: Text('الانتهاء')),
+                DataColumn(label: Text('الحالة')),
+              ],
+              rows: s.alertBatches.take(10).map((b) {
+                final expired = b.isExpired;
+                return DataRow(
+                  cells: [
+                    DataCell(Text(b.medicineName, style: const TextStyle(fontWeight: FontWeight.w600))),
+                    DataCell(Text(b.batchNumber)),
+                    DataCell(Text('${b.quantity}')),
+                    DataCell(Text(DateFormat('yyyy-MM-dd').format(b.expiryDate))),
+                    DataCell(
+                      Text(
+                        expired ? 'منتهي' : 'متبقي ${b.daysUntilExpiry} ي',
+                        style: TextStyle(
+                          color: expired ? OwnerTheme.dangerRed : OwnerTheme.accentAmber,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ),
+                  ],
+                );
+              }).toList(),
+            ),
+          ),
         ],
       ),
     );

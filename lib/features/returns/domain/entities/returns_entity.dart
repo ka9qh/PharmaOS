@@ -7,6 +7,11 @@ class SaleItemLookup {
   final int originalQuantity;
   final int alreadyReturned;
   final double unitPrice;
+  final int conversionFactor;
+  final double taxRate;
+  final double netSaleFactor;
+  final String salePaymentMethod;
+  final int? saleWalletId;
 
   const SaleItemLookup({
     required this.saleItemId,
@@ -15,9 +20,20 @@ class SaleItemLookup {
     required this.originalQuantity,
     required this.alreadyReturned,
     required this.unitPrice,
+    this.conversionFactor = 1,
+    this.taxRate = 0.0,
+    this.netSaleFactor = 1.0,
+    this.salePaymentMethod = 'نقدي',
+    this.saleWalletId,
   });
 
   int get maxReturnable => originalQuantity - alreadyReturned;
+
+  /// السعر الفعلي للحبة/الوحدة الصغرى الواحدة شامل الضريبة وبنسبة الخصم الصافية للفاتورة
+  double get baseUnitRefundPrice {
+    final factor = conversionFactor > 0 ? conversionFactor : 1;
+    return (unitPrice / factor) * (1 + (taxRate / 100)) * netSaleFactor;
+  }
 }
 
 class SaleLookupResult {

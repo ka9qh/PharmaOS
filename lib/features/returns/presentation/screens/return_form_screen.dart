@@ -43,11 +43,20 @@ class _ReturnFormScreenState extends ConsumerState<ReturnFormScreen> {
   @override
   void initState() {
     super.initState();
+    if (widget.isSaleReturn && widget.saleItem != null) {
+      final saleMethod = widget.saleItem!.salePaymentMethod;
+      if (saleMethod == 'آجل') {
+        _settlementMethod = 'deduction';
+      } else if (saleMethod == 'محفظة') {
+        _paymentMethod = 'محفظة';
+        _walletId = widget.saleItem!.saleWalletId;
+      }
+    }
     WidgetsBinding.instance.addPostFrameCallback((_) {
       final medicineId = widget.isSaleReturn ? widget.saleItem!.medicineId : widget.purchaseItem!.medicineId;
       final medicines = ref.read(medicinesNotifierProvider).items;
       setState(() {
-        _medicineEntity = medicines.firstWhere((m) => m.id == medicineId);
+        _medicineEntity = medicines.where((m) => m.id == medicineId).firstOrNull;
       });
     });
   }
@@ -69,7 +78,7 @@ class _ReturnFormScreenState extends ConsumerState<ReturnFormScreen> {
     }
     setState(() => _quantityError = null);
 
-    final unitPrice = widget.isSaleReturn ? widget.saleItem!.unitPrice : widget.purchaseItem!.unitCost;
+    final unitPrice = widget.isSaleReturn ? widget.saleItem!.baseUnitRefundPrice : widget.purchaseItem!.unitCost;
     final refundAmount = unitPrice * baseQty;
 
     bool ok = false;
@@ -114,7 +123,7 @@ class _ReturnFormScreenState extends ConsumerState<ReturnFormScreen> {
     final title = widget.isSaleReturn ? 'إرجاع مبيعات (عميل)' : 'إرجاع مشتريات (مورد)';
     final itemName = widget.isSaleReturn ? widget.saleItem!.medicineName : widget.purchaseItem!.medicineName;
     final maxReturnable = widget.isSaleReturn ? widget.saleItem!.maxReturnable : widget.purchaseItem!.maxReturnable;
-    final unitPrice = widget.isSaleReturn ? widget.saleItem!.unitPrice : widget.purchaseItem!.unitCost;
+    final unitPrice = widget.isSaleReturn ? widget.saleItem!.baseUnitRefundPrice : widget.purchaseItem!.unitCost;
     
     final wallets = ref.watch(cashRegisterProvider).wallets;
 
@@ -129,7 +138,7 @@ class _ReturnFormScreenState extends ConsumerState<ReturnFormScreen> {
             children: [
               Text('الدواء: $itemName', style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
               Text('الحد الأقصى للإرجاع من هذه الفاتورة: $maxReturnable وحدة', style: const TextStyle(color: Colors.blue)),
-              Text('السعر للوحدة: $unitPrice ر.ي'),
+              Text('السعر الفعلي للوحدة الصغرى: ${unitPrice.toStringAsFixed(2)} ر.ي'),
               const Divider(),
               const SizedBox(height: 16),
               

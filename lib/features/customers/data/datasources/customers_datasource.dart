@@ -2,6 +2,7 @@ import 'package:drift/drift.dart';
 import '../../../../core/database/app_database.dart';
 import '../../../accounting/domain/repositories/general_ledger_repository.dart';
 import '../../../accounting/domain/entities/accounting_entities.dart';
+import '../../../../core/services/cloud_sync_service.dart';
 
 class CustomerCreditTotals {
   final int customerId;
@@ -54,24 +55,34 @@ class CustomersDataSourceImpl implements CustomersDataSource {
     final id = await _db.into(_db.customers).insert(
           CustomersCompanion.insert(name: name.trim(), phone: Value(phone), notes: Value(notes)),
         );
+    CloudSyncService.scheduleSync(reason: 'customer_create_$id');
     return (_db.select(_db.customers)..where((c) => c.id.equals(id))).getSingle();
   }
 
   @override
   Future<List<CustomerCreditTotals>> getCreditTotalsPerCustomer() async {
-    // فقط المبيعات الآجلة (paymentMethod = 'آجل') تُحتسب كدين على العميل
+    // المبيعات الآجلة مطروحاً منها مرتجعات تلك المبيعات الآجلة
     final rows = await _db.customSelect(
-      "SELECT customer_id, SUM(total_amount) AS total_credit FROM sales "
-      "WHERE payment_method = 'آجل' AND customer_id IS NOT NULL "
-      "GROUP BY customer_id",
-      readsFrom: {_db.sales},
+      "SELECT s.customer_id AS customer_id, "
+      "SUM(s.total_amount) - IFNULL(("
+      "  SELECT SUM(r.total_amount) FROM returns r "
+      "  JOIN sales rs ON rs.id = r.sale_id "
+      "  WHERE rs.customer_id = s.customer_id AND rs.payment_method = 'آجل'"
+      "), 0) AS total_credit "
+      "FROM sales s "
+      "WHERE s.payment_method = 'آجل' AND s.customer_id IS NOT NULL "
+      "GROUP BY s.customer_id",
+      readsFrom: {_db.sales, _db.returns},
     ).get();
 
     return rows
-        .map((row) => CustomerCreditTotals(
-              customerId: row.read<int>('customer_id'),
-              totalCredit: row.read<double>('total_credit'),
-            ))
+        .map((row) {
+          final val = row.read<double>('total_credit');
+          return CustomerCreditTotals(
+            customerId: row.read<int>('customer_id'),
+            totalCredit: val < 0 ? 0.0 : val,
+          );
+        })
         .toList();
   }
 
@@ -96,7 +107,7 @@ class CustomersDataSourceImpl implements CustomersDataSource {
       throw Exception('لا يمكن تسديد مبلغ سالب أو صفر');
     }
 
-    return _db.transaction(() async {
+    await _db.transaction(() async {
       final paymentId = await _db.into(_db.customerPayments).insert(
             CustomerPaymentsCompanion.insert(
               customerId: customerId,
@@ -130,6 +141,7 @@ class CustomersDataSourceImpl implements CustomersDataSource {
         );
       }
     });
+    CloudSyncService.scheduleSync(reason: 'customer_payment_$customerId');
   }
 
   @override
@@ -164,15 +176,33 @@ class CustomersDataSourceImpl implements CustomersDataSource {
       }
     }
 
+    final creditSaleIds = <int>[];
     for (var sale in saleInfoMap.values) {
       // فقط المبيعات الآجلة تُعتبر دين على العميل
       if (sale.paymentMethod == 'آجل') {
+        creditSaleIds.add(sale.id);
         transactions.add(TransactionRawData(
           date: sale.createdAt,
           description: 'فاتورة مبيعات #${sale.invoiceNumber}',
           amount: sale.totalAmount,
           type: 'SALE',
           details: saleItemsMap[sale.id]?.join('، ') ?? 'بدون تفاصيل',
+        ));
+      }
+    }
+
+    // مرتجعات المبيعات الآجلة تخفض مديونية العميل
+    if (creditSaleIds.isNotEmpty) {
+      final creditReturns = await (_db.select(_db.returns)
+            ..where((r) => r.saleId.isIn(creditSaleIds)))
+          .get();
+      for (final r in creditReturns) {
+        transactions.add(TransactionRawData(
+          date: r.createdAt,
+          description: 'مرتجع مبيعات آجل (سند #${r.id})',
+          amount: r.totalAmount,
+          type: 'PAYMENT',
+          details: r.reason ?? 'تخفيض مديونية لمرتجع عميل',
         ));
       }
     }

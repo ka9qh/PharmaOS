@@ -6,7 +6,7 @@ import 'package:drift/drift.dart' as drift;
 
 import '../di/service_locator.dart';
 import '../database/app_database.dart';
-import 'official_date_time_service.dart';
+import 'cloud_sync_service.dart';
 
 class ShiftEmployeeAttendance {
   final int workerId;
@@ -129,6 +129,10 @@ class LiveShiftStats {
   final double cardWalletSalesAmount;
   final double creditSalesAmount;
   final double totalReturnsAmount;
+  final double cashReturnsAmount;
+  final double cashCustomerPayments;
+  final double cashVendorReturns;
+  final double cashPurchasesAmount;
   final double totalExpensesAmount;
   final double totalVendorPaymentsAmount;
   final double openingCash;
@@ -144,6 +148,10 @@ class LiveShiftStats {
     required this.cardWalletSalesAmount,
     required this.creditSalesAmount,
     required this.totalReturnsAmount,
+    this.cashReturnsAmount = 0.0,
+    this.cashCustomerPayments = 0.0,
+    this.cashVendorReturns = 0.0,
+    this.cashPurchasesAmount = 0.0,
     required this.totalExpensesAmount,
     required this.totalVendorPaymentsAmount,
     required this.openingCash,
@@ -219,26 +227,114 @@ class ShiftManagerService {
     return list;
   }
 
-  /// حساب الرصيد المتوقع حالياً في الصندوق/الدرج (آخر رصيد إغلاق أو الرصيد الحالي)
+  static bool _isCashMethod(String? method) {
+    if (method == null) return true;
+    final m = method.trim().toLowerCase();
+    return m.isEmpty || m == 'نقدي' || m == 'نقد' || m == 'cash';
+  }
+
+  /// حساب الرصيد المتوقع حالياً في الصندوق/الدرج (استناداً لآخر إغلاق مسجل + الحركات النقدية الفعلية بعده)
   static Future<double> calculateSystemDrawerBalance() async {
     try {
       final db = sl<AppDatabase>();
-      // جلب جميع المبيعات النقدية والمصروفات والمدفوعات
-      final sales = await (db.select(db.sales)..where((s) => s.status.equals('completed'))).get();
+      final lastClosing = await (db.select(db.dayClosings)
+            ..orderBy([(d) => drift.OrderingTerm.desc(d.createdAt)])
+            ..limit(1))
+          .getSingleOrNull();
+
+      final DateTime? since = lastClosing?.createdAt;
+      final double baseCash = lastClosing?.cashInDrawer ?? 0.0;
+
+      bool inWindow(DateTime dt) => since == null || !dt.isBefore(since);
+
+      final sales = await db.select(db.sales).get();
       final cashSales = sales
-          .where((s) => s.paymentMethod == 'cash' || s.paymentMethod == 'نقدي')
+          .where((s) =>
+              s.status != 'cancelled' &&
+              s.status != 'void' &&
+              inWindow(s.createdAt) &&
+              _isCashMethod(s.paymentMethod))
           .fold<double>(0.0, (acc, s) => acc + s.totalAmount);
 
+      final custPayments = await db.select(db.customerPayments).get();
+      final cashCustPayments = custPayments
+          .where((c) => inWindow(c.createdAt) && _isCashMethod(c.paymentMethod))
+          .fold<double>(0.0, (acc, c) => acc + c.amount);
+
       final expenses = await db.select(db.expenses).get();
-      final totalExpenses = expenses.fold<double>(0.0, (acc, e) => acc + e.amount);
+      final totalExpenses = expenses
+          .where((e) =>
+              inWindow(e.createdAt) &&
+              _isCashMethod(e.paymentMethod) &&
+              e.category != 'فوارق وتسويات افتتاحية')
+          .fold<double>(0.0, (acc, e) => acc + e.amount);
 
       final vendorPayments = await db.select(db.vendorPayments).get();
-      final totalVendorPayments = vendorPayments.fold<double>(0.0, (acc, v) => acc + v.amount);
+      final cashVendorList = vendorPayments
+          .where((v) =>
+              inWindow(v.createdAt) &&
+              v.paymentMethod != 'مرتجع أدوية' &&
+              _isCashMethod(v.paymentMethod))
+          .toList();
+      final totalVendorPayments = cashVendorList.fold<double>(0.0, (acc, v) => acc + v.amount);
+
+      // خصم المشتريات النقدية المباشرة (غير توريد المخزون التلقائي وبدون تكرار الدفعات اللاحقة)
+      final purchases = await db.select(db.purchases).get();
+      final directCashPurchases = purchases
+          .where((p) =>
+              inWindow(p.createdAt) &&
+              !(p.supplierInvoiceRef ?? '').trim().startsWith('توريد ') &&
+              p.paidAmount > 0 &&
+              _isCashMethod(p.paymentMethod))
+          .toList()
+        ..sort((a, b) => a.createdAt.compareTo(b.createdAt));
+
+      double totalDirectPurchases = 0.0;
+      final remainingVpBySupplier = <int, double>{};
+      for (final p in directCashPurchases) {
+        remainingVpBySupplier.putIfAbsent(
+          p.supplierId,
+          () => cashVendorList
+              .where((v) => v.supplierId == p.supplierId && !v.createdAt.isBefore(p.createdAt))
+              .fold<double>(0.0, (s, v) => s + v.amount),
+        );
+        final remVp = remainingVpBySupplier[p.supplierId] ?? 0.0;
+        final absorbed = remVp < p.paidAmount ? remVp : p.paidAmount;
+        remainingVpBySupplier[p.supplierId] = remVp - absorbed;
+        totalDirectPurchases += (p.paidAmount - absorbed);
+      }
 
       final returns = await db.select(db.returns).get();
-      final totalReturns = returns.fold<double>(0.0, (acc, r) => acc + r.totalAmount);
+      final totalCashSaleReturns = returns
+          .where((r) =>
+              r.saleId != null &&
+              inWindow(r.createdAt) &&
+              (r.settlementMethod == 'refund' || r.settlementMethod == 'نقدي') &&
+              _isCashMethod(r.paymentMethod))
+          .fold<double>(0.0, (acc, r) => acc + r.totalAmount);
 
-      final netDrawer = cashSales - totalExpenses - totalVendorPayments - totalReturns;
+      final totalCashVendorReturns = returns
+          .where((r) =>
+              r.purchaseId != null &&
+              inWindow(r.createdAt) &&
+              r.settlementMethod == 'refund' &&
+              _isCashMethod(r.paymentMethod))
+          .fold<double>(0.0, (acc, r) => acc + r.totalAmount);
+
+      final prRows = await db.select(db.purchaseReturns).get();
+      final totalCashLegacyVendorReturns = prRows
+          .where((pr) => inWindow(pr.createdAt) && _isCashMethod(pr.paymentMethod))
+          .fold<double>(0.0, (acc, pr) => acc + pr.totalAmount);
+
+      final netDrawer = baseCash +
+          cashSales +
+          cashCustPayments +
+          totalCashVendorReturns +
+          totalCashLegacyVendorReturns -
+          totalExpenses -
+          totalVendorPayments -
+          totalDirectPurchases -
+          totalCashSaleReturns;
       return netDrawer > 0 ? netDrawer : 0.0;
     } catch (e) {
       debugPrint('Error calculating drawer balance: $e');
@@ -326,6 +422,7 @@ class ShiftManagerService {
       await _recordOpeningVarianceAdjustment(shift);
     }
 
+    CloudSyncService.scheduleSync(reason: 'shift_start_${shift.id}');
     return shift;
   }
 
@@ -353,14 +450,29 @@ class ShiftManagerService {
 
   static Future<LiveShiftStats> calculateLiveShiftStats({DateTime? shiftStartOverride}) async {
     final active = activeShiftNotifier.value ?? await getActiveShift();
-    final start = shiftStartOverride ?? active?.startTime ?? DateTime(DateTime.now().year, DateTime.now().month, DateTime.now().day, 0, 0);
-    final now = DateTime.now();
-
     final db = sl<AppDatabase>();
 
-    // 1. المبيعات
+    DayClosingRow? lastClosing;
+    if (shiftStartOverride == null && active == null) {
+      lastClosing = await (db.select(db.dayClosings)
+            ..orderBy([(d) => drift.OrderingTerm.desc(d.createdAt)])
+            ..limit(1))
+          .getSingleOrNull();
+    }
+
+    final start = shiftStartOverride ??
+        active?.startTime ??
+        lastClosing?.createdAt ??
+        DateTime(DateTime.now().year, DateTime.now().month, DateTime.now().day, 0, 0);
+    final now = DateTime.now();
+
+    // 1. المبيعات (تشمل المكتملة والمسترجعة جزئياً/كلياً لأن المرتجع يُحسب منفصلاً، وتستثني الملغاة)
     final sales = await (db.select(db.sales)
-          ..where((s) => s.createdAt.isBiggerOrEqualValue(start) & s.createdAt.isSmallerOrEqualValue(now) & s.status.equals('completed')))
+          ..where((s) =>
+              s.createdAt.isBiggerOrEqualValue(start) &
+              s.createdAt.isSmallerOrEqualValue(now) &
+              s.status.equals('cancelled').not() &
+              s.status.equals('void').not()))
         .get();
 
     int salesCount = sales.length;
@@ -372,7 +484,7 @@ class ShiftManagerService {
     for (final s in sales) {
       totalSales += s.totalAmount;
       final method = s.paymentMethod.toLowerCase();
-      if (method == 'cash' || method == 'نقدي') {
+      if (_isCashMethod(method)) {
         cashSales += s.totalAmount;
       } else if (method == 'debt' || method == 'آجل' || method == 'credit') {
         creditSales += s.totalAmount;
@@ -381,29 +493,97 @@ class ShiftManagerService {
       }
     }
 
-    // 2. المرتجعات
-    final returns = await (db.select(db.returns)
+    // 2. المرتجعات (نُميّز بين إجمالي مرتجعات المبيعات والمسترد نقداً فعلياً من الدرج)
+    final allReturns = await (db.select(db.returns)
           ..where((r) => r.createdAt.isBiggerOrEqualValue(start) & r.createdAt.isSmallerOrEqualValue(now)))
         .get();
-    double totalReturns = returns.fold<double>(0.0, (acc, r) => acc + r.totalAmount);
+    final totalReturns = allReturns
+        .where((r) => r.saleId != null)
+        .fold<double>(0.0, (acc, r) => acc + r.totalAmount);
+    final cashSaleReturns = allReturns
+        .where((r) =>
+            r.saleId != null &&
+            (r.settlementMethod == 'refund' || r.settlementMethod == 'نقدي') &&
+            _isCashMethod(r.paymentMethod))
+        .fold<double>(0.0, (acc, r) => acc + r.totalAmount);
+    final cashVendorReturns = allReturns
+        .where((r) =>
+            r.purchaseId != null &&
+            r.settlementMethod == 'refund' &&
+            _isCashMethod(r.paymentMethod))
+        .fold<double>(0.0, (acc, r) => acc + r.totalAmount);
 
-    // 3. المصروفات والسحبيات
+    final prRows = await (db.select(db.purchaseReturns)
+          ..where((pr) => pr.createdAt.isBiggerOrEqualValue(start) & pr.createdAt.isSmallerOrEqualValue(now)))
+        .get();
+    final cashLegacyVendorReturns = prRows
+        .where((pr) => _isCashMethod(pr.paymentMethod))
+        .fold<double>(0.0, (acc, pr) => acc + pr.totalAmount);
+    final totalCashVendorReturns = cashVendorReturns + cashLegacyVendorReturns;
+
+    // 3. تحصيلات ديون العملاء النقدية في هذه الوردية
+    final custPayments = await (db.select(db.customerPayments)
+          ..where((c) => c.createdAt.isBiggerOrEqualValue(start) & c.createdAt.isSmallerOrEqualValue(now)))
+        .get();
+    final cashCustPayments = custPayments
+        .where((c) => _isCashMethod(c.paymentMethod))
+        .fold<double>(0.0, (acc, c) => acc + c.amount);
+
+    // 4. المصروفات النقدية التشغيلية (باستثناء تسوية عجز الافتتاح التي حُسمت بالفعل من الرصيد المعدود)
     final expenses = await (db.select(db.expenses)
           ..where((e) => e.createdAt.isBiggerOrEqualValue(start) & e.createdAt.isSmallerOrEqualValue(now)))
         .get();
-    double totalExpenses = expenses.fold<double>(0.0, (acc, e) => acc + e.amount);
+    final totalExpenses = expenses
+        .where((e) => e.category != 'فوارق وتسويات افتتاحية' && _isCashMethod(e.paymentMethod))
+        .fold<double>(0.0, (acc, e) => acc + e.amount);
 
-    // 4. دفعات الموردين النقدية
+    // 5. دفعات الموردين النقدية ومشتريات الفواتير النقدية المباشرة (بدون تكرار)
     final vendorPayments = await (db.select(db.vendorPayments)
           ..where((v) => v.createdAt.isBiggerOrEqualValue(start) & v.createdAt.isSmallerOrEqualValue(now)))
         .get();
-    double totalVendorPayments = vendorPayments.fold<double>(0.0, (acc, v) => acc + v.amount);
+    final cashVendorList = vendorPayments
+        .where((v) => v.paymentMethod != 'مرتجع أدوية' && _isCashMethod(v.paymentMethod))
+        .toList();
+    final totalVendorPayments = cashVendorList.fold<double>(0.0, (acc, v) => acc + v.amount);
 
-    // 5. النقد المتوقع في الدرج
-    final openingCash = active?.countedOpeningCash ?? 0.0;
-    final expectedCashInDrawer = openingCash + cashSales - totalExpenses - totalVendorPayments - totalReturns;
+    final purchases = await (db.select(db.purchases)
+          ..where((p) => p.createdAt.isBiggerOrEqualValue(start) & p.createdAt.isSmallerOrEqualValue(now)))
+        .get();
+    final directCashPurchases = purchases
+        .where((p) =>
+            !(p.supplierInvoiceRef ?? '').trim().startsWith('توريد ') &&
+            p.paidAmount > 0 &&
+            _isCashMethod(p.paymentMethod))
+        .toList()
+      ..sort((a, b) => a.createdAt.compareTo(b.createdAt));
 
-    // 6. أكثر الأدوية مبيعاً في هذه الوردية
+    double totalDirectCashPurchases = 0.0;
+    final remainingVpBySupplier = <int, double>{};
+    for (final p in directCashPurchases) {
+      remainingVpBySupplier.putIfAbsent(
+        p.supplierId,
+        () => cashVendorList
+            .where((v) => v.supplierId == p.supplierId && !v.createdAt.isBefore(p.createdAt))
+            .fold<double>(0.0, (s, v) => s + v.amount),
+      );
+      final remVp = remainingVpBySupplier[p.supplierId] ?? 0.0;
+      final absorbed = remVp < p.paidAmount ? remVp : p.paidAmount;
+      remainingVpBySupplier[p.supplierId] = remVp - absorbed;
+      totalDirectCashPurchases += (p.paidAmount - absorbed);
+    }
+
+    // 6. النقد المتوقع في الدرج
+    final openingCash = active?.countedOpeningCash ?? lastClosing?.cashInDrawer ?? 0.0;
+    final expectedCashInDrawer = openingCash +
+        cashSales +
+        cashCustPayments +
+        totalCashVendorReturns -
+        totalExpenses -
+        totalVendorPayments -
+        totalDirectCashPurchases -
+        cashSaleReturns;
+
+    // 7. أكثر الأدوية مبيعاً في هذه الوردية
     final saleIds = sales.map((s) => s.id).toList();
     final List<SaleItemRow> saleItems;
     if (saleIds.isNotEmpty) {
@@ -446,6 +626,10 @@ class ShiftManagerService {
       cardWalletSalesAmount: cardWalletSales,
       creditSalesAmount: creditSales,
       totalReturnsAmount: totalReturns,
+      cashReturnsAmount: cashSaleReturns,
+      cashCustomerPayments: cashCustPayments,
+      cashVendorReturns: totalCashVendorReturns,
+      cashPurchasesAmount: totalDirectCashPurchases,
       totalExpensesAmount: totalExpenses,
       totalVendorPaymentsAmount: totalVendorPayments,
       openingCash: openingCash,
@@ -483,8 +667,33 @@ class ShiftManagerService {
       voucherCreated = true;
     }
 
-    // 2. حفظ سجل الإغلاق في جدول DayClosings
+    // 2. حفظ سجل الإغلاق في جدول DayClosings بتكلفة حقيقية من الدفعات وصافي ربح حقيقي
     final stats = await calculateLiveShiftStats();
+    final soldCogsRow = await db.customSelect(
+      'SELECT IFNULL(SUM(si.quantity * IFNULL(b.purchase_price, IFNULL(m.purchase_price, 0))), 0) AS cogs '
+      'FROM sale_items si '
+      'JOIN sales s ON s.id = si.sale_id '
+      'LEFT JOIN batches b ON b.id = si.batch_id '
+      'LEFT JOIN medicines m ON m.id = si.medicine_id '
+      'WHERE s.status NOT IN (\'cancelled\', \'void\') AND s.created_at BETWEEN ? AND ?',
+      variables: [drift.Variable.withDateTime(stats.shiftStart), drift.Variable.withDateTime(stats.now)],
+      readsFrom: {db.saleItems, db.sales, db.batches, db.medicines},
+    ).getSingle();
+    final retCogsRow = await db.customSelect(
+      'SELECT IFNULL(SUM(ri.quantity * IFNULL(b.purchase_price, IFNULL(m.purchase_price, 0))), 0) AS ret_cogs '
+      'FROM return_items ri '
+      'JOIN returns r ON r.id = ri.return_id '
+      'LEFT JOIN sale_items si ON si.id = ri.original_sale_item_id '
+      'LEFT JOIN batches b ON b.id = si.batch_id '
+      'LEFT JOIN medicines m ON m.id = ri.medicine_id '
+      'WHERE r.sale_id IS NOT NULL AND r.created_at BETWEEN ? AND ?',
+      variables: [drift.Variable.withDateTime(stats.shiftStart), drift.Variable.withDateTime(stats.now)],
+      readsFrom: {db.returnItems, db.returns, db.saleItems, db.batches, db.medicines},
+    ).getSingle();
+    final realCogs = (soldCogsRow.read<double>('cogs') - retCogsRow.read<double>('ret_cogs')).clamp(0.0, double.infinity);
+    final realNetSales = stats.totalSalesAmount - stats.totalReturnsAmount;
+    final realNetProfit = realNetSales - realCogs - stats.totalExpensesAmount;
+
     await db.into(db.dayClosings).insert(
       DayClosingsCompanion.insert(
         date: DateTime.now(),
@@ -493,8 +702,8 @@ class ShiftManagerService {
         totalReturns: stats.totalReturnsAmount,
         totalExpenses: stats.totalExpensesAmount,
         totalVendorPayments: stats.totalVendorPaymentsAmount,
-        costOfGoodsSold: stats.totalSalesAmount * 0.75, // تقديري
-        netProfit: (stats.totalSalesAmount - (stats.totalSalesAmount * 0.75) - stats.totalExpensesAmount),
+        costOfGoodsSold: realCogs,
+        netProfit: realNetProfit,
         cashInDrawer: actualCountedCash,
       ),
     );
@@ -513,6 +722,7 @@ class ShiftManagerService {
     }
 
     activeShiftNotifier.value = null;
+    CloudSyncService.scheduleSync(reason: 'shift_close');
 
     return ShiftClosingResult(
       actualCountedCash: actualCountedCash,
@@ -551,6 +761,7 @@ class ShiftManagerService {
             category: 'فوارق وتسويات افتتاحية',
             amount: shift.openingVariance.abs(),
             notes: drift.Value('تسوية عجز رصيد افتتاح: ${shift.openingVarianceReason}'),
+            createdAt: drift.Value(shift.startTime.subtract(const Duration(seconds: 1))),
           ),
         );
       }
