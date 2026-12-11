@@ -420,6 +420,12 @@ class CloudSyncService {
 
         if (res != null && res.statusCode >= 200 && res.statusCode < 300) {
           syncedSalesCount = recentSales.length;
+          // حذف أي فواتير قديمة أو وهمية من السحابة لم تعد موجودة في قاعدة النظام المحلية
+          final realLocalIdsCsv = recentSales.map((s) => s.id).join(',');
+          await _safeDelete(
+            '$supabaseUrl/rest/v1/cloud_sales?pharmacy_id=eq.$pharmacyIntId&branch_id=eq.$branchIntId&local_sale_id=not.in.($realLocalIdsCsv)',
+            headers,
+          );
           try {
             final salesList = jsonDecode(res.body);
             if (salesList is List && salesList.isNotEmpty) {
@@ -534,6 +540,11 @@ class CloudSyncService {
           );
 
           if (purRes != null && purRes.statusCode >= 200 && purRes.statusCode < 300) {
+            final realPurIdsCsv = recentPurchases.map((p) => p.id).join(',');
+            await _safeDelete(
+              '$supabaseUrl/rest/v1/cloud_purchases?pharmacy_id=eq.$pharmacyIntId&branch_id=eq.$branchIntId&local_purchase_id=not.in.($realPurIdsCsv)',
+              headers,
+            );
             final pList = jsonDecode(purRes.body);
             if (pList is List && pList.isNotEmpty) {
               final cloudPurIds = <int>[];
@@ -627,7 +638,7 @@ class CloudSyncService {
             };
           }).toList();
 
-          await _safePost(
+          final retRes = await _safePost(
             '$supabaseUrl/rest/v1/cloud_returns',
             {
               ...headers,
@@ -635,6 +646,13 @@ class CloudSyncService {
             },
             retPayload,
           );
+          if (retRes != null && retRes.statusCode >= 200 && retRes.statusCode < 300) {
+            final realRetIdsCsv = recentReturns.map((r) => r.id).join(',');
+            await _safeDelete(
+              '$supabaseUrl/rest/v1/cloud_returns?pharmacy_id=eq.$pharmacyIntId&branch_id=eq.$branchIntId&local_return_id=not.in.($realRetIdsCsv)',
+              headers,
+            );
+          }
         }
       } catch (e) {
         debugPrint('[CloudSync] cloud_returns note: $e');
@@ -651,24 +669,22 @@ class CloudSyncService {
         if (b.quantity > 0) stockedMedIds.add(b.medicineId);
       }
 
-      // أيضاً جلب الأدوية المعدلة حديثاً أو الداخلة في آخر الفواتير
       final activeStockMeds = stockedMedIds.isEmpty
           ? <MedicineRow>[]
           : await (db.select(db.medicines)
                 ..where((m) => m.id.isIn(stockedMedIds.toList())))
               .get();
-      final recentEditedMeds = await (db.select(db.medicines)
-            ..orderBy([(m) => drift.OrderingTerm.desc(m.updatedAt)])
-            ..limit(200))
-          .get();
 
-      final medsToSyncMap = <int, MedicineRow>{
-        for (final m in activeStockMeds) m.id: m,
-        for (final m in recentEditedMeds) m.id: m,
-      };
-      final medsToSync = medsToSyncMap.values.toList();
+      final medsToSync = activeStockMeds;
 
       if (medsToSync.isNotEmpty) {
+        // حذف الأصناف القديمة غير المتوفرة في المخزون من cloud_medicines لضمان عرض المخزون الحقيقي فقط
+        final activeIdsCsv = medsToSync.map((m) => m.id).join(',');
+        await _safeDelete(
+          '$supabaseUrl/rest/v1/cloud_medicines?pharmacy_id=eq.$pharmacyIntId&local_id=not.in.($activeIdsCsv)',
+          headers,
+        );
+
         const chunkSize = 150;
         for (var i = 0; i < medsToSync.length; i += chunkSize) {
           final chunk = medsToSync.sublist(
@@ -700,7 +716,6 @@ class CloudSyncService {
               'company_name': m.companyId != null ? compMap[m.companyId] : null,
               'supplier_name': m.supplierId != null ? suppMap[m.supplierId] : null,
               'category_name': m.categoryId != null ? catMap[m.categoryId] : null,
-              'available_quantity': qtyByMed[m.id] ?? 0,
               'reorder_level': m.reorderLevel,
               'updated_at': m.updatedAt.toIso8601String(),
             };

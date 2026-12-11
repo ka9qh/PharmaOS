@@ -451,6 +451,34 @@ class CatalogDbService {
     return rows.map(CatalogCategoryRow.fromMap).toList();
   }
 
+  /// جلب بيانات الأدوية من الدليل المدمج باستخدام قائمة أرقام المعرفات (medicine_id)
+  static Future<Map<int, CatalogMedicineRow>> getMedicinesByIds(List<int> ids) async {
+    final cleanIds = ids.where((id) => id > 0).toSet().toList();
+    if (cleanIds.isEmpty) return {};
+    await ensureInitialized();
+    final db = _catalogDb;
+    if (db == null) return {};
+    final map = <int, CatalogMedicineRow>{};
+    const chunkSize = 200;
+    for (var i = 0; i < cleanIds.length; i += chunkSize) {
+      final chunk = cleanIds.sublist(
+        i,
+        i + chunkSize > cleanIds.length ? cleanIds.length : i + chunkSize,
+      );
+      final placeholders = List.filled(chunk.length, '?').join(',');
+      final rows = await db.query(
+        'catalog_medicines',
+        where: 'id IN ($placeholders)',
+        whereArgs: chunk,
+      );
+      for (final r in rows) {
+        final med = CatalogMedicineRow.fromMap(r);
+        map[med.id] = med;
+      }
+    }
+    return map;
+  }
+
   // ===================================================================
   // الكاش المحلي للبيانات السحابية عند ضعف أو انقطاع الإنترنت
   // ===================================================================

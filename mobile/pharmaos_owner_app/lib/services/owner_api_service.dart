@@ -233,7 +233,7 @@ class OwnerApiService {
     required OwnerConfig cfg,
     required String cacheKey,
     required String queryPath,
-    Duration timeout = const Duration(seconds: 9),
+    Duration timeout = const Duration(seconds: 14),
   }) async {
     final url = '${_baseUrl(cfg)}/rest/v1/$queryPath';
     try {
@@ -377,14 +377,14 @@ class OwnerApiService {
 
   static Future<List<CloudSaleItem>> fetchSaleItems(
     OwnerConfig cfg,
-    String invoiceNumber,
+    String saleId,
   ) async {
-    final encoded = Uri.encodeComponent(invoiceNumber);
+    final encoded = Uri.encodeComponent(saleId);
     final res = await _getListWithCache(
       cfg: cfg,
-      cacheKey: 'sale_items_${cfg.pharmacyId}_$invoiceNumber',
+      cacheKey: 'sale_items_${cfg.pharmacyId}_$saleId',
       queryPath:
-          'cloud_sale_items?pharmacy_id=eq.${cfg.pharmacyId}&invoice_number=eq.$encoded&order=id.asc',
+          'cloud_sale_items?pharmacy_id=eq.${cfg.pharmacyId}&sale_id=eq.$encoded&order=id.asc',
     );
     return res.rows.map(CloudSaleItem.fromJson).toList();
   }
@@ -404,14 +404,14 @@ class OwnerApiService {
 
   static Future<List<CloudPurchaseItem>> fetchPurchaseItems(
     OwnerConfig cfg,
-    String purchaseNumber,
+    String purchaseId,
   ) async {
-    final encoded = Uri.encodeComponent(purchaseNumber);
+    final encoded = Uri.encodeComponent(purchaseId);
     final res = await _getListWithCache(
       cfg: cfg,
-      cacheKey: 'purchase_items_${cfg.pharmacyId}_$purchaseNumber',
+      cacheKey: 'purchase_items_${cfg.pharmacyId}_$purchaseId',
       queryPath:
-          'cloud_purchase_items?pharmacy_id=eq.${cfg.pharmacyId}&purchase_number=eq.$encoded&order=id.asc',
+          'cloud_purchase_items?pharmacy_id=eq.${cfg.pharmacyId}&purchase_id=eq.$encoded&order=id.asc',
     );
     return res.rows.map(CloudPurchaseItem.fromJson).toList();
   }
@@ -430,19 +430,112 @@ class OwnerApiService {
   }
 
   // =====================================================================
-  // 3. المخزون المتوفر والدفعات والأدوية
+  // 3. المخزون المتوفر والدفعات والأدوية (مطابق 100% للمخزون الحقيقي بالنظام)
   // =====================================================================
   static Future<List<CloudMedicine>> fetchMedicinesLive(
     OwnerConfig cfg, {
     int limit = 800,
   }) async {
-    final res = await _getListWithCache(
-      cfg: cfg,
-      cacheKey: 'medicines_live_${cfg.pharmacyId}_${_scopeCacheTag()}',
-      queryPath:
-          'cloud_medicines?pharmacy_id=eq.${cfg.pharmacyId}${_branchFilter()}&order=available_quantity.desc,id.asc&limit=$limit',
-    );
-    return res.rows.map(CloudMedicine.fromJson).toList();
+    final results = await Future.wait([
+      _getListWithCache(
+        cfg: cfg,
+        cacheKey: 'medicines_live_${cfg.pharmacyId}',
+        queryPath:
+            'cloud_medicines?pharmacy_id=eq.${cfg.pharmacyId}&order=updated_at.desc&limit=$limit',
+      ),
+      _getListWithCache(
+        cfg: cfg,
+        cacheKey: 'batches_${cfg.pharmacyId}_${_scopeCacheTag()}',
+        queryPath:
+            'cloud_batches?pharmacy_id=eq.${cfg.pharmacyId}${_branchFilter()}&quantity=gt.0&order=expiry_date.asc&limit=500',
+      ),
+    ]);
+
+    final cloudMedsList = results[0].rows.map(CloudMedicine.fromJson).toList();
+    final cloudMedByLocalId = <int, CloudMedicine>{
+      for (final m in cloudMedsList)
+        if (m.localId > 0) m.localId: m,
+    };
+
+    // تجميع الكميات الفعلية من جدول الدفعات الحقيقي cloud_batches
+    final qtyByMedId = <int, int>{};
+    final purchaseByMedId = <int, double>{};
+    final sellingByMedId = <int, double>{};
+    for (final row in results[1].rows) {
+      final mid = (row['medicine_id'] as num?)?.toInt() ?? 0;
+      final qty = (row['quantity'] as num?)?.toInt() ?? 0;
+      if (mid <= 0 || qty <= 0) continue;
+      qtyByMedId[mid] = (qtyByMedId[mid] ?? 0) + qty;
+      final pPrice = (row['purchase_price'] as num?)?.toDouble() ?? 0.0;
+      final sPrice = (row['selling_price'] as num?)?.toDouble() ?? 0.0;
+      if (pPrice > 0) purchaseByMedId[mid] = pPrice;
+      if (sPrice > 0) sellingByMedId[mid] = sPrice;
+    }
+
+    if (qtyByMedId.isEmpty) {
+      // لا يوجد مخزون فعلي متوفر في الدفعات
+      return <CloudMedicine>[];
+    }
+
+    final catalogMap = await CatalogDbService.getMedicinesByIds(qtyByMedId.keys.toList());
+    final stocked = <CloudMedicine>[];
+
+    for (final entry in qtyByMedId.entries) {
+      final mid = entry.key;
+      final totalQty = entry.value;
+      final cm = cloudMedByLocalId[mid];
+      final cat = catalogMap[mid];
+
+      final nameAr = (cm?.nameAr.trim().isNotEmpty == true)
+          ? cm!.nameAr
+          : (cat?.nameAr.trim().isNotEmpty == true ? cat!.nameAr : 'دواء #$mid');
+      final nameEn = (cm?.nameEn.trim().isNotEmpty == true)
+          ? cm!.nameEn
+          : (cat?.nameEn ?? '');
+      final nameSci = (cm?.nameScientific.trim().isNotEmpty == true)
+          ? cm!.nameScientific
+          : (cat?.nameScientific ?? '');
+      final barcode = (cm?.barcode.trim().isNotEmpty == true)
+          ? cm!.barcode
+          : (cat?.barcode ?? '');
+
+      stocked.add(CloudMedicine(
+        id: cm?.id ?? '$mid',
+        localId: mid,
+        barcode: barcode,
+        nameAr: nameAr,
+        nameEn: nameEn,
+        nameScientific: nameSci,
+        medicineType: cm?.medicineType ?? cat?.medicineType ?? 'أدوية أخرى',
+        categoryName: cm?.categoryName ?? cat?.categoryName ?? '',
+        companyName: cm?.companyName ?? cat?.companyName ?? '',
+        supplierName: cm?.supplierName ?? cat?.supplierName ?? '',
+        sellingPrice: (cm != null && cm.sellingPrice > 0)
+            ? cm.sellingPrice
+            : (sellingByMedId[mid] ?? cat?.sellingPrice ?? 0.0),
+        purchasePrice: (cm != null && cm.purchasePrice > 0)
+            ? cm.purchasePrice
+            : (purchaseByMedId[mid] ?? cat?.purchasePrice ?? 0.0),
+        qtyPerStrip: cm?.qtyPerStrip ?? cat?.qtyPerStrip ?? 1,
+        stripSellingPrice: cm?.stripSellingPrice ?? cat?.stripSellingPrice ?? 0.0,
+        stripPurchasePrice: cm?.stripPurchasePrice ?? 0.0,
+        qtyPerPack: cm?.qtyPerPack ?? cat?.qtyPerPack ?? 1,
+        packSellingPrice: cm?.packSellingPrice ?? cat?.packSellingPrice ?? 0.0,
+        packPurchasePrice: cm?.packPurchasePrice ?? 0.0,
+        qtyPerCarton: cm?.qtyPerCarton ?? 1,
+        cartonSellingPrice: cm?.cartonSellingPrice ?? 0.0,
+        cartonPurchasePrice: cm?.cartonPurchasePrice ?? 0.0,
+        availableQuantity: totalQty,
+        reorderLevel: cm?.reorderLevel ?? 10,
+        unit: cm?.unit ?? 'علبة',
+        reserveField1: cm?.reserveField1,
+        reserveField2: cm?.reserveField2,
+        reserveField3: cm?.reserveField3,
+      ));
+    }
+
+    stocked.sort((a, b) => b.availableQuantity.compareTo(a.availableQuantity));
+    return stocked;
   }
 
   static Future<List<CloudBatch>> fetchBatches(
@@ -455,7 +548,36 @@ class OwnerApiService {
       queryPath:
           'cloud_batches?pharmacy_id=eq.${cfg.pharmacyId}${_branchFilter()}&quantity=gt.0&order=expiry_date.asc&limit=$limit',
     );
-    return res.rows.map(CloudBatch.fromJson).toList();
+    final rawBatches = res.rows.map(CloudBatch.fromJson).toList();
+    if (rawBatches.isEmpty) return rawBatches;
+
+    // ربط أرقام الأدوية بأسمائها الحقيقية من الدليل المدمج حتى لا يظهر "صنف" أبداً
+    final missingIds = rawBatches
+        .where((b) => b.medicineId > 0 && (b.medicineName.isEmpty || b.medicineName == 'صنف'))
+        .map((b) => b.medicineId)
+        .toSet()
+        .toList();
+    if (missingIds.isEmpty) return rawBatches;
+
+    final catalogMap = await CatalogDbService.getMedicinesByIds(missingIds);
+    return rawBatches.map((b) {
+      final cat = catalogMap[b.medicineId];
+      if (cat == null) return b;
+      return CloudBatch(
+        id: b.id,
+        localId: b.localId,
+        medicineId: b.medicineId,
+        medicineName: (b.medicineName.isNotEmpty && b.medicineName != 'صنف')
+            ? b.medicineName
+            : (cat.nameAr.isNotEmpty ? cat.nameAr : cat.nameEn),
+        barcode: b.barcode.isNotEmpty ? b.barcode : cat.barcode,
+        batchNumber: b.batchNumber,
+        expiryDate: b.expiryDate,
+        quantity: b.quantity,
+        purchasePrice: b.purchasePrice,
+        sellingPrice: b.sellingPrice > 0 ? b.sellingPrice : cat.sellingPrice,
+      );
+    }).toList();
   }
 
   // =====================================================================
@@ -464,9 +586,9 @@ class OwnerApiService {
   static Future<List<CloudSupplier>> fetchSuppliers(OwnerConfig cfg) async {
     final res = await _getListWithCache(
       cfg: cfg,
-      cacheKey: 'suppliers_${cfg.pharmacyId}_${_scopeCacheTag()}',
+      cacheKey: 'suppliers_${cfg.pharmacyId}',
       queryPath:
-          'cloud_suppliers?pharmacy_id=eq.${cfg.pharmacyId}${_branchFilter()}&order=total_debt.desc',
+          'cloud_suppliers?pharmacy_id=eq.${cfg.pharmacyId}&order=balance.desc',
     );
     return res.rows.map(CloudSupplier.fromJson).toList();
   }
@@ -474,9 +596,9 @@ class OwnerApiService {
   static Future<List<CloudCustomer>> fetchCustomers(OwnerConfig cfg) async {
     final res = await _getListWithCache(
       cfg: cfg,
-      cacheKey: 'customers_${cfg.pharmacyId}_${_scopeCacheTag()}',
+      cacheKey: 'customers_${cfg.pharmacyId}',
       queryPath:
-          'cloud_customers?pharmacy_id=eq.${cfg.pharmacyId}${_branchFilter()}&order=total_debt.desc',
+          'cloud_customers?pharmacy_id=eq.${cfg.pharmacyId}&order=current_balance.desc',
     );
     return res.rows.map(CloudCustomer.fromJson).toList();
   }

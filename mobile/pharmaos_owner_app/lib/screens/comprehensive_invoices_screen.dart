@@ -70,7 +70,7 @@ class _ComprehensiveInvoicesScreenState
   }
 
   Future<void> _showSaleDetails(CloudSale sale) async {
-    final items = await OwnerApiService.fetchSaleItems(widget.config, sale.invoiceNumber);
+    final items = await OwnerApiService.fetchSaleItems(widget.config, sale.id);
     if (!mounted) return;
     showModalBottomSheet(
       context: context,
@@ -139,7 +139,7 @@ class _ComprehensiveInvoicesScreenState
   }
 
   Future<void> _showPurchaseDetails(CloudPurchase p) async {
-    final items = await OwnerApiService.fetchPurchaseItems(widget.config, p.purchaseNumber);
+    final items = await OwnerApiService.fetchPurchaseItems(widget.config, p.id);
     if (!mounted) return;
     showModalBottomSheet(
       context: context,

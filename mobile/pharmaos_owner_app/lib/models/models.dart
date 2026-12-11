@@ -262,14 +262,22 @@ class CloudReturn {
   });
 
   factory CloudReturn.fromJson(Map<String, dynamic> json) {
+    final rawType = json['return_type']?.toString() ?? 'customer_return';
+    final displayType = rawType == 'customer_return'
+        ? 'مرتجع عميل'
+        : (rawType == 'vendor_return' ? 'مرتجع مورد' : rawType);
     return CloudReturn(
       id: json['id']?.toString() ?? '',
-      localId: (json['local_id'] as num?)?.toInt() ?? 0,
-      returnType: json['return_type']?.toString() ?? 'مرتجع عميل',
-      referenceNumber: json['reference_number']?.toString() ?? '-',
+      localId: (json['local_return_id'] as num?)?.toInt() ??
+          (json['local_id'] as num?)?.toInt() ??
+          0,
+      returnType: displayType,
+      referenceNumber: json['return_number']?.toString() ??
+          json['reference_number']?.toString() ??
+          '-',
       customerOrSupplier: json['customer_or_supplier']?.toString() ?? '-',
-      medicineName: json['medicine_name']?.toString() ?? 'صنف',
-      quantity: (json['quantity'] as num?)?.toInt() ?? 0,
+      medicineName: json['medicine_name']?.toString() ?? 'فاتورة مرتجع',
+      quantity: (json['quantity'] as num?)?.toInt() ?? 1,
       totalAmount: (json['total_amount'] as num?)?.toDouble() ?? 0.0,
       settlementMethod: json['settlement_method']?.toString() ?? 'refund',
       paymentMethod: json['payment_method']?.toString() ?? 'نقدي',
@@ -450,10 +458,14 @@ class CloudSupplier {
       localId: (json['local_id'] as num?)?.toInt() ?? 0,
       name: json['name']?.toString() ?? 'مورد',
       phone: json['phone']?.toString() ?? '',
-      totalDebt: (json['total_debt'] as num?)?.toDouble() ?? 0.0,
+      totalDebt: (json['total_debt'] as num?)?.toDouble() ??
+          (json['balance'] as num?)?.toDouble() ??
+          0.0,
       totalPurchases: (json['total_purchases'] as num?)?.toDouble() ?? 0.0,
       totalPaid: (json['total_paid'] as num?)?.toDouble() ?? 0.0,
-      representedCompanies: json['represented_companies']?.toString() ?? '',
+      representedCompanies: json['represented_companies']?.toString() ??
+          json['company_name']?.toString() ??
+          '',
       notes: json['notes']?.toString() ?? '',
     );
   }
@@ -482,7 +494,9 @@ class CloudCustomer {
       localId: (json['local_id'] as num?)?.toInt() ?? 0,
       name: json['name']?.toString() ?? 'عميل',
       phone: json['phone']?.toString() ?? '',
-      totalDebt: (json['total_debt'] as num?)?.toDouble() ?? 0.0,
+      totalDebt: (json['total_debt'] as num?)?.toDouble() ??
+          (json['current_balance'] as num?)?.toDouble() ??
+          0.0,
       notes: json['notes']?.toString() ?? '',
     );
   }
