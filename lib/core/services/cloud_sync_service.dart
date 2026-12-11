@@ -505,108 +505,100 @@ class CloudSyncService {
       }
 
       // ============================================================
-      // 3. مزامنة فواتير المشتريات في جدولها المستقل (cloud_purchases + items)
+      // 3. مزامنة فواتير المشتريات وبنودها بدقة (cloud_purchases + cloud_purchase_items)
       // ============================================================
       try {
         final recentPurchases = await (db.select(db.purchases)
               ..orderBy([(p) => drift.OrderingTerm.desc(p.createdAt)])
-              ..limit(100))
+              ..limit(150))
             .get();
+
+        // تنظيف فواتير المشتريات وبنودها لهذا الفرع لمنع أي بيانات قديمة أو وهمية
+        await _safeDelete(
+          '$supabaseUrl/rest/v1/cloud_purchases?pharmacy_id=eq.$pharmacyIntId&branch_id=eq.$branchIntId',
+          headers,
+        );
+
         if (recentPurchases.isNotEmpty) {
+          final purIds = recentPurchases.map((p) => p.id).toList();
+          final allLocalPurItems = await (db.select(db.purchaseItems)
+                ..where((i) => i.purchaseId.isIn(purIds)))
+              .get();
+
+          final itemsByPurId = <int, List<PurchaseItemRow>>{};
+          final purMedIds = <int>{};
+          for (final pi in allLocalPurItems) {
+            itemsByPurId.putIfAbsent(pi.purchaseId, () => []).add(pi);
+            purMedIds.add(pi.medicineId);
+          }
+
+          final purMedsLookup = purMedIds.isEmpty
+              ? <int, MedicineRow>{}
+              : {
+                  for (final m in await (db.select(db.medicines)
+                        ..where((m) => m.id.isIn(purMedIds.toList())))
+                      .get())
+                    m.id: m
+                };
+
           final purPayload = recentPurchases.map((p) {
+            final rem = (p.totalAmount - p.paidAmount) < 0
+                ? 0.0
+                : (p.totalAmount - p.paidAmount);
             return {
               'pharmacy_id': pharmacyIntId,
               'branch_id': branchIntId,
-              'local_purchase_id': p.id,
               'purchase_number': p.purchaseNumber,
-              'supplier_invoice_ref': p.supplierInvoiceRef,
+              'supplier_id': p.supplierId,
               'supplier_name': suppMap[p.supplierId] ?? 'مورد #${p.supplierId}',
-              'sub_total': p.subTotal,
-              'tax_amount': p.taxAmount,
+              'supplier_invoice_ref': p.supplierInvoiceRef ?? '-',
               'total_amount': p.totalAmount,
               'paid_amount': p.paidAmount,
-              'payment_method': p.paymentMethod,
+              'remaining_amount': rem,
+              'items_count': (itemsByPurId[p.id] ?? const []).length,
+              'status': rem <= 0.01 ? 'paid' : 'partial',
+              'notes': p.paymentMethod,
               'created_at': p.createdAt.toIso8601String(),
             };
           }).toList();
 
           final purRes = await _safePost(
             '$supabaseUrl/rest/v1/cloud_purchases',
-            {
-              ...headers,
-              'Prefer': 'resolution=merge-duplicates,return=representation',
-            },
+            headers,
             purPayload,
           );
 
           if (purRes != null && purRes.statusCode >= 200 && purRes.statusCode < 300) {
-            final realPurIdsCsv = recentPurchases.map((p) => p.id).join(',');
+            final purNumById = {for (final p in recentPurchases) p.id: p.purchaseNumber};
+            final allPurItems = <Map<String, dynamic>>[];
+
+            for (final pi in allLocalPurItems) {
+              final med = purMedsLookup[pi.medicineId];
+              final purNum = purNumById[pi.purchaseId] ?? 'PUR-${pi.purchaseId}';
+              allPurItems.add({
+                'pharmacy_id': pharmacyIntId,
+                'purchase_number': purNum,
+                'medicine_id': pi.medicineId,
+                'medicine_name': med?.nameAr ?? 'صنف #${pi.medicineId}',
+                'batch_number': pi.batchId != null ? 'B-${pi.batchId}' : '-',
+                'expiry_date': '-',
+                'quantity': pi.selectedQuantity ?? pi.quantity,
+                'unit_cost': pi.unitCost,
+                'selling_price': med?.sellingPrice ?? 0.0,
+                'total_cost': pi.total > 0 ? pi.total : pi.subtotal,
+              });
+            }
+
             await _safeDelete(
-              '$supabaseUrl/rest/v1/cloud_purchases?pharmacy_id=eq.$pharmacyIntId&branch_id=eq.$branchIntId&local_purchase_id=not.in.($realPurIdsCsv)',
+              '$supabaseUrl/rest/v1/cloud_purchase_items?pharmacy_id=eq.$pharmacyIntId',
               headers,
             );
-            final pList = jsonDecode(purRes.body);
-            if (pList is List && pList.isNotEmpty) {
-              final cloudPurIds = <int>[];
-              final allPurItems = <Map<String, dynamic>>[];
-              final purMedIds = <int>{};
-
-              for (final pr in pList) {
-                if (pr['id'] is int && pr['local_purchase_id'] is int) {
-                  cloudPurIds.add(pr['id'] as int);
-                  final piList = await (db.select(db.purchaseItems)
-                        ..where((i) => i.purchaseId.equals(pr['local_purchase_id'] as int)))
-                      .get();
-                  for (final pi in piList) {
-                    purMedIds.add(pi.medicineId);
-                  }
-                }
-              }
-
-              final purMedsLookup = purMedIds.isEmpty
-                  ? <int, MedicineRow>{}
-                  : {
-                      for (final m in await (db.select(db.medicines)
-                            ..where((m) => m.id.isIn(purMedIds.toList())))
-                          .get())
-                        m.id: m
-                    };
-
-              for (final pr in pList) {
-                final cPurId = pr['id'];
-                final lPurId = pr['local_purchase_id'];
-                if (cPurId is int && lPurId is int) {
-                  final piList = await (db.select(db.purchaseItems)
-                        ..where((i) => i.purchaseId.equals(lPurId)))
-                      .get();
-                  for (final pi in piList) {
-                    final med = purMedsLookup[pi.medicineId];
-                    allPurItems.add({
-                      'pharmacy_id': pharmacyIntId,
-                      'purchase_id': cPurId,
-                      'medicine_name': med?.nameAr ?? 'صنف #${pi.medicineId}',
-                      'quantity': pi.selectedQuantity ?? pi.quantity,
-                      'unit_cost': pi.unitCost,
-                      'total_cost': pi.total > 0 ? pi.total : pi.subtotal,
-                      'unit_name': pi.unitName ?? 'عبوة',
-                    });
-                  }
-                }
-              }
-
-              if (cloudPurIds.isNotEmpty) {
-                await _safeDelete(
-                  '$supabaseUrl/rest/v1/cloud_purchase_items?pharmacy_id=eq.$pharmacyIntId&purchase_id=in.(${cloudPurIds.join(',')})',
-                  headers,
-                );
-              }
-              if (allPurItems.isNotEmpty) {
-                await _safePost(
-                  '$supabaseUrl/rest/v1/cloud_purchase_items',
-                  headers,
-                  allPurItems,
-                );
-              }
+            if (allPurItems.isNotEmpty) {
+              await _safePost(
+                '$supabaseUrl/rest/v1/cloud_purchase_items',
+                headers,
+                allPurItems,
+              );
             }
           }
         }
@@ -615,44 +607,71 @@ class CloudSyncService {
       }
 
       // ============================================================
-      // 4. مزامنة المرتجعات (cloud_returns + items)
+      // 4. مزامنة المرتجعات الحقيقية بدقة (cloud_returns)
       // ============================================================
       try {
         final recentReturns = await (db.select(db.returns)
               ..orderBy([(r) => drift.OrderingTerm.desc(r.createdAt)])
-              ..limit(100))
+              ..limit(150))
             .get();
+
+        await _safeDelete(
+          '$supabaseUrl/rest/v1/cloud_returns?pharmacy_id=eq.$pharmacyIntId&branch_id=eq.$branchIntId',
+          headers,
+        );
+
         if (recentReturns.isNotEmpty) {
+          final retIds = recentReturns.map((r) => r.id).toList();
+          final allRetItems = await (db.select(db.returnItems)
+                ..where((i) => i.returnId.isIn(retIds)))
+              .get();
+          final retItemsByRetId = <int, List<ReturnItemRow>>{};
+          final retMedIds = <int>{};
+          for (final ri in allRetItems) {
+            retItemsByRetId.putIfAbsent(ri.returnId, () => []).add(ri);
+            retMedIds.add(ri.medicineId);
+          }
+
+          final retMedsLookup = retMedIds.isEmpty
+              ? <int, MedicineRow>{}
+              : {
+                  for (final m in await (db.select(db.medicines)
+                        ..where((m) => m.id.isIn(retMedIds.toList())))
+                      .get())
+                    m.id: m
+                };
+
           final retPayload = recentReturns.map((r) {
+            final items = retItemsByRetId[r.id] ?? const [];
+            final firstMedName = items.isNotEmpty
+                ? (retMedsLookup[items.first.medicineId]?.nameAr ?? 'صنف #${items.first.medicineId}')
+                : 'مرتجع';
+            final medSummary = items.length > 1
+                ? '$firstMedName (+${items.length - 1})'
+                : firstMedName;
+            final totalQty = items.fold<int>(0, (s, x) => s + x.quantity);
             return {
               'pharmacy_id': pharmacyIntId,
               'branch_id': branchIntId,
-              'local_return_id': r.id,
-              'return_number': 'RET-${r.id.toString().padLeft(4, '0')}',
-              'return_type': r.saleId != null ? 'customer_return' : 'vendor_return',
+              'local_id': r.id,
+              'reference_number': 'RET-${r.id.toString().padLeft(4, '0')}',
+              'return_type': r.saleId != null ? 'مرتجع عميل' : 'مرتجع مورد',
+              'customer_or_supplier': r.saleId != null ? 'عميل' : 'مورد',
+              'medicine_name': medSummary,
+              'quantity': totalQty > 0 ? totalQty : 1,
               'total_amount': r.totalAmount,
               'settlement_method': r.settlementMethod,
               'payment_method': r.paymentMethod,
-              'reason': r.reason,
+              'reason': r.reason ?? '',
               'created_at': r.createdAt.toIso8601String(),
             };
           }).toList();
 
-          final retRes = await _safePost(
+          await _safePost(
             '$supabaseUrl/rest/v1/cloud_returns',
-            {
-              ...headers,
-              'Prefer': 'resolution=merge-duplicates',
-            },
+            headers,
             retPayload,
           );
-          if (retRes != null && retRes.statusCode >= 200 && retRes.statusCode < 300) {
-            final realRetIdsCsv = recentReturns.map((r) => r.id).join(',');
-            await _safeDelete(
-              '$supabaseUrl/rest/v1/cloud_returns?pharmacy_id=eq.$pharmacyIntId&branch_id=eq.$branchIntId&local_return_id=not.in.($realRetIdsCsv)',
-              headers,
-            );
-          }
         }
       } catch (e) {
         debugPrint('[CloudSync] cloud_returns note: $e');
@@ -912,66 +931,41 @@ class CloudSyncService {
       }
 
       // ============================================================
-      // 7. مزامنة تقارير الإغلاقات اليومية بدون تكرار (cloud_day_closings)
+      // 7. مزامنة تقارير الإغلاقات اليومية بدون أي تكرار (cloud_day_closings)
       // ============================================================
       final closings = await (db.select(db.dayClosings)
             ..orderBy([(c) => drift.OrderingTerm.desc(c.createdAt)])
-            ..limit(30))
+            ..limit(50))
           .get();
 
-      if (closings.isNotEmpty) {
-        final existingPeriodStarts = <String>{};
-        try {
-          final existingRes = await http
-              .get(
-                Uri.parse(
-                    '$supabaseUrl/rest/v1/cloud_day_closings?pharmacy_id=eq.$pharmacyIntId&select=period_start&limit=100'),
-                headers: headers,
-              )
-              .timeout(SupabaseConfig.requestTimeout);
-          if (existingRes.statusCode == 200) {
-            final list = jsonDecode(existingRes.body);
-            if (list is List) {
-              for (final row in list) {
-                final ps = row['period_start']?.toString();
-                if (ps != null) {
-                  final dt = DateTime.tryParse(ps);
-                  existingPeriodStarts.add(dt != null ? dt.toUtc().toIso8601String().substring(0, 19) : ps);
-                }
-              }
-            }
-          }
-        } catch (_) {}
+      await _safeDelete(
+        '$supabaseUrl/rest/v1/cloud_day_closings?pharmacy_id=eq.$pharmacyIntId&branch_id=eq.$branchIntId',
+        headers,
+      );
 
-        final newClosings = closings.where((c) {
-          final key = c.periodStart.toUtc().toIso8601String().substring(0, 19);
-          return !existingPeriodStarts.contains(key);
+      if (closings.isNotEmpty) {
+        final closingsPayload = closings.map((c) {
+          return {
+            'pharmacy_id': pharmacyIntId,
+            'branch_id': branchIntId,
+            'date': c.date.toIso8601String().substring(0, 10),
+            'period_start': c.periodStart.toIso8601String(),
+            'total_sales': c.totalSales,
+            'total_returns': c.totalReturns,
+            'total_expenses': c.totalExpenses,
+            'cost_of_goods_sold': c.costOfGoodsSold,
+            'net_profit': c.netProfit,
+            'cash_in_drawer': c.cashInDrawer,
+          };
         }).toList();
 
-        if (newClosings.isNotEmpty) {
-          final closingsPayload = newClosings.map((c) {
-            return {
-              'pharmacy_id': pharmacyIntId,
-              'branch_id': branchIntId,
-              'date': c.date.toIso8601String().substring(0, 10),
-              'period_start': c.periodStart.toIso8601String(),
-              'total_sales': c.totalSales,
-              'total_returns': c.totalReturns,
-              'total_expenses': c.totalExpenses,
-              'cost_of_goods_sold': c.costOfGoodsSold,
-              'net_profit': c.netProfit,
-              'cash_in_drawer': c.cashInDrawer,
-            };
-          }).toList();
-
-          final cRes = await _safePost(
-            '$supabaseUrl/rest/v1/cloud_day_closings',
-            headers,
-            closingsPayload,
-          );
-          if (cRes != null && cRes.statusCode >= 200 && cRes.statusCode < 300) {
-            syncedClosingsCount = newClosings.length;
-          }
+        final cRes = await _safePost(
+          '$supabaseUrl/rest/v1/cloud_day_closings',
+          headers,
+          closingsPayload,
+        );
+        if (cRes != null && cRes.statusCode >= 200 && cRes.statusCode < 300) {
+          syncedClosingsCount = closings.length;
         }
       }
 

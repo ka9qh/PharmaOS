@@ -404,14 +404,14 @@ class OwnerApiService {
 
   static Future<List<CloudPurchaseItem>> fetchPurchaseItems(
     OwnerConfig cfg,
-    String purchaseId,
+    String purchaseNumber,
   ) async {
-    final encoded = Uri.encodeComponent(purchaseId);
+    final encoded = Uri.encodeComponent(purchaseNumber);
     final res = await _getListWithCache(
       cfg: cfg,
-      cacheKey: 'purchase_items_${cfg.pharmacyId}_$purchaseId',
+      cacheKey: 'purchase_items_${cfg.pharmacyId}_$purchaseNumber',
       queryPath:
-          'cloud_purchase_items?pharmacy_id=eq.${cfg.pharmacyId}&purchase_id=eq.$encoded&order=id.asc',
+          'cloud_purchase_items?pharmacy_id=eq.${cfg.pharmacyId}&purchase_number=eq.$encoded&order=id.asc',
     );
     return res.rows.map(CloudPurchaseItem.fromJson).toList();
   }

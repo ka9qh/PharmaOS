@@ -12,8 +12,10 @@ const String _supabaseKey = 'sb_publishable_fS45ChjUqSx9LV3IBjny_A_kv048V16';
 const String _publishSecretHeader = 'PHARMAOS-OTA-PUBLISH-2026';
 
 Future<void> main(List<String> args) async {
-  String version = '1.0.5';
-  int buildNumber = 5;
+  final desktopVer = _readPubspecVersion('pubspec.yaml');
+  final mobileVer = _readPubspecVersion('mobile/pharmaos_owner_app/pubspec.yaml');
+  String version = desktopVer.$1;
+  int buildNumber = desktopVer.$2;
   int ttlDays = 7;
   bool autoUpdate = true;
   bool mandatory = false;
@@ -32,6 +34,15 @@ Future<void> main(List<String> args) async {
     if (arg == '--mobile-only') publishDesktop = false;
     if (arg.startsWith('--changelog=')) changelog = arg.substring(12);
   }
+
+  // التحقق من تطابق الإصدار المنشور مع الإصدار الفعلي المبني داخل الكود (منع تكرار إشعار التحديث)
+  if (publishDesktop && (version != desktopVer.$1 || buildNumber != desktopVer.$2)) {
+    stderr.writeln('⚠️ Desktop pubspec.yaml is v${desktopVer.$1}+${desktopVer.$2}, using actual built version to prevent update loops.');
+    version = desktopVer.$1;
+    buildNumber = desktopVer.$2;
+  }
+  final mobileVersion = mobileVer.$1;
+  final mobileBuild = mobileVer.$2;
 
   final nowUtc = DateTime.now().toUtc();
   final expiresUtc = nowUtc.add(Duration(days: ttlDays));
@@ -121,11 +132,11 @@ Future<void> main(List<String> args) async {
       return;
     }
 
-    final publicUrl = '$_supabaseUrl/storage/v1/object/public/updates/$storagePath?v=$buildNumber';
+    final publicUrl = '$_supabaseUrl/storage/v1/object/public/updates/$storagePath?v=$mobileBuild';
     await _upsertReleaseRow(
       platform: 'mobile',
-      version: version,
-      buildNumber: buildNumber,
+      version: mobileVersion,
+      buildNumber: mobileBuild,
       releaseDate: releaseDate,
       downloadUrl: publicUrl,
       storageObjectPath: storagePath,
@@ -138,10 +149,19 @@ Future<void> main(List<String> args) async {
       publishedAt: nowUtc,
       expiresAt: expiresUtc,
     );
-    stdout.writeln('✅ Mobile OTA v$version published -> $publicUrl');
+    stdout.writeln('✅ Mobile OTA v$mobileVersion+$mobileBuild published -> $publicUrl');
   }
 
-  stdout.writeln('\n🎯 Done! Both apps will detect v$version immediately, and Supabase will auto-delete the files after $ttlDays days.');
+  stdout.writeln('\n🎯 Done! Both apps will detect the update accurately, and Supabase will auto-delete the files after $ttlDays days.');
+}
+
+(String, int) _readPubspecVersion(String path) {
+  final file = File(path);
+  if (!file.existsSync()) return ('1.0.5', 5);
+  final match = RegExp(r'^version:\s*([0-9.]+)\+([0-9]+)', multiLine: true)
+      .firstMatch(file.readAsStringSync());
+  if (match == null) return ('1.0.5', 5);
+  return (match.group(1)!, int.tryParse(match.group(2)!) ?? 5);
 }
 
 Future<bool> _uploadToStorage(File file, String objectPath, String contentType) async {
