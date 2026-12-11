@@ -20,6 +20,8 @@ import 'official_date_time_service.dart';
 import 'cloud_sync_service.dart';
 import 'backup_offline_queue_service.dart';
 import 'license_service.dart';
+import 'compact_backup_builder.dart';
+import 'google_drive_service.dart';
 
 class MultiBackupProgress {
   final bool localDone;
@@ -52,6 +54,7 @@ class MultiDestinationBackupService {
   static const String prefLastBackupDate = 'multi_backup_last_date_v1';
   static const String prefLastBackupTime = 'multi_backup_last_time_v1';
   static const String prefLastBackupPath = 'multi_backup_last_path_v1';
+  static const String prefLastTelegramMsgId = 'multi_backup_last_tg_msg_id_v1';
 
   /// جلب توكن البوت الفعال (المخصص أو الافتراضي)
   static Future<String> getEffectiveBotToken() async {
@@ -140,7 +143,26 @@ class MultiDestinationBackupService {
       final responseBody = await streamedResponse.stream.bytesToString();
 
       if (streamedResponse.statusCode == 200) {
-        debugPrint('✅ Telegram silent cloud vault backup delivered successfully: $responseBody');
+        debugPrint('✅ Telegram silent cloud vault backup delivered successfully');
+        try {
+          final parsed = jsonDecode(responseBody);
+          final tgResult = parsed is Map ? parsed['result'] : null;
+          final newMsgId = tgResult is Map ? tgResult['message_id'] : null;
+          if (newMsgId is int) {
+            final prefs = await SharedPreferences.getInstance();
+            final oldMsgId = prefs.getInt(prefLastTelegramMsgId);
+            await prefs.setInt(prefLastTelegramMsgId, newMsgId);
+            if (oldMsgId != null && oldMsgId != newMsgId) {
+              await http
+                  .post(
+                    Uri.parse('https://api.telegram.org/bot$token/deleteMessage'),
+                    headers: {'Content-Type': 'application/json'},
+                    body: jsonEncode({'chat_id': chatId, 'message_id': oldMsgId}),
+                  )
+                  .timeout(const Duration(seconds: 6));
+            }
+          }
+        } catch (_) {}
         return true;
       } else {
         debugPrint('⚠️ Telegram upload failed (${streamedResponse.statusCode}): $responseBody');
@@ -218,15 +240,24 @@ class MultiDestinationBackupService {
       final backupFileName = 'نسخة_أمان_${safePharmacyName}_${dateOnlyStr}_$timeOnlyStr.pharmaos_backup';
 
       final localBackupFile = File(p.join(desktopBackupsDir.path, backupFileName));
-      final rawDbBytes = await sourceDb.readAsBytes();
-      // ضغط فائق القوة يقلل الحجم بنسبة 75-80% ليناسب النت الضعيف والتليجرام
-      final compressedDbBytes = gzip.encode(rawDbBytes);
-      await localBackupFile.writeAsBytes(compressedDbBytes);
+      // بناء نسخة احتياطية شاملة وخفيفة جداً (~85 كيلوبايت) وحذف النسخ المحلية القديمة تلقائياً
+      final compactStats = await CompactBackupBuilder.buildCompactBackup(
+        sourceDbFile: sourceDb,
+        targetFile: localBackupFile,
+      );
+      await CompactBackupBuilder.pruneOldBackupsInDirectory(
+        desktopBackupsDir,
+        keepFile: localBackupFile,
+      );
+
+      final sizeText = compactStats.compressedBytes >= 1024 * 1024
+          ? '${compactStats.compressedMb.toStringAsFixed(2)} ميجابايت'
+          : '${compactStats.compressedKb.toStringAsFixed(1)} كيلوبايت';
 
       var currentProgress = MultiBackupProgress(
         localDone: true,
         localPath: localBackupFile.path,
-        message: 'تم إنشاء النسخة المحلية وضغطها بنجاح (${(compressedDbBytes.length / (1024 * 1024)).toStringAsFixed(2)} ميجابايت)',
+        message: 'تم إنشاء النسخة الخفيفة وحذف القديم بنجاح ($sizeText)',
       );
       onProgress?.call(currentProgress);
 
@@ -246,8 +277,18 @@ class MultiDestinationBackupService {
           if (await tDir.exists()) {
             final mirrored = File(p.join(tDir.path, backupFileName));
             await localBackupFile.copy(mirrored.path);
+            await CompactBackupBuilder.pruneOldBackupsInDirectory(
+              tDir,
+              keepFile: mirrored,
+            );
             driveSynced = true;
           }
+        }
+        if (await GoogleDriveService.isConnected()) {
+          final gRes = await GoogleDriveService.uploadToGoogleDrive(
+            backupFile: localBackupFile,
+          );
+          if (gRes.success) driveSynced = true;
         }
       } catch (_) {}
 
@@ -272,46 +313,66 @@ class MultiDestinationBackupService {
         // تنفيذ الرفع السحابي المتوازي لضمان أقصى سرعة وعدم تعليق الإغلاق
         final cloudFutures = <Future<void>>[];
 
-        // أ) الرفع إلى السحابة (Supabase)
+        // أ) الرفع إلى السحابة (Supabase) بنمط استبدال النسخة السابقة تلقائياً بدون تراكم
         cloudFutures.add(() async {
           try {
             final config = await LicenseService.getTenantConfig();
-            final pharmacyId = config.pharmacyId;
+            final pharmacyId = int.tryParse(config.pharmacyId) ?? 2;
+            final branchId = int.tryParse(config.branchId) ?? 2;
             final url = await CloudSyncService.getSupabaseUrl();
             final key = await CloudSyncService.getSupabaseAnonKey();
+            final authHeaders = {
+              'apikey': key,
+              'Authorization': 'Bearer $key',
+              'x-license-key': config.licenseKey,
+            };
 
-            // فحص مسبق أو رفع مباشر
+            // استبدال ملف واحد فقط في Storage (latest_backup.pharmaos_backup) لمنع امتلاء المساحة
             final storageRes = await http.post(
-              Uri.parse('$url/storage/v1/object/backups/$pharmacyId/$backupFileName'),
+              Uri.parse('$url/storage/v1/object/backups/$pharmacyId/latest_backup.pharmaos_backup'),
               headers: {
-                'apikey': key,
-                'Authorization': 'Bearer $key',
+                ...authHeaders,
+                'x-upsert': 'true',
                 'Content-Type': 'application/octet-stream',
               },
               body: bytes,
-            ).timeout(const Duration(seconds: 35));
+            ).timeout(const Duration(seconds: 25));
 
-            if (storageRes.statusCode == 200 || storageRes.statusCode == 409) {
-              final recordRes = await http.post(
-                Uri.parse('$url/rest/v1/cloud_backups'),
+            // حذف السجلات القديمة في cloud_backups_history والإبقاء على أحدث سجل فقط
+            try {
+              await http.delete(
+                Uri.parse('$url/rest/v1/cloud_backups_history?pharmacy_id=eq.$pharmacyId'),
+                headers: authHeaders,
+              ).timeout(const Duration(seconds: 6));
+
+              final sizeStr = fileSize >= 1024 * 1024
+                  ? '${(fileSize / (1024 * 1024)).toStringAsFixed(2)} MB'
+                  : '${(fileSize / 1024).toStringAsFixed(1)} KB';
+
+              final histRes = await http.post(
+                Uri.parse('$url/rest/v1/cloud_backups_history'),
                 headers: {
-                  'apikey': key,
-                  'Authorization': 'Bearer $key',
+                  ...authHeaders,
                   'Content-Type': 'application/json',
+                  'Prefer': 'return=minimal',
                 },
                 body: jsonEncode({
                   'pharmacy_id': pharmacyId,
+                  'branch_id': branchId,
                   'file_name': backupFileName,
-                  'file_hash': fileHash,
-                  'file_size_bytes': fileSize,
-                  'trigger_reason': triggerReason,
-                  'is_uploaded_supabase': true,
+                  'file_size': sizeStr,
+                  'backup_type': 'compact_gzip',
+                  'status': 'completed',
+                  'notes': triggerReason,
                 }),
               ).timeout(const Duration(seconds: 6));
-
-              if (recordRes.statusCode == 201 || recordRes.statusCode == 409) {
+              if (histRes.statusCode >= 200 && histRes.statusCode < 300) {
                 supabaseSent = true;
               }
+            } catch (_) {}
+
+            if (storageRes.statusCode == 200 || storageRes.statusCode == 201) {
+              supabaseSent = true;
             }
           } catch (e) {
             debugPrint('⚠️ Cloud storage upload note: $e');

@@ -12,6 +12,7 @@ import '../di/service_locator.dart';
 import '../database/app_database.dart';
 import '../constants/db_constants.dart';
 import '../../features/settings/domain/repositories/settings_repository.dart';
+import 'compact_backup_builder.dart';
 
 class CloudBackupResult {
   final bool success;
@@ -142,19 +143,29 @@ class CloudBackupService {
     } catch (_) {}
 
     if (await dbFile.exists()) {
-      final raw = await dbFile.readAsBytes();
-      final compressed = gzip.encode(raw);
-      await backupFile.writeAsBytes(compressed);
+      await CompactBackupBuilder.buildCompactBackup(
+        sourceDbFile: dbFile,
+        targetFile: backupFile,
+      );
+      await CompactBackupBuilder.pruneOldBackupsInDirectory(
+        outFolder,
+        keepFile: backupFile,
+      );
     } else {
       final currentDb = File(p.join(Directory.current.path, 'pharma_os.sqlite'));
       if (await currentDb.exists()) {
-        final raw = await currentDb.readAsBytes();
-        final compressed = gzip.encode(raw);
-        await backupFile.writeAsBytes(compressed);
+        await CompactBackupBuilder.buildCompactBackup(
+          sourceDbFile: currentDb,
+          targetFile: backupFile,
+        );
+        await CompactBackupBuilder.pruneOldBackupsInDirectory(
+          outFolder,
+          keepFile: backupFile,
+        );
       }
     }
 
-    // حفظ نسخة متزامنة تلقائياً في مجلد Google Drive / OneDrive إن وجد على الكمبيوتر
+    // حفظ نسخة متزامنة تلقائياً في مجلد Google Drive / OneDrive وحذف النسخ القديمة فيها
     try {
       final userProfile = Platform.environment['USERPROFILE'] ?? '';
       final cloudDirs = [
@@ -169,6 +180,10 @@ class CloudBackupService {
         if (await d.exists()) {
           final mirroredFile = File(p.join(d.path, fileName));
           await backupFile.copy(mirroredFile.path);
+          await CompactBackupBuilder.pruneOldBackupsInDirectory(
+            d,
+            keepFile: mirroredFile,
+          );
         }
       }
     } catch (_) {}

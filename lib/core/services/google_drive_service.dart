@@ -126,7 +126,24 @@ class GoogleDriveService {
 
       final media = drive.Media(backupFile.openRead(), backupFile.lengthSync());
       
-      await driveApi.files.create(fileToUpload, uploadMedia: media);
+      final created = await driveApi.files.create(fileToUpload, uploadMedia: media);
+
+      // حذف النسخ الاحتياطية القديمة من Google Drive بعد نجاح رفع النسخة الجديدة لتفادي امتلاء المساحة
+      try {
+        final oldFiles = await driveApi.files.list(
+          q: "(name contains '.pharmaos_backup' or name contains 'نسخة_أمان_') and trashed = false",
+          $fields: 'files(id, name)',
+        );
+        for (final f in oldFiles.files ?? const <drive.File>[]) {
+          if (f.id != null && f.id != created.id) {
+            try {
+              await driveApi.files.delete(f.id!);
+            } catch (_) {}
+          }
+        }
+      } catch (e) {
+        debugPrint('Google Drive old backup cleanup note: $e');
+      }
 
       final prefs = await SharedPreferences.getInstance();
       await prefs.setString(_prefDriveLastUpload, dateFormatted);

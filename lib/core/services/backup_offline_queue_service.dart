@@ -47,14 +47,8 @@ class BackupOfflineQueueService {
 
   static Future<void> enqueueBackup(PendingBackup backup) async {
     final prefs = await SharedPreferences.getInstance();
-    List<String> rawList = prefs.getStringList(_queueKey) ?? [];
-    
-    // منع التكرار بناءً على الـ Hash
-    final existing = rawList.map((e) => jsonDecode(e)).where((e) => e['fileHash'] == backup.fileHash).toList();
-    if (existing.isEmpty) {
-      rawList.add(jsonEncode(backup.toJson()));
-      await prefs.setStringList(_queueKey, rawList);
-    }
+    // الاحتفاظ بأحدث نسخة معلقة فقط ومنع تراكم النسخ القديمة في طابور العمل دون اتصال
+    await prefs.setStringList(_queueKey, [jsonEncode(backup.toJson())]);
   }
 
   static Future<List<PendingBackup>> getPendingBackups() async {

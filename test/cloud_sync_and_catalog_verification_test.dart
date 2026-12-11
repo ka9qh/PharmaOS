@@ -3,6 +3,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:sqlite3/sqlite3.dart';
 import 'package:pharmaos/core/models/live_remote_models.dart';
 import 'package:pharmaos/core/services/cloud_sync_service.dart';
+import 'package:pharmaos/core/services/compact_backup_builder.dart';
 
 void main() {
   test('CloudSyncService.scheduleSync safely exits when AppDatabase is not registered', () {
@@ -53,6 +54,43 @@ void main() {
     } finally {
       db.dispose();
       File(tmpPath).deleteSync();
+    }
+  });
+
+  test('CompactBackupBuilder builds ultra-light gzip backup and prunes older backups', () async {
+    final tmpDir = Directory.systemTemp.createTempSync('pharmaos_backup_test_');
+    try {
+      final srcFile = File('${tmpDir.path}/src.db');
+      final db = sqlite3.open(srcFile.path);
+      db.execute('CREATE TABLE sales (id INTEGER PRIMARY KEY, total REAL);');
+      db.execute('INSERT INTO sales VALUES (1, 1500.0);');
+      db.execute('CREATE TABLE medicines (id INTEGER PRIMARY KEY, name_ar TEXT, created_at INTEGER, updated_at INTEGER);');
+      db.execute('CREATE TABLE batches (id INTEGER PRIMARY KEY, medicine_id INTEGER, quantity INTEGER);');
+      db.execute("INSERT INTO medicines VALUES (1, 'بنادول', 100, 100);");
+      db.execute("INSERT INTO medicines VALUES (2, 'دواء ثابت غير مستخدم', 100, 100);");
+      db.execute('INSERT INTO batches VALUES (1, 1, 50);');
+      db.dispose();
+
+      final oldFile = File('${tmpDir.path}/old_backup.pharmaos_backup')..writeAsStringSync('old');
+      final newFile = File('${tmpDir.path}/new_backup.pharmaos_backup');
+
+      final stats = await CompactBackupBuilder.buildCompactBackup(
+        sourceDbFile: srcFile,
+        targetFile: newFile,
+      );
+      expect(stats.usedCompactMode, isTrue);
+      expect(stats.compressedBytes, greaterThan(0));
+      expect(newFile.existsSync(), isTrue);
+
+      final pruned = await CompactBackupBuilder.pruneOldBackupsInDirectory(
+        tmpDir,
+        keepFile: newFile,
+      );
+      expect(pruned, greaterThanOrEqualTo(1));
+      expect(oldFile.existsSync(), isFalse);
+      expect(newFile.existsSync(), isTrue);
+    } finally {
+      tmpDir.deleteSync(recursive: true);
     }
   });
 }

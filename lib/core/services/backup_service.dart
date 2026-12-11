@@ -6,6 +6,7 @@ import 'dart:io';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import '../constants/db_constants.dart';
+import 'compact_backup_builder.dart';
 
 class BackupFileInfo {
   final String fileName;
@@ -50,9 +51,16 @@ class BackupService {
     final backupsDir = await _backupsDir();
     final now = DateTime.now();
     final stamp = '${now.year}-${_two(now.month)}-${_two(now.day)}_${_two(now.hour)}-${_two(now.minute)}';
-    final backupFile = File(p.join(backupsDir.path, 'pharmaos_backup_$stamp.db'));
+    final backupFile = File(p.join(backupsDir.path, 'pharmaos_backup_$stamp.pharmaos_backup'));
 
-    await dbFile.copy(backupFile.path);
+    await CompactBackupBuilder.buildCompactBackup(
+      sourceDbFile: dbFile,
+      targetFile: backupFile,
+    );
+    await CompactBackupBuilder.pruneOldBackupsInDirectory(
+      backupsDir,
+      keepFile: backupFile,
+    );
     return backupFile.path;
   }
 
@@ -61,7 +69,9 @@ class BackupService {
     final dir = await _backupsDir();
     final files = await dir
         .list()
-        .where((entity) => entity is File && entity.path.endsWith('.db'))
+        .where((entity) =>
+            entity is File &&
+            (entity.path.endsWith('.pharmaos_backup') || entity.path.endsWith('.db')))
         .cast<File>()
         .toList();
 
