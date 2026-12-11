@@ -77,9 +77,50 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> {
       textDirection: TextDirection.rtl,
       child: Scaffold(
         backgroundColor: OwnerTheme.lightBg,
-        body: IndexedStack(
-          index: _currentIndex,
-          children: pages,
+        body: Column(
+          children: [
+            ValueListenableBuilder<OwnerAppUpdateInfo?>(
+              valueListenable: AppUpdaterService.availableUpdateNotifier,
+              builder: (context, update, _) {
+                if (update == null) return const SizedBox.shrink();
+                return SafeArea(
+                  bottom: false,
+                  child: Material(
+                    color: const Color(0xFF059669),
+                    child: InkWell(
+                      onTap: () => AppUpdaterService.showUpdateDialog(context, update),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                        child: Row(
+                          children: [
+                            const Icon(Icons.system_update_alt_rounded, color: Colors.white, size: 18),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                'يتوفر تحديث جديد لتطبيق المدير v${update.version} — اضغط للتحديث الآن',
+                                style: const TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.bold,
+                                ),
+                              ),
+                            ),
+                            const Icon(Icons.arrow_forward_ios_rounded, color: Colors.white, size: 14),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                );
+              },
+            ),
+            Expanded(
+              child: IndexedStack(
+                index: _currentIndex,
+                children: pages,
+              ),
+            ),
+          ],
         ),
         bottomNavigationBar: Container(
           decoration: const BoxDecoration(

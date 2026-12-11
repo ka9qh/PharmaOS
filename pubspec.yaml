@@ -1,7 +1,7 @@
 name: pharmaos
 description: "PharmaOS - نظام إدارة صيدلية متكامل يعمل بالكامل دون إنترنت (Offline-First Pharmacy ERP)"
 publish_to: 'none'
-version: 1.0.0+1
+version: 1.0.4+4
 
 environment:
   sdk: '>=3.3.0 <4.0.0'

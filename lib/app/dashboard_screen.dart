@@ -15,6 +15,8 @@ import '../features/stock_alerts/presentation/providers/stock_alerts_provider.da
 import '../features/notifications/presentation/providers/notifications_provider.dart';
 import '../features/audit_logs/presentation/providers/audit_logs_provider.dart';
 import '../core/widgets/owner_floating_notification.dart';
+import '../core/models/app_update_info.dart';
+import '../core/services/update_service.dart';
 import '../features/chat/presentation/screens/desktop_live_chat_screen.dart';
 
 import '../features/medicines/presentation/screens/medicines_screen.dart';
@@ -62,6 +64,11 @@ class DashboardScreen extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (context.mounted) {
+        UpdateService.checkForUpdatesOnStartup(context);
+      }
+    });
     final authState = ref.watch(authNotifierProvider);
     final reportsState = ref.watch(reportsNotifierProvider);
     final notificationsState = ref.watch(notificationsNotifierProvider);
@@ -87,6 +94,31 @@ class DashboardScreen extends ConsumerWidget {
             ],
           ),
           actions: [
+            ValueListenableBuilder<AppUpdateInfo?>(
+              valueListenable: UpdateService.availableUpdateNotifier,
+              builder: (context, update, _) {
+                if (update == null) return const SizedBox.shrink();
+                return Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 8),
+                  child: FilledButton.icon(
+                    style: FilledButton.styleFrom(
+                      backgroundColor: const Color(0xFF059669),
+                      foregroundColor: Colors.white,
+                      padding: const EdgeInsets.symmetric(horizontal: 12),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(20),
+                      ),
+                    ),
+                    icon: const Icon(Icons.system_update_alt_rounded, size: 17),
+                    label: Text(
+                      'تحديث متاح v${update.version}',
+                      style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
+                    ),
+                    onPressed: () => UpdateService.showUpdateDialog(context, update),
+                  ),
+                );
+              },
+            ),
             ValueListenableBuilder<int>(
               valueListenable: OwnerFloatingNotification.unreadMessagesCount,
               builder: (context, unread, _) {

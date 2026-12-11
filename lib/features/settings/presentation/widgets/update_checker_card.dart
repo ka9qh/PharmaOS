@@ -1,10 +1,8 @@
-// ودجت التحقق من التحديثات وإدارة الترخيص والفروع - PharmaOS Settings
+// ودجت التحقق من التحديثات واستعادة نسخة ما قبل التحديث - PharmaOS Settings
 import 'dart:io';
 import 'package:flutter/material.dart';
 import '../../../../core/models/app_update_info.dart';
-import '../../../../core/models/tenant_config.dart';
 import '../../../../core/services/update_service.dart';
-import '../../../../core/services/license_service.dart';
 
 class UpdateCheckerCard extends StatefulWidget {
   const UpdateCheckerCard({super.key});
@@ -15,27 +13,29 @@ class UpdateCheckerCard extends StatefulWidget {
 
 class _UpdateCheckerCardState extends State<UpdateCheckerCard> {
   bool _isChecking = false;
-  bool _isDownloading = false;
-  double _downloadProgress = 0.0;
   String? _statusMessage;
   AppUpdateInfo? _availableUpdate;
-  TenantConfig? _tenantConfig;
+  File? _preUpdateBackup;
 
   @override
   void initState() {
     super.initState();
-    _loadTenantConfig();
+    _availableUpdate = UpdateService.availableUpdateNotifier.value;
+    if (_availableUpdate != null) {
+      _statusMessage = '🚀 إصدار جديد متوفر: v${_availableUpdate!.version}';
+    }
+    _loadPreUpdateBackup();
   }
 
-  Future<void> _loadTenantConfig() async {
-    final config = await LicenseService.getTenantConfig();
-    if (mounted) setState(() => _tenantConfig = config);
+  Future<void> _loadPreUpdateBackup() async {
+    final backup = await UpdateService.getLatestPreUpdateBackup();
+    if (mounted) setState(() => _preUpdateBackup = backup);
   }
 
   Future<void> _checkForUpdates() async {
     setState(() {
       _isChecking = true;
-      _statusMessage = 'جاري التحقق من وجود إصدارات جديدة...';
+      _statusMessage = 'جاري التحقق من وجود إصدارات جديدة من GitHub...';
       _availableUpdate = null;
     });
 
@@ -48,12 +48,13 @@ class _UpdateCheckerCardState extends State<UpdateCheckerCard> {
         if (update != null) {
           _availableUpdate = update;
           _statusMessage = '🚀 إصدار جديد متوفر: v${update.version}';
-          _showUpdateDialog(update);
+          UpdateService.showUpdateDialog(context, update);
         } else {
-          _statusMessage = '✓ النظام محدث لآخر إصدار متوفر (v${UpdateService.currentVersion})';
+          _statusMessage =
+              '✓ النظام محدث لآخر إصدار متوفر (v${UpdateService.currentVersion})';
         }
       });
-    } catch (e) {
+    } catch (_) {
       if (mounted) {
         setState(() {
           _isChecking = false;
@@ -63,132 +64,41 @@ class _UpdateCheckerCardState extends State<UpdateCheckerCard> {
     }
   }
 
-  void _showUpdateDialog(AppUpdateInfo update) {
-    showDialog(
+  Future<void> _confirmRestorePreUpdateBackup() async {
+    final confirmed = await showDialog<bool>(
       context: context,
-      barrierDismissible: false,
-      builder: (ctx) => StatefulBuilder(
-        builder: (context, setDialogState) {
-          return Directionality(
-            textDirection: TextDirection.rtl,
-            child: AlertDialog(
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-              title: Row(
-                children: [
-                  Container(
-                    padding: const EdgeInsets.all(8),
-                    decoration: BoxDecoration(
-                      color: Colors.green.shade50,
-                      borderRadius: BorderRadius.circular(10),
-                    ),
-                    child: Icon(Icons.system_update_alt_rounded, color: Colors.green.shade800),
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text('تحديث جديد متاح v${update.version}', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
-                        Text('تاريخ الإصدار: ${update.releaseDate}', style: const TextStyle(fontSize: 12, color: Colors.blueGrey)),
-                      ],
-                    ),
-                  ),
-                ],
-              ),
-              content: SizedBox(
-                width: 480,
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    const Text('الميزات والتحسينات الجديدة:', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
-                    const SizedBox(height: 8),
-                    Container(
-                      width: double.infinity,
-                      padding: const EdgeInsets.all(12),
-                      decoration: BoxDecoration(
-                        color: Colors.grey.shade50,
-                        borderRadius: BorderRadius.circular(10),
-                        border: Border.all(color: Colors.grey.shade300),
-                      ),
-                      child: Text(
-                        update.changelogArabic,
-                        style: const TextStyle(fontSize: 13, height: 1.5),
-                      ),
-                    ),
-                    const SizedBox(height: 14),
-                    Container(
-                      padding: const EdgeInsets.all(10),
-                      decoration: BoxDecoration(
-                        color: Colors.blue.shade50,
-                        borderRadius: BorderRadius.circular(8),
-                        border: Border.all(color: Colors.blue.shade200),
-                      ),
-                      child: Row(
-                        children: [
-                          Icon(Icons.shield_outlined, size: 20, color: Colors.blue.shade800),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: Text(
-                              'أمان 100%: سيتم أخذ نسخة احتياطية من قاعدة البيانات تلقائياً قبل بدء التحديث.',
-                              style: TextStyle(fontSize: 11, color: Colors.blue.shade900, fontWeight: FontWeight.bold),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    if (_isDownloading) ...[
-                      const SizedBox(height: 16),
-                      Text('جاري تنزيل التحديث: ${(_downloadProgress * 100).toStringAsFixed(0)}%', style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
-                      const SizedBox(height: 6),
-                      LinearProgressIndicator(value: _downloadProgress, minHeight: 8, borderRadius: BorderRadius.circular(4)),
-                    ],
-                  ],
-                ),
-              ),
-              actions: [
-                if (!_isDownloading)
-                  TextButton(
-                    onPressed: () => Navigator.pop(ctx),
-                    child: const Text('لاحقاً'),
-                  ),
-                FilledButton.icon(
-                  style: FilledButton.styleFrom(backgroundColor: Colors.green.shade800),
-                  icon: const Icon(Icons.download_rounded),
-                  label: Text(_isDownloading ? 'جاري التثبيت...' : 'تثبيت التحديث الآن 🚀'),
-                  onPressed: _isDownloading
-                      ? null
-                      : () async {
-                          setDialogState(() => _isDownloading = true);
-                          setState(() => _isDownloading = true);
-
-                          final zip = await UpdateService.downloadUpdatePackage(
-                            update,
-                            onProgress: (p) {
-                              setDialogState(() => _downloadProgress = p);
-                              setState(() => _downloadProgress = p);
-                            },
-                          );
-
-                          if (zip != null) {
-                            await UpdateService.applyUpdateAndRestart(zip);
-                          } else {
-                            setDialogState(() => _isDownloading = false);
-                            if (mounted) {
-                              setState(() => _isDownloading = false);
-                              ScaffoldMessenger.of(context).showSnackBar(
-                                const SnackBar(content: Text('فشل تنزيل التحديث. يرجى التحقق من اتصال الإنترنت.')),
-                              );
-                            }
-                          }
-                        },
-                ),
-              ],
+      builder: (ctx) => Directionality(
+        textDirection: TextDirection.rtl,
+        child: AlertDialog(
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+          title: const Row(
+            children: [
+              Icon(Icons.restore_rounded, color: Colors.orange),
+              SizedBox(width: 10),
+              Text('استعادة نسخة ما قبل آخر تحديث'),
+            ],
+          ),
+          content: const Text(
+            'سيتم إغلاق النظام، استعادة قاعدة البيانات الكاملة كما كانت قبل آخر تحديث تماماً، ثم إعادة فتح النظام تلقائياً.\nهل تريد المتابعة؟',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('إلغاء'),
             ),
-          );
-        },
+            FilledButton.icon(
+              style: FilledButton.styleFrom(backgroundColor: Colors.orange.shade800),
+              onPressed: () => Navigator.pop(ctx, true),
+              icon: const Icon(Icons.restore_rounded),
+              label: const Text('نعم، استعادة وإعادة التشغيل'),
+            ),
+          ],
+        ),
       ),
     );
+    if (confirmed == true) {
+      await UpdateService.restoreLatestPreUpdateBackup();
+    }
   }
 
   @override
@@ -201,7 +111,11 @@ class _UpdateCheckerCardState extends State<UpdateCheckerCard> {
         borderRadius: BorderRadius.circular(16),
         border: Border.all(color: Colors.indigo.shade100, width: 1.5),
         boxShadow: [
-          BoxShadow(color: Colors.indigo.shade50.withValues(alpha: 0.5), blurRadius: 10, offset: const Offset(0, 4)),
+          BoxShadow(
+            color: Colors.indigo.shade50.withValues(alpha: 0.5),
+            blurRadius: 10,
+            offset: const Offset(0, 4),
+          ),
         ],
       ),
       child: Column(
@@ -223,7 +137,7 @@ class _UpdateCheckerCardState extends State<UpdateCheckerCard> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     const Text(
-                      'تحديثات النظام عن بعد (OTA Updates)',
+                      'تحديثات النظام التلقائية من GitHub (OTA Updates)',
                       style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
                     ),
                     Text(
@@ -236,9 +150,13 @@ class _UpdateCheckerCardState extends State<UpdateCheckerCard> {
               FilledButton.icon(
                 style: FilledButton.styleFrom(backgroundColor: Colors.indigo.shade800),
                 icon: _isChecking
-                    ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2))
+                    ? const SizedBox(
+                        width: 16,
+                        height: 16,
+                        child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2),
+                      )
                     : const Icon(Icons.refresh_rounded, size: 18),
-                label: Text(_isChecking ? 'جاري الفحص...' : 'التحقق من وجود تحديثات 🔄'),
+                label: Text(_isChecking ? 'جاري الفحص...' : 'التحقق من وجود تحديثات'),
                 onPressed: _isChecking ? null : _checkForUpdates,
               ),
             ],
@@ -251,12 +169,16 @@ class _UpdateCheckerCardState extends State<UpdateCheckerCard> {
               decoration: BoxDecoration(
                 color: _availableUpdate != null ? Colors.green.shade50 : Colors.grey.shade50,
                 borderRadius: BorderRadius.circular(8),
-                border: Border.all(color: _availableUpdate != null ? Colors.green.shade200 : Colors.grey.shade300),
+                border: Border.all(
+                  color: _availableUpdate != null ? Colors.green.shade200 : Colors.grey.shade300,
+                ),
               ),
               child: Row(
                 children: [
                   Icon(
-                    _availableUpdate != null ? Icons.new_releases_rounded : Icons.info_outline,
+                    _availableUpdate != null
+                        ? Icons.new_releases_rounded
+                        : Icons.info_outline,
                     size: 16,
                     color: _availableUpdate != null ? Colors.green.shade800 : Colors.blueGrey,
                   ),
@@ -267,15 +189,50 @@ class _UpdateCheckerCardState extends State<UpdateCheckerCard> {
                       style: TextStyle(
                         fontSize: 12,
                         fontWeight: FontWeight.bold,
-                        color: _availableUpdate != null ? Colors.green.shade900 : Colors.blueGrey.shade800,
+                        color: _availableUpdate != null
+                            ? Colors.green.shade900
+                            : Colors.blueGrey.shade800,
                       ),
                     ),
                   ),
                   if (_availableUpdate != null)
                     TextButton(
-                      onPressed: () => _showUpdateDialog(_availableUpdate!),
-                      child: const Text('عرض التفاصيل والتثبيت ⬅️', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
+                      onPressed: () =>
+                          UpdateService.showUpdateDialog(context, _availableUpdate!),
+                      child: const Text(
+                        'تحديث الآن ⬅️',
+                        style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
+                      ),
                     ),
+                ],
+              ),
+            ),
+          ],
+          if (_preUpdateBackup != null) ...[
+            const SizedBox(height: 10),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              decoration: BoxDecoration(
+                color: Colors.orange.shade50,
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(color: Colors.orange.shade200),
+              ),
+              child: Row(
+                children: [
+                  Icon(Icons.shield_rounded, size: 18, color: Colors.orange.shade800),
+                  const SizedBox(width: 8),
+                  const Expanded(
+                    child: Text(
+                      'توجد نسخة احتياطية آمنة محفوظة قبل آخر تحديث (للاستعادة الفورية عند الحاجة).',
+                      style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600),
+                    ),
+                  ),
+                  TextButton.icon(
+                    onPressed: _confirmRestorePreUpdateBackup,
+                    icon: const Icon(Icons.restore_rounded, size: 16),
+                    label: const Text('استعادة النسخة', style: TextStyle(fontSize: 12)),
+                  ),
                 ],
               ),
             ),

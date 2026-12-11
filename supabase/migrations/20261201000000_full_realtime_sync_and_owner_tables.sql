@@ -494,10 +494,13 @@ GRANT EXECUTE ON FUNCTION public.pharmaos_authorized_pharmacy_id() TO anon, auth
 -- سياسات جدول الصيدليات (كل صيدلية تقرأ وتعدل سجلها فقط، وتسمح بتسجيل صيدلية جديدة فريدة)
 GRANT ALL ON public.pharmacies TO anon, authenticated;
 ALTER TABLE public.pharmacies ENABLE ROW LEVEL SECURITY;
-DROP POLICY IF EXISTS pharmaos_open_policy_pharmacies ON public.pharmacies;
-DROP POLICY IF EXISTS pharmaos_tenant_select_pharmacies ON public.pharmacies;
-DROP POLICY IF EXISTS pharmaos_tenant_insert_pharmacies ON public.pharmacies;
-DROP POLICY IF EXISTS pharmaos_tenant_update_pharmacies ON public.pharmacies;
+DO $$
+DECLARE pol RECORD;
+BEGIN
+  FOR pol IN SELECT policyname FROM pg_policies WHERE schemaname = 'public' AND tablename = 'pharmacies' LOOP
+    EXECUTE format('DROP POLICY IF EXISTS %I ON public.pharmacies', pol.policyname);
+  END LOOP;
+END $$;
 CREATE POLICY pharmaos_tenant_select_pharmacies ON public.pharmacies
   FOR SELECT TO anon, authenticated
   USING (license_key = public.pharmaos_request_license_key());
@@ -522,6 +525,7 @@ CREATE POLICY pharmaos_keepalive_policy ON public.supabase_keepalive
 DO $$
 DECLARE
   tbl TEXT;
+  pol RECORD;
   tenant_tables TEXT[] := ARRAY[
     'branches',
     'cloud_devices',
@@ -553,8 +557,9 @@ BEGIN
     IF to_regclass('public.' || tbl) IS NOT NULL THEN
       EXECUTE format('GRANT ALL ON public.%I TO anon, authenticated', tbl);
       EXECUTE format('ALTER TABLE public.%I ENABLE ROW LEVEL SECURITY', tbl);
-      EXECUTE format('DROP POLICY IF EXISTS %I ON public.%I', 'pharmaos_open_policy_' || tbl, tbl);
-      EXECUTE format('DROP POLICY IF EXISTS %I ON public.%I', 'pharmaos_tenant_isolation_' || tbl, tbl);
+      FOR pol IN SELECT policyname FROM pg_policies WHERE schemaname = 'public' AND tablename = tbl LOOP
+        EXECUTE format('DROP POLICY IF EXISTS %I ON public.%I', pol.policyname, tbl);
+      END LOOP;
       EXECUTE format(
         'CREATE POLICY %I ON public.%I FOR ALL TO anon, authenticated USING (pharmacy_id = public.pharmaos_authorized_pharmacy_id()) WITH CHECK (pharmacy_id = public.pharmaos_authorized_pharmacy_id())',
         'pharmaos_tenant_isolation_' || tbl,
