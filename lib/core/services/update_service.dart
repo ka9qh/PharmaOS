@@ -1,12 +1,16 @@
-// خدمة التحديثات التلقائية عن بعد - PharmaOS OTA Update Service
+// خدمة التحديثات التلقائية عن بعد عبر Supabase Storage (بمدة صلاحية محدودة وحذف تلقائي) - PharmaOS OTA
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'package:crypto/crypto.dart';
 import 'package:flutter/material.dart';
+import 'package:http/http.dart' as http;
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import '../config/supabase_config.dart';
 import '../models/app_update_info.dart';
+import 'cloud_sync_service.dart';
 import 'compact_backup_builder.dart';
 import 'multi_destination_backup_service.dart';
 
@@ -15,7 +19,7 @@ class UpdateService {
   static const String currentVersion = '1.0.4';
   static const int currentBuildNumber = 4;
 
-  // رابط ملف بيان التحديثات من GitHub
+  // رابط احتياطي من GitHub
   static const String defaultUpdateManifestUrl =
       'https://raw.githubusercontent.com/ka9qh/PharmaOS/main/releases/version.json';
 
@@ -27,7 +31,7 @@ class UpdateService {
 
   static bool _autoCheckTriggered = false;
 
-  /// فحص تلقائي صامت عند فتح النظام وإظهار إشعار فوري عند وجود تحديث
+  /// فحص تلقائي عند فتح النظام مع إشعار فوري أو تحديث تلقائي إذا كان الإنترنت متصلاً
   static Future<void> checkForUpdatesOnStartup(BuildContext context) async {
     if (_autoCheckTriggered) return;
     _autoCheckTriggered = true;
@@ -35,42 +39,108 @@ class UpdateService {
     await Future.delayed(const Duration(seconds: 3));
     final update = await checkForUpdates();
     if (update != null && context.mounted) {
-      showUpdateDialog(context, update);
+      showUpdateDialog(
+        context,
+        update,
+        autoStart: update.autoUpdate,
+      );
     }
   }
 
-  /// فحص وجود تحديثات جديدة عبر GitHub
+  /// فحص وجود تحديثات جديدة من Supabase (المصدر الرئيسي المؤقت) ثم GitHub كاحتياط
   static Future<AppUpdateInfo?> checkForUpdates({String? customManifestUrl}) async {
+    // 1. الفحص الأساسي من جدول app_releases على Supabase
+    final supaUpdate = await _checkSupabaseReleases();
+    if (supaUpdate != null) {
+      availableUpdateNotifier.value = supaUpdate;
+      return supaUpdate;
+    }
+
+    // 2. الاحتياط عبر GitHub JSON إذا لم يوجد تحديث نشط على Supabase
     final baseUrl = customManifestUrl ?? defaultUpdateManifestUrl;
     final separator = baseUrl.contains('?') ? '&' : '?';
     final url = '$baseUrl${separator}t=${DateTime.now().millisecondsSinceEpoch}';
 
     final client = HttpClient();
     try {
-      client.connectionTimeout = const Duration(seconds: 12);
+      client.connectionTimeout = const Duration(seconds: 10);
       final uri = Uri.parse(url);
       final request = await client.getUrl(uri);
       request.headers.set('Cache-Control', 'no-cache');
-      final response = await request.close().timeout(const Duration(seconds: 15));
+      final response = await request.close().timeout(const Duration(seconds: 12));
 
       if (response.statusCode == 200) {
         final responseBody = await response.transform(utf8.decoder).join();
         final updateInfo = AppUpdateInfo.fromJson(responseBody);
 
-        if (_isNewerVersion(updateInfo.version, updateInfo.buildNumber)) {
+        if (!updateInfo.isExpired &&
+            updateInfo.downloadUrl.isNotEmpty &&
+            _isNewerVersion(updateInfo.version, updateInfo.buildNumber)) {
           availableUpdateNotifier.value = updateInfo;
           return updateInfo;
-        } else {
-          availableUpdateNotifier.value = null;
         }
       }
+      availableUpdateNotifier.value = null;
       return null;
     } catch (e) {
-      debugPrint('Update check error: $e');
+      debugPrint('GitHub fallback update check note: $e');
       return null;
     } finally {
       client.close(force: true);
     }
+  }
+
+  /// قراءة أحدث إصدار نشط وغير منتهي الصلاحية من Supabase app_releases
+  static Future<AppUpdateInfo?> _checkSupabaseReleases() async {
+    try {
+      final baseUrl = await CloudSyncService.getSupabaseUrl();
+      final apiKey = await CloudSyncService.getSupabaseAnonKey();
+      final cleanBase = baseUrl.isNotEmpty ? baseUrl : SupabaseConfig.url;
+      final cleanKey = apiKey.isNotEmpty ? apiKey : SupabaseConfig.anonKey;
+      final headers = {
+        'apikey': cleanKey,
+        'Authorization': 'Bearer $cleanKey',
+        'Content-Type': 'application/json',
+      };
+
+      // تنظيف صامت للتحديثات منتهية الصلاحية في الخلفية لتوفير مساحة السيرفر
+      unawaited(
+        http
+            .post(
+              Uri.parse('$cleanBase/rest/v1/rpc/cleanup_expired_app_releases'),
+              headers: headers,
+              body: '{}',
+            )
+            .timeout(const Duration(seconds: 6))
+            .catchError((_) => http.Response('', 200)),
+      );
+
+      final res = await http
+          .get(
+            Uri.parse(
+              '$cleanBase/rest/v1/app_releases?platform=eq.desktop&is_active=eq.true&select=*&limit=1',
+            ),
+            headers: headers,
+          )
+          .timeout(const Duration(seconds: 10));
+
+      if (res.statusCode == 200) {
+        final decoded = jsonDecode(utf8.decode(res.bodyBytes));
+        if (decoded is List && decoded.isNotEmpty && decoded.first is Map) {
+          final info = AppUpdateInfo.fromMap(
+            Map<String, dynamic>.from(decoded.first as Map),
+          );
+          if (!info.isExpired &&
+              info.downloadUrl.trim().isNotEmpty &&
+              _isNewerVersion(info.version, info.buildNumber)) {
+            return info;
+          }
+        }
+      }
+    } catch (e) {
+      debugPrint('Supabase OTA check note: $e');
+    }
+    return null;
   }
 
   /// مقارنة أرقام الإصدارات لتحديد ما إذا كان الإصدار القادم أحدث
@@ -127,7 +197,6 @@ class UpdateService {
       final rawSnapshot = File(p.join(preUpdateDir.path, 'latest_pre_update.db'));
       await dbFile.copy(rawSnapshot.path);
 
-      // نسخ ملفات WAL/SHM إن وجدت لضمان سلامة أحدث العمليات
       final walFile = File('${dbFile.path}-wal');
       if (await walFile.exists()) {
         await walFile.copy('${rawSnapshot.path}-wal');
@@ -154,7 +223,6 @@ class UpdateService {
         extensions: const ['.pharmaos_backup'],
       );
 
-      // حفظ مسار النسخة للاستعادة السريعة لاحقاً
       final prefs = await SharedPreferences.getInstance();
       await prefs.setString(_prefLastPreUpdateBackup, rawSnapshot.path);
 
@@ -197,7 +265,6 @@ class UpdateService {
       final targetDb = await _resolveDatabaseFile();
       if (backupFile == null || targetDb == null) return false;
 
-      // استبدال آمن بعد إغلاق العملية حتى لا تكون قاعدة البيانات مقفلة
       final tempDir = await getTemporaryDirectory();
       final restoreScript = File(p.join(tempDir.path, 'pharmaos_restore_db.bat'));
       final exePath = Platform.resolvedExecutable;
@@ -232,7 +299,7 @@ exit
     }
   }
 
-  /// تنزيل حزمة التحديث من GitHub مع أخذ نسخة احتياطية إجبارية وشريط تقدم دقيق
+  /// تنزيل حزمة التحديث مع أخذ نسخة احتياطية إجبارية وشريط تقدم دقيق
   static Future<File?> downloadUpdatePackage(
     AppUpdateInfo update, {
     Function(double progress, int downloadedBytes, int totalBytes)? onProgress,
@@ -243,7 +310,7 @@ exit
       // 1. أخذ نسخة احتياطية شاملة للأمان التام قبل لمس أي ملف
       await createSafetyBackupBeforeUpdate(onStage: onStage);
 
-      onStage?.call('جاري الاتصال بخادم GitHub وتنزيل التحديث...');
+      onStage?.call('جاري الاتصال بسيرفر التحديثات وتنزيل الحزمة...');
 
       final tempDir = await getTemporaryDirectory();
       final updateDir = Directory(p.join(tempDir.path, 'pharmaos_update'));
@@ -291,7 +358,7 @@ exit
         return null;
       }
 
-      // التحقق من بصمة SHA-256 إن توفرت في ملف الإصدار
+      // التحقق من بصمة SHA-256 إن توفرت
       if (update.sha256 != null && update.sha256!.trim().isNotEmpty) {
         onStage?.call('جاري التحقق من سلامة ملف التحديث (SHA-256)...');
         final digest = await sha256.bind(zipFile.openRead()).first;
@@ -322,8 +389,6 @@ exit
       final scriptFile = File(p.join(tempDir.path, 'pharmaos_apply_update.bat'));
       final zipPath = zipFile.path;
 
-      // سكريبت ذكي ينتظر إغلاق البرنامج، يحفظ نسخة احتياطية من الملفات التنفيذية،
-      // يستخرج التحديث ويثبته، وإذا حدث أي خلل يعيد النسخة السابقة تلقائياً، ثم يفتح النظام فوراً
       final scriptContent = '''@echo off
 chcp 65001 > nul
 title PharmaOS Auto Updater
@@ -379,7 +444,6 @@ exit
         mode: ProcessStartMode.detached,
       );
 
-      // إغلاق التطبيق الحالي فوراً ليتمكن المثبت من استبدال الملفات وإعادة فتحه
       exit(0);
     } catch (e) {
       debugPrint('Error applying update: $e');
@@ -387,13 +451,20 @@ exit
     }
   }
 
-  /// نافذة التحديث التفاعلية الموحدة مع شريط التقدم والنسخ الاحتياطي التلقائي
-  static void showUpdateDialog(BuildContext context, AppUpdateInfo update) {
+  /// نافذة التحديث التفاعلية مع شريط التقدم + عداد التحديث التلقائي + مهلة الانتهاء
+  static void showUpdateDialog(
+    BuildContext context,
+    AppUpdateInfo update, {
+    bool autoStart = false,
+  }) {
     bool isDownloading = false;
     double progress = 0.0;
     String stageText = '';
     String sizeText = '';
     String? errorText;
+    int autoCountdown = autoStart ? 6 : 0;
+    Timer? countdownTimer;
+    bool timerInitialized = false;
 
     String formatMb(int bytes) => '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB';
 
@@ -402,6 +473,66 @@ exit
       barrierDismissible: !update.isMandatory,
       builder: (ctx) => StatefulBuilder(
         builder: (context, setDialogState) {
+          Future<void> startUpdateFlow() async {
+            countdownTimer?.cancel();
+            setDialogState(() {
+              autoCountdown = 0;
+              isDownloading = true;
+              progress = 0.0;
+              errorText = null;
+              stageText = 'جاري أخذ نسخة احتياطية شاملة قبل التحديث...';
+              sizeText = '';
+            });
+
+            final zip = await downloadUpdatePackage(
+              update,
+              onStage: (s) {
+                if (ctx.mounted) setDialogState(() => stageText = s);
+              },
+              onProgress: (pVal, dl, tot) {
+                if (ctx.mounted) {
+                  setDialogState(() {
+                    progress = pVal;
+                    stageText = 'جاري تنزيل التحديث...';
+                    sizeText = tot > 0 ? '${formatMb(dl)} / ${formatMb(tot)}' : formatMb(dl);
+                  });
+                }
+              },
+            );
+
+            if (zip != null) {
+              if (ctx.mounted) {
+                setDialogState(() {
+                  progress = 1.0;
+                  stageText = 'اكتمل التنزيل! جاري إغلاق النظام وتثبيت التحديث وإعادة الفتح...';
+                });
+              }
+              await Future.delayed(const Duration(milliseconds: 500));
+              await applyUpdateAndRestart(zip);
+            } else if (ctx.mounted) {
+              setDialogState(() {
+                isDownloading = false;
+                errorText = 'تعذر تنزيل التحديث حالياً. تأكد من الإنترنت وحاول مجدداً.';
+              });
+            }
+          }
+
+          if (autoStart && !timerInitialized) {
+            timerInitialized = true;
+            countdownTimer = Timer.periodic(const Duration(seconds: 1), (t) {
+              if (!ctx.mounted || isDownloading) {
+                t.cancel();
+                return;
+              }
+              if (autoCountdown <= 1) {
+                t.cancel();
+                startUpdateFlow();
+              } else {
+                setDialogState(() => autoCountdown -= 1);
+              }
+            });
+          }
+
           return Directionality(
             textDirection: TextDirection.rtl,
             child: AlertDialog(
@@ -426,7 +557,7 @@ exit
                           style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
                         ),
                         Text(
-                          'إصدارك الحالي: v$currentVersion • تاريخ الإصدار: ${update.releaseDate}',
+                          'إصدارك الحالي: v$currentVersion • ${update.remainingWindowLabel.isNotEmpty ? update.remainingWindowLabel : update.releaseDate}',
                           style: const TextStyle(fontSize: 12, color: Colors.blueGrey),
                         ),
                       ],
@@ -440,6 +571,34 @@ exit
                   mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
+                    if (update.expiresAt != null) ...[
+                      Container(
+                        width: double.infinity,
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                        margin: const EdgeInsets.only(bottom: 10),
+                        decoration: BoxDecoration(
+                          color: Colors.amber.shade50,
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(color: Colors.amber.shade300),
+                        ),
+                        child: Row(
+                          children: [
+                            Icon(Icons.timer_outlined, size: 16, color: Colors.amber.shade900),
+                            const SizedBox(width: 6),
+                            Expanded(
+                              child: Text(
+                                '${update.remainingWindowLabel} (يُحذف تلقائياً من السحابة بعد المهلة لتوفير المساحة)',
+                                style: TextStyle(
+                                  fontSize: 11.5,
+                                  fontWeight: FontWeight.bold,
+                                  color: Colors.amber.shade900,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
                     const Text(
                       'الميزات والتحسينات الجديدة:',
                       style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
@@ -447,7 +606,7 @@ exit
                     const SizedBox(height: 8),
                     Container(
                       width: double.infinity,
-                      constraints: const BoxConstraints(maxHeight: 160),
+                      constraints: const BoxConstraints(maxHeight: 150),
                       padding: const EdgeInsets.all(12),
                       decoration: BoxDecoration(
                         color: Colors.grey.shade50,
@@ -486,6 +645,17 @@ exit
                         ],
                       ),
                     ),
+                    if (autoCountdown > 0 && !isDownloading) ...[
+                      const SizedBox(height: 12),
+                      Text(
+                        'سيبدأ التحديث التلقائي خلال $autoCountdown ثوانٍ... (اضغط "لاحقاً" للتأجيل)',
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.bold,
+                          color: Colors.green.shade800,
+                        ),
+                      ),
+                    ],
                     if (isDownloading) ...[
                       const SizedBox(height: 16),
                       Row(
@@ -543,66 +713,23 @@ exit
               actions: [
                 if (!isDownloading && !update.isMandatory)
                   TextButton(
-                    onPressed: () => Navigator.pop(ctx),
+                    onPressed: () {
+                      countdownTimer?.cancel();
+                      Navigator.pop(ctx);
+                    },
                     child: const Text('لاحقاً'),
                   ),
                 FilledButton.icon(
                   style: FilledButton.styleFrom(backgroundColor: Colors.green.shade800),
                   icon: const Icon(Icons.download_rounded),
                   label: Text(isDownloading ? 'جاري التحديث...' : 'تحديث الآن'),
-                  onPressed: isDownloading
-                      ? null
-                      : () async {
-                          setDialogState(() {
-                            isDownloading = true;
-                            progress = 0.0;
-                            errorText = null;
-                            stageText = 'جاري أخذ نسخة احتياطية شاملة...';
-                            sizeText = '';
-                          });
-
-                          final zip = await downloadUpdatePackage(
-                            update,
-                            onStage: (s) {
-                              if (ctx.mounted) {
-                                setDialogState(() => stageText = s);
-                              }
-                            },
-                            onProgress: (pVal, dl, tot) {
-                              if (ctx.mounted) {
-                                setDialogState(() {
-                                  progress = pVal;
-                                  stageText = 'جاري تنزيل التحديث من GitHub...';
-                                  sizeText = tot > 0
-                                      ? '${formatMb(dl)} / ${formatMb(tot)}'
-                                      : formatMb(dl);
-                                });
-                              }
-                            },
-                          );
-
-                          if (zip != null) {
-                            if (ctx.mounted) {
-                              setDialogState(() {
-                                progress = 1.0;
-                                stageText = 'اكتمل التنزيل! جاري إغلاق النظام وتثبيت التحديث وإعادة الفتح...';
-                              });
-                            }
-                            await Future.delayed(const Duration(milliseconds: 500));
-                            await applyUpdateAndRestart(zip);
-                          } else if (ctx.mounted) {
-                            setDialogState(() {
-                              isDownloading = false;
-                              errorText = 'تعذر تنزيل التحديث من GitHub. تأكد من الإنترنت وحاول مجدداً.';
-                            });
-                          }
-                        },
+                  onPressed: isDownloading ? null : startUpdateFlow,
                 ),
               ],
             ),
           );
         },
       ),
-    );
+    ).then((_) => countdownTimer?.cancel());
   }
 }

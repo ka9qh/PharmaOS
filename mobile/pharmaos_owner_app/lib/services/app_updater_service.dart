@@ -1,4 +1,5 @@
-// خدمة التحديثات التلقائية لتطبيق المدير من GitHub Releases - PharmaOS Owner App Updater
+// خدمة التحديثات التلقائية لتطبيق المدير عبر Supabase Storage (بمدة صلاحية وحذف تلقائي)
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/material.dart';
@@ -8,6 +9,8 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
+import '../config/supabase_config.dart';
+import 'owner_api_service.dart';
 
 class OwnerAppUpdateInfo {
   final String version;
@@ -16,7 +19,9 @@ class OwnerAppUpdateInfo {
   final String downloadUrl;
   final List<String> changelogAr;
   final bool isCritical;
+  final bool autoUpdate;
   final int packageSizeBytes;
+  final DateTime? expiresAt;
 
   const OwnerAppUpdateInfo({
     required this.version,
@@ -25,8 +30,22 @@ class OwnerAppUpdateInfo {
     required this.downloadUrl,
     required this.changelogAr,
     this.isCritical = false,
+    this.autoUpdate = false,
     this.packageSizeBytes = 0,
+    this.expiresAt,
   });
+
+  bool get isExpired =>
+      expiresAt != null && DateTime.now().isAfter(expiresAt!);
+
+  String get remainingWindowLabel {
+    if (expiresAt == null) return '';
+    final diff = expiresAt!.difference(DateTime.now());
+    if (diff.isNegative) return 'منتهي الصلاحية';
+    if (diff.inDays >= 1) return 'متاح لمدة ${diff.inDays} يوم';
+    if (diff.inHours >= 1) return 'متاح لمدة ${diff.inHours} ساعة';
+    return 'متاح لأقل من ساعة';
+  }
 
   factory OwnerAppUpdateInfo.fromJson(Map<String, dynamic> json) {
     final rawChangelog = json['changelog_ar'] ?? json['changelog'] ?? [];
@@ -48,8 +67,7 @@ class OwnerAppUpdateInfo {
       version: json['version']?.toString() ?? json['latest_version']?.toString() ?? '1.0.0',
       buildNumber: int.tryParse(json['build_number']?.toString() ?? '1') ?? 1,
       releaseDate: json['release_date']?.toString() ?? '',
-      downloadUrl: json['download_url']?.toString() ??
-          'https://github.com/ka9qh/PharmaOS/releases/latest/download/PharmaOS_Owner.apk',
+      downloadUrl: json['download_url']?.toString() ?? '',
       changelogAr: logs.isNotEmpty
           ? logs
           : [
@@ -57,7 +75,11 @@ class OwnerAppUpdateInfo {
               'تحديثات وميزات إدارية جديدة',
             ],
       isCritical: json['is_critical'] == true || json['is_mandatory'] == true,
+      autoUpdate: json['auto_update'] == true,
       packageSizeBytes: int.tryParse(json['package_size_bytes']?.toString() ?? '0') ?? 0,
+      expiresAt: json['expires_at'] != null
+          ? DateTime.tryParse(json['expires_at'].toString())?.toLocal()
+          : null,
     );
   }
 }
@@ -67,7 +89,7 @@ class AppUpdaterService {
   static const String currentVersion = '1.0.4';
   static const int currentBuildNumber = 4;
 
-  // رابط ملف بيان التحديثات من GitHub
+  // رابط احتياطي من GitHub
   static const String manifestUrl =
       'https://raw.githubusercontent.com/ka9qh/PharmaOS/main/releases/owner_app_version.json';
 
@@ -77,27 +99,93 @@ class AppUpdaterService {
   static final ValueNotifier<OwnerAppUpdateInfo?> availableUpdateNotifier =
       ValueNotifier<OwnerAppUpdateInfo?>(null);
 
-  /// فحص وجود تحديث جديد عبر GitHub Releases
+  /// فحص وجود تحديث جديد عبر Supabase (المصدر الأساسي المؤقت) ثم GitHub كاحتياط
   static Future<OwnerAppUpdateInfo?> checkForUpdates() async {
+    // 1. الفحص الرئيسي من جدول app_releases على Supabase
+    final supaUpdate = await _checkSupabaseReleases();
+    if (supaUpdate != null) {
+      availableUpdateNotifier.value = supaUpdate;
+      return supaUpdate;
+    }
+
+    // 2. الاحتياط من GitHub
     try {
       final url = '$manifestUrl?t=${DateTime.now().millisecondsSinceEpoch}';
       final response = await http
           .get(Uri.parse(url), headers: {'Cache-Control': 'no-cache'})
-          .timeout(const Duration(seconds: 20));
+          .timeout(const Duration(seconds: 12));
 
       if (response.statusCode == 200) {
         final Map<String, dynamic> data = json.decode(utf8.decode(response.bodyBytes));
         final updateInfo = OwnerAppUpdateInfo.fromJson(data);
 
-        if (_isNewer(updateInfo.version, updateInfo.buildNumber)) {
+        if (!updateInfo.isExpired &&
+            updateInfo.downloadUrl.isNotEmpty &&
+            _isNewer(updateInfo.version, updateInfo.buildNumber)) {
           availableUpdateNotifier.value = updateInfo;
           return updateInfo;
-        } else {
-          availableUpdateNotifier.value = null;
         }
       }
     } catch (e) {
-      debugPrint('Error checking owner app updates: $e');
+      debugPrint('GitHub fallback owner update note: $e');
+    }
+    availableUpdateNotifier.value = null;
+    return null;
+  }
+
+  /// قراءة أحدث إصدار نشط لتطبيق المدير من Supabase app_releases
+  static Future<OwnerAppUpdateInfo?> _checkSupabaseReleases() async {
+    try {
+      final cfg = await OwnerApiService.getConfig();
+      final baseUrl = (cfg != null && cfg.supabaseUrl.trim().startsWith('http'))
+          ? cfg.supabaseUrl.trim().replaceAll(RegExp(r'/$'), '')
+          : SupabaseConfig.url;
+      final apiKey = (cfg != null && cfg.supabaseKey.trim().length > 20)
+          ? cfg.supabaseKey.trim()
+          : SupabaseConfig.anonKey;
+
+      final headers = {
+        'apikey': apiKey,
+        'Authorization': 'Bearer $apiKey',
+        'Content-Type': 'application/json',
+      };
+
+      // تنظيف صامت لأي حزم تحديث منتهية المهلة
+      unawaited(
+        http
+            .post(
+              Uri.parse('$baseUrl/rest/v1/rpc/cleanup_expired_app_releases'),
+              headers: headers,
+              body: '{}',
+            )
+            .timeout(const Duration(seconds: 6))
+            .catchError((_) => http.Response('', 200)),
+      );
+
+      final res = await http
+          .get(
+            Uri.parse(
+              '$baseUrl/rest/v1/app_releases?platform=eq.mobile&is_active=eq.true&select=*&limit=1',
+            ),
+            headers: headers,
+          )
+          .timeout(const Duration(seconds: 10));
+
+      if (res.statusCode == 200) {
+        final decoded = jsonDecode(utf8.decode(res.bodyBytes));
+        if (decoded is List && decoded.isNotEmpty && decoded.first is Map) {
+          final info = OwnerAppUpdateInfo.fromJson(
+            Map<String, dynamic>.from(decoded.first as Map),
+          );
+          if (!info.isExpired &&
+              info.downloadUrl.trim().isNotEmpty &&
+              _isNewer(info.version, info.buildNumber)) {
+            return info;
+          }
+        }
+      }
+    } catch (e) {
+      debugPrint('Supabase mobile OTA check note: $e');
     }
     return null;
   }
@@ -140,8 +228,8 @@ class AppUpdaterService {
     }
   }
 
-  /// تنزيل ملف APK مباشرة داخل التطبيق من GitHub مع شريط تقدم
-  static Future<File?> downloadApkFromGitHub(
+  /// تنزيل ملف APK مباشرة داخل التطبيق من السيرفر مع شريط تقدم
+  static Future<File?> downloadApkPackage(
     OwnerAppUpdateInfo update, {
     Function(double progress, int downloaded, int total)? onProgress,
     Function(String stage)? onStage,
@@ -151,7 +239,7 @@ class AppUpdaterService {
       onStage?.call('جاري حفظ نسخة احتياطية آمنة للإعدادات قبل التحديث...');
       await _backupOwnerSettingsBeforeUpdate();
 
-      onStage?.call('جاري تنزيل التحديث من GitHub...');
+      onStage?.call('جاري تنزيل التحديث...');
       final cacheDir = await getTemporaryDirectory();
       final apkFile = File(p.join(cacheDir.path, 'pharmaos_owner_v${update.version}.apk'));
       if (await apkFile.exists()) {
@@ -211,14 +299,21 @@ class AppUpdaterService {
     return 'ERROR';
   }
 
-  /// إظهار نافذة التحديث مع شريط التقدم المباشر والتثبيت التلقائي
-  static void showUpdateDialog(BuildContext context, OwnerAppUpdateInfo update) {
+  /// إظهار نافذة التحديث مع شريط التقدم المباشر + عداد التحديث التلقائي + التثبيت المباشر
+  static void showUpdateDialog(
+    BuildContext context,
+    OwnerAppUpdateInfo update, {
+    bool autoStart = false,
+  }) {
     bool isDownloading = false;
     double progress = 0.0;
     String stageText = '';
     String sizeText = '';
     String? infoOrErrorText;
     File? downloadedApk;
+    int autoCountdown = (autoStart || update.autoUpdate) ? 5 : 0;
+    Timer? countdownTimer;
+    bool timerInitialized = false;
 
     String formatMb(int bytes) => '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB';
 
@@ -227,6 +322,92 @@ class AppUpdaterService {
       barrierDismissible: !update.isCritical,
       builder: (ctx) => StatefulBuilder(
         builder: (context, setDialogState) {
+          Future<void> startDownloadAndInstall() async {
+            countdownTimer?.cancel();
+            if (downloadedApk != null) {
+              final status = await installDownloadedApk(downloadedApk!);
+              if (status == 'PERMISSION_REQUIRED' && ctx.mounted) {
+                setDialogState(() {
+                  infoOrErrorText =
+                      'يرجى السماح بالتثبيت من هذا التطبيق ثم الضغط على "تثبيت التحديث الآن" مرة أخرى.';
+                });
+              }
+              return;
+            }
+
+            setDialogState(() {
+              autoCountdown = 0;
+              isDownloading = true;
+              progress = 0.0;
+              stageText = 'جاري تجهيز التحديث...';
+              sizeText = '';
+              infoOrErrorText = null;
+            });
+
+            final apk = await downloadApkPackage(
+              update,
+              onStage: (s) {
+                if (ctx.mounted) setDialogState(() => stageText = s);
+              },
+              onProgress: (pVal, dl, tot) {
+                if (ctx.mounted) {
+                  setDialogState(() {
+                    progress = pVal;
+                    stageText = 'جاري تنزيل التحديث...';
+                    sizeText = tot > 0 ? '${formatMb(dl)} / ${formatMb(tot)}' : formatMb(dl);
+                  });
+                }
+              },
+            );
+
+            if (apk != null) {
+              downloadedApk = apk;
+              if (ctx.mounted) {
+                setDialogState(() {
+                  progress = 1.0;
+                  stageText = 'اكتمل التنزيل! جاري فتح المثبّت لتحديث التطبيق...';
+                });
+              }
+              final status = await installDownloadedApk(apk);
+              if (status == 'PERMISSION_REQUIRED' && ctx.mounted) {
+                setDialogState(() {
+                  isDownloading = false;
+                  infoOrErrorText =
+                      'تم فتح إعدادات الصلاحية — فعّل "السماح من هذا المصدر" ثم اضغط "تثبيت التحديث الآن".';
+                });
+              } else if (status == 'ERROR') {
+                final uri = Uri.parse(update.downloadUrl);
+                if (await canLaunchUrl(uri)) {
+                  await launchUrl(uri, mode: LaunchMode.externalApplication);
+                }
+                if (ctx.mounted) setDialogState(() => isDownloading = false);
+              } else if (ctx.mounted) {
+                setDialogState(() => isDownloading = false);
+              }
+            } else if (ctx.mounted) {
+              setDialogState(() {
+                isDownloading = false;
+                infoOrErrorText = 'تعذر التنزيل حالياً. تأكد من الإنترنت وحاول مجدداً.';
+              });
+            }
+          }
+
+          if (autoCountdown > 0 && !timerInitialized) {
+            timerInitialized = true;
+            countdownTimer = Timer.periodic(const Duration(seconds: 1), (t) {
+              if (!ctx.mounted || isDownloading) {
+                t.cancel();
+                return;
+              }
+              if (autoCountdown <= 1) {
+                t.cancel();
+                startDownloadAndInstall();
+              } else {
+                setDialogState(() => autoCountdown -= 1);
+              }
+            });
+          }
+
           return Directionality(
             textDirection: TextDirection.rtl,
             child: AlertDialog(
@@ -258,10 +439,10 @@ class AppUpdaterService {
                           ),
                         ),
                         Text(
-                          'الإصدار v${update.version} (${update.releaseDate.isNotEmpty ? update.releaseDate : "الآن"})',
+                          'الإصدار v${update.version} • ${update.remainingWindowLabel.isNotEmpty ? update.remainingWindowLabel : update.releaseDate}',
                           style: const TextStyle(
                             color: Color(0xFF059669),
-                            fontSize: 12,
+                            fontSize: 11.5,
                             fontWeight: FontWeight.bold,
                           ),
                         ),
@@ -292,7 +473,7 @@ class AppUpdaterService {
                           Container(
                             padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
                             decoration: BoxDecoration(
-                              color: const Color(0xFF10B981).withOpacity(0.15),
+                              color: const Color(0xFF10B981).withValues(alpha: 0.15),
                               borderRadius: BorderRadius.circular(8),
                             ),
                             child: Text(
@@ -307,7 +488,7 @@ class AppUpdaterService {
                         ],
                       ),
                     ),
-                    const SizedBox(height: 14),
+                    const SizedBox(height: 12),
                     const Text(
                       'أبرز الإضافات والميزات:',
                       style: TextStyle(
@@ -367,6 +548,17 @@ class AppUpdaterService {
                         ],
                       ),
                     ),
+                    if (autoCountdown > 0 && !isDownloading) ...[
+                      const SizedBox(height: 10),
+                      Text(
+                        'سيبدأ التنزيل التلقائي خلال $autoCountdown ثوانٍ...',
+                        style: const TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.bold,
+                          color: Color(0xFF059669),
+                        ),
+                      ),
+                    ],
                     if (isDownloading) ...[
                       const SizedBox(height: 16),
                       Row(
@@ -428,7 +620,10 @@ class AppUpdaterService {
               actions: [
                 if (!isDownloading && !update.isCritical)
                   TextButton(
-                    onPressed: () => Navigator.pop(ctx),
+                    onPressed: () {
+                      countdownTimer?.cancel();
+                      Navigator.pop(ctx);
+                    },
                     child: const Text('لاحقاً', style: TextStyle(color: Color(0xFF64748B))),
                   ),
                 FilledButton.icon(
@@ -445,86 +640,14 @@ class AppUpdaterService {
                         : (downloadedApk != null ? 'تثبيت التحديث الآن' : 'تحديث الآن'),
                     style: const TextStyle(fontWeight: FontWeight.bold),
                   ),
-                  onPressed: isDownloading
-                      ? null
-                      : () async {
-                          if (downloadedApk != null) {
-                            final status = await installDownloadedApk(downloadedApk!);
-                            if (status == 'PERMISSION_REQUIRED' && ctx.mounted) {
-                              setDialogState(() {
-                                infoOrErrorText =
-                                    'يرجى السماح بالتثبيت من هذا التطبيق ثم الضغط على "تثبيت التحديث الآن" مرة أخرى.';
-                              });
-                            }
-                            return;
-                          }
-
-                          setDialogState(() {
-                            isDownloading = true;
-                            progress = 0.0;
-                            stageText = 'جاري تجهيز التحديث...';
-                            sizeText = '';
-                            infoOrErrorText = null;
-                          });
-
-                          final apk = await downloadApkFromGitHub(
-                            update,
-                            onStage: (s) {
-                              if (ctx.mounted) setDialogState(() => stageText = s);
-                            },
-                            onProgress: (pVal, dl, tot) {
-                              if (ctx.mounted) {
-                                setDialogState(() {
-                                  progress = pVal;
-                                  stageText = 'جاري تنزيل التحديث من GitHub...';
-                                  sizeText = tot > 0
-                                      ? '${formatMb(dl)} / ${formatMb(tot)}'
-                                      : formatMb(dl);
-                                });
-                              }
-                            },
-                          );
-
-                          if (apk != null) {
-                            downloadedApk = apk;
-                            if (ctx.mounted) {
-                              setDialogState(() {
-                                progress = 1.0;
-                                stageText = 'اكتمل التنزيل! جاري فتح المثبّت لتحديث التطبيق...';
-                              });
-                            }
-                            final status = await installDownloadedApk(apk);
-                            if (status == 'PERMISSION_REQUIRED' && ctx.mounted) {
-                              setDialogState(() {
-                                isDownloading = false;
-                                infoOrErrorText =
-                                    'تم فتح إعدادات الصلاحية — فعّل "السماح من هذا المصدر" ثم اضغط "تثبيت التحديث الآن".';
-                              });
-                            } else if (status == 'ERROR') {
-                              // fallback للمتصفح عند أي قيود جهاز
-                              final uri = Uri.parse(update.downloadUrl);
-                              if (await canLaunchUrl(uri)) {
-                                await launchUrl(uri, mode: LaunchMode.externalApplication);
-                              }
-                              if (ctx.mounted) setDialogState(() => isDownloading = false);
-                            } else if (ctx.mounted) {
-                              setDialogState(() => isDownloading = false);
-                            }
-                          } else if (ctx.mounted) {
-                            setDialogState(() {
-                              isDownloading = false;
-                              infoOrErrorText =
-                                  'تعذر التنزيل المباشر من GitHub. تأكد من الإنترنت وحاول مجدداً.';
-                            });
-                          }
-                        },
+                  onPressed: isDownloading ? null : startDownloadAndInstall,
                 ),
               ],
             ),
           );
         },
       ),
-    );
+    ).then((_) => countdownTimer?.cancel());
   }
 
   /// إظهار رسالة تفيد بأن التطبيق محدث بالكامل
@@ -541,7 +664,7 @@ class AppUpdaterService {
               Container(
                 padding: const EdgeInsets.all(8),
                 decoration: BoxDecoration(
-                  color: const Color(0xFF10B981).withOpacity(0.15),
+                  color: const Color(0xFF10B981).withValues(alpha: 0.15),
                   shape: BoxShape.circle,
                 ),
                 child: const Icon(Icons.verified_rounded, color: Color(0xFF059669), size: 26),

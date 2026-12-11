@@ -1,8 +1,8 @@
-name: Keep Supabase Alive (Prevent 7-Day Pause)
+name: Keep Supabase Alive & Auto-Clean Expired OTA Updates
 
 on:
   schedule:
-    # تشغيل تلقائي كل 12 ساعة (مرتين يومياً) لضمان عدم توقف Supabase المجاني أبداً
+    # تشغيل تلقائي كل 12 ساعة (مرتين يومياً) لإبقاء Supabase نشطاً وحذف التحديثات منتهية المهلة تلقائياً
     - cron: '0 */12 * * *'
   workflow_dispatch:
 
@@ -10,7 +10,7 @@ jobs:
   ping-supabase:
     runs-on: ubuntu-latest
     steps:
-      - name: Active DB Heartbeat Write & Read on Supabase
+      - name: Active DB Heartbeat & Expired OTA Package Cleanup
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL || 'https://bwgilcmzffcwdcxhfyfk.supabase.co' }}
           SUPABASE_KEY: ${{ secrets.SUPABASE_ANON_KEY || 'sb_publishable_fS45ChjUqSx9LV3IBjny_A_kv048V16' }}
@@ -32,4 +32,11 @@ jobs:
             -H "apikey: $SUPABASE_KEY" \
             -H "Authorization: Bearer $SUPABASE_KEY" > /dev/null
 
-          echo "✅ Supabase DB heartbeat completed successfully at $NOW_ISO"
+          # 3) تنظيف تلقائي لملفات التحديثات المنتهية صلاحيتها من Storage لتوفير المساحة 100%
+          curl -sS --max-time 20 -X POST "$SUPABASE_URL/rest/v1/rpc/cleanup_expired_app_releases" \
+            -H "apikey: $SUPABASE_KEY" \
+            -H "Authorization: Bearer $SUPABASE_KEY" \
+            -H "Content-Type: application/json" \
+            -d '{}' || true
+
+          echo "✅ Supabase DB heartbeat & expired OTA cleanup completed at $NOW_ISO"
