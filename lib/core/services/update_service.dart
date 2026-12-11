@@ -299,13 +299,12 @@ exit
     }
   }
 
-  /// تنزيل حزمة التحديث مع أخذ نسخة احتياطية إجبارية وشريط تقدم دقيق
+  /// تنزيل حزمة التحديث مع استئناف تلقائي (HTTP Range Resume) عند تذبذب/ضعف الإنترنت
   static Future<File?> downloadUpdatePackage(
     AppUpdateInfo update, {
     Function(double progress, int downloadedBytes, int totalBytes)? onProgress,
     Function(String stage)? onStage,
   }) async {
-    final client = HttpClient();
     try {
       // 1. أخذ نسخة احتياطية شاملة للأمان التام قبل لمس أي ملف
       await createSafetyBackupBeforeUpdate(onStage: onStage);
@@ -318,63 +317,127 @@ exit
         await updateDir.create(recursive: true);
       }
 
+      final partFile = File(p.join(updateDir.path, 'pharmaos_update_${update.version}.zip.part'));
       final zipFile = File(p.join(updateDir.path, 'pharmaos_update_${update.version}.zip'));
-      if (await zipFile.exists()) {
-        await zipFile.delete();
-      }
 
-      client.connectionTimeout = const Duration(seconds: 20);
-      final uri = Uri.parse(update.downloadUrl);
-      final request = await client.getUrl(uri);
-      request.followRedirects = true;
-      request.maxRedirects = 8;
-      final response = await request.close().timeout(const Duration(seconds: 30));
+      int expectedTotal = update.packageSizeBytes;
+      const maxAttempts = 15;
 
-      if (response.statusCode != 200) {
-        debugPrint('❌ Update download HTTP ${response.statusCode}');
-        return null;
-      }
+      for (int attempt = 1; attempt <= maxAttempts; attempt++) {
+        final client = HttpClient();
+        client.connectionTimeout = const Duration(seconds: 25);
+        client.idleTimeout = const Duration(seconds: 30);
 
-      final totalBytes = response.contentLength > 0
-          ? response.contentLength
-          : update.packageSizeBytes;
-      int downloadedBytes = 0;
+        int existingBytes = await partFile.exists() ? await partFile.length() : 0;
+        if (expectedTotal > 0 && existingBytes > expectedTotal) {
+          await partFile.delete();
+          existingBytes = 0;
+        }
+        if (expectedTotal > 0 && existingBytes == expectedTotal) {
+          break;
+        }
 
-      final sink = zipFile.openWrite();
-      await for (final chunk in response) {
-        sink.add(chunk);
-        downloadedBytes += chunk.length;
-        if (onProgress != null) {
-          final progress = totalBytes > 0
-              ? (downloadedBytes / totalBytes).clamp(0.0, 1.0)
-              : 0.0;
-          onProgress(progress, downloadedBytes, totalBytes);
+        IOSink? sink;
+        try {
+          final uri = Uri.parse(update.downloadUrl);
+          final request = await client.getUrl(uri);
+          request.followRedirects = true;
+          request.maxRedirects = 8;
+          if (existingBytes > 0) {
+            request.headers.set(HttpHeaders.rangeHeader, 'bytes=$existingBytes-');
+          }
+
+          final response = await request.close().timeout(const Duration(seconds: 35));
+
+          if (response.statusCode == 416 && expectedTotal > 0 && existingBytes >= expectedTotal) {
+            break;
+          }
+          if (response.statusCode != 200 && response.statusCode != 206) {
+            debugPrint('❌ Update download HTTP ${response.statusCode} (attempt $attempt)');
+            if (attempt == maxAttempts) return null;
+            await Future.delayed(const Duration(seconds: 2));
+            continue;
+          }
+
+          final isResumed = response.statusCode == 206 && existingBytes > 0;
+          if (!isResumed) {
+            existingBytes = 0;
+          }
+
+          if (response.contentLength > 0) {
+            final computedTotal = isResumed
+                ? existingBytes + response.contentLength
+                : response.contentLength;
+            if (computedTotal > 0) expectedTotal = computedTotal;
+          }
+
+          int downloadedBytes = existingBytes;
+          if (onProgress != null && expectedTotal > 0 && downloadedBytes > 0) {
+            onProgress(
+              (downloadedBytes / expectedTotal).clamp(0.0, 1.0),
+              downloadedBytes,
+              expectedTotal,
+            );
+          }
+
+          sink = partFile.openWrite(mode: isResumed ? FileMode.append : FileMode.write);
+          final chunkStream = response.timeout(const Duration(seconds: 30));
+          await for (final chunk in chunkStream) {
+            sink.add(chunk);
+            downloadedBytes += chunk.length;
+            if (onProgress != null) {
+              final progress = expectedTotal > 0
+                  ? (downloadedBytes / expectedTotal).clamp(0.0, 1.0)
+                  : 0.0;
+              onProgress(progress, downloadedBytes, expectedTotal);
+            }
+          }
+          await sink.flush();
+          await sink.close();
+          sink = null;
+
+          if (expectedTotal <= 0 || downloadedBytes >= expectedTotal) {
+            break;
+          }
+        } catch (e) {
+          debugPrint('⚠️ Download interrupted (attempt $attempt/$maxAttempts): $e');
+          try {
+            await sink?.flush();
+            await sink?.close();
+          } catch (_) {}
+          if (attempt == maxAttempts) return null;
+          final currentLen = await partFile.exists() ? await partFile.length() : 0;
+          final pct = expectedTotal > 0
+              ? ((currentLen / expectedTotal) * 100).clamp(0, 100).toStringAsFixed(0)
+              : '0';
+          onStage?.call('تذبذب الإنترنت — جاري استكمال التنزيل تلقائياً من $pct%...');
+          await Future.delayed(const Duration(seconds: 2));
+        } finally {
+          client.close(force: true);
         }
       }
-      await sink.flush();
-      await sink.close();
 
-      if (await zipFile.length() == 0) {
+      if (!await partFile.exists() || await partFile.length() == 0) {
         return null;
       }
 
       // التحقق من بصمة SHA-256 إن توفرت
       if (update.sha256 != null && update.sha256!.trim().isNotEmpty) {
         onStage?.call('جاري التحقق من سلامة ملف التحديث (SHA-256)...');
-        final digest = await sha256.bind(zipFile.openRead()).first;
+        final digest = await sha256.bind(partFile.openRead()).first;
         if (digest.toString().toLowerCase() != update.sha256!.trim().toLowerCase()) {
           debugPrint('❌ SHA-256 mismatch! Expected ${update.sha256}, got $digest');
-          await zipFile.delete();
+          await partFile.delete();
           return null;
         }
       }
 
+      if (await zipFile.exists()) await zipFile.delete();
+      await partFile.rename(zipFile.path);
       return zipFile;
     } catch (e) {
       debugPrint('Error downloading update package: $e');
       return null;
-    } finally {
-      client.close(force: true);
     }
   }
 

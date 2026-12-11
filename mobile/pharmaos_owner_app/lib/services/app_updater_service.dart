@@ -228,58 +228,116 @@ class AppUpdaterService {
     }
   }
 
-  /// تنزيل ملف APK مباشرة داخل التطبيق من السيرفر مع شريط تقدم
+  /// تنزيل ملف APK مباشرة داخل التطبيق مع استئناف تلقائي (HTTP Range Resume) للنت الضعيف
   static Future<File?> downloadApkPackage(
     OwnerAppUpdateInfo update, {
     Function(double progress, int downloaded, int total)? onProgress,
     Function(String stage)? onStage,
   }) async {
-    final client = HttpClient();
     try {
       onStage?.call('جاري حفظ نسخة احتياطية آمنة للإعدادات قبل التحديث...');
       await _backupOwnerSettingsBeforeUpdate();
 
       onStage?.call('جاري تنزيل التحديث...');
       final cacheDir = await getTemporaryDirectory();
+      final partFile = File(p.join(cacheDir.path, 'pharmaos_owner_v${update.version}.apk.part'));
       final apkFile = File(p.join(cacheDir.path, 'pharmaos_owner_v${update.version}.apk'));
-      if (await apkFile.exists()) {
-        await apkFile.delete();
-      }
 
-      client.connectionTimeout = const Duration(seconds: 20);
-      final request = await client.getUrl(Uri.parse(update.downloadUrl));
-      request.followRedirects = true;
-      request.maxRedirects = 8;
-      final response = await request.close().timeout(const Duration(seconds: 30));
+      int expectedTotal = update.packageSizeBytes;
+      const maxAttempts = 15;
 
-      if (response.statusCode != 200) {
-        return null;
-      }
+      for (int attempt = 1; attempt <= maxAttempts; attempt++) {
+        final client = HttpClient();
+        client.connectionTimeout = const Duration(seconds: 25);
+        client.idleTimeout = const Duration(seconds: 30);
 
-      final totalBytes = response.contentLength > 0
-          ? response.contentLength
-          : update.packageSizeBytes;
-      int downloaded = 0;
+        int existingBytes = await partFile.exists() ? await partFile.length() : 0;
+        if (expectedTotal > 0 && existingBytes > expectedTotal) {
+          await partFile.delete();
+          existingBytes = 0;
+        }
+        if (expectedTotal > 0 && existingBytes == expectedTotal) {
+          break;
+        }
 
-      final sink = apkFile.openWrite();
-      await for (final chunk in response) {
-        sink.add(chunk);
-        downloaded += chunk.length;
-        if (onProgress != null) {
-          final progress = totalBytes > 0 ? (downloaded / totalBytes).clamp(0.0, 1.0) : 0.0;
-          onProgress(progress, downloaded, totalBytes);
+        IOSink? sink;
+        try {
+          final request = await client.getUrl(Uri.parse(update.downloadUrl));
+          request.followRedirects = true;
+          request.maxRedirects = 8;
+          if (existingBytes > 0) {
+            request.headers.set(HttpHeaders.rangeHeader, 'bytes=$existingBytes-');
+          }
+
+          final response = await request.close().timeout(const Duration(seconds: 35));
+          if (response.statusCode == 416 && expectedTotal > 0 && existingBytes >= expectedTotal) {
+            break;
+          }
+          if (response.statusCode != 200 && response.statusCode != 206) {
+            if (attempt == maxAttempts) return null;
+            await Future.delayed(const Duration(seconds: 2));
+            continue;
+          }
+
+          final isResumed = response.statusCode == 206 && existingBytes > 0;
+          if (!isResumed) existingBytes = 0;
+
+          if (response.contentLength > 0) {
+            final computedTotal = isResumed
+                ? existingBytes + response.contentLength
+                : response.contentLength;
+            if (computedTotal > 0) expectedTotal = computedTotal;
+          }
+
+          int downloaded = existingBytes;
+          if (onProgress != null && expectedTotal > 0 && downloaded > 0) {
+            onProgress((downloaded / expectedTotal).clamp(0.0, 1.0), downloaded, expectedTotal);
+          }
+
+          sink = partFile.openWrite(mode: isResumed ? FileMode.append : FileMode.write);
+          final chunkStream = response.timeout(const Duration(seconds: 30));
+          await for (final chunk in chunkStream) {
+            sink.add(chunk);
+            downloaded += chunk.length;
+            if (onProgress != null) {
+              final progress = expectedTotal > 0
+                  ? (downloaded / expectedTotal).clamp(0.0, 1.0)
+                  : 0.0;
+              onProgress(progress, downloaded, expectedTotal);
+            }
+          }
+          await sink.flush();
+          await sink.close();
+          sink = null;
+
+          if (expectedTotal <= 0 || downloaded >= expectedTotal) {
+            break;
+          }
+        } catch (e) {
+          debugPrint('⚠️ APK download interrupted (attempt $attempt/$maxAttempts): $e');
+          try {
+            await sink?.flush();
+            await sink?.close();
+          } catch (_) {}
+          if (attempt == maxAttempts) return null;
+          final curLen = await partFile.exists() ? await partFile.length() : 0;
+          final pct = expectedTotal > 0
+              ? ((curLen / expectedTotal) * 100).clamp(0, 100).toStringAsFixed(0)
+              : '0';
+          onStage?.call('تذبذب الإنترنت — جاري استكمال التنزيل تلقائياً من $pct%...');
+          await Future.delayed(const Duration(seconds: 2));
+        } finally {
+          client.close(force: true);
         }
       }
-      await sink.flush();
-      await sink.close();
 
-      if (await apkFile.length() == 0) return null;
+      if (!await partFile.exists() || await partFile.length() == 0) return null;
+      if (await apkFile.exists()) await apkFile.delete();
+      await partFile.rename(apkFile.path);
       return apkFile;
     } catch (e) {
       debugPrint('Error downloading APK: $e');
       return null;
-    } finally {
-      client.close(force: true);
     }
   }
 
