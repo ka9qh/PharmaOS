@@ -1,6 +1,7 @@
 // خدمة إدارة التراخيص وتعدد الصيدليات والفروع - PharmaOS License & Multi-Tenant Service
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
 import 'package:crypto/crypto.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:http/http.dart' as http;
@@ -85,6 +86,7 @@ class LicenseService {
         headers: {
           'apikey': key,
           'Authorization': 'Bearer $key',
+          'x-license-key': config.licenseKey,
         },
       ).timeout(const Duration(seconds: 5));
       
@@ -148,6 +150,7 @@ class LicenseService {
         headers: {
           'apikey': key,
           'Authorization': 'Bearer $key',
+          'x-license-key': licenseKey.trim(),
         },
       ).timeout(const Duration(seconds: 10));
       
@@ -172,6 +175,7 @@ class LicenseService {
           headers: {
             'apikey': key,
             'Authorization': 'Bearer $key',
+            'x-license-key': licenseKey.trim(),
           },
         ).timeout(const Duration(seconds: 25));
         
@@ -193,6 +197,7 @@ class LicenseService {
             headers: {
               'apikey': key,
               'Authorization': 'Bearer $key',
+              'x-license-key': licenseKey.trim(),
               'Content-Type': 'application/json',
             },
             body: json.encode({'branch_device_fingerprint': deviceId}),
@@ -203,6 +208,7 @@ class LicenseService {
             headers: {
               'apikey': key,
               'Authorization': 'Bearer $key',
+              'x-license-key': licenseKey.trim(),
               'Content-Type': 'application/json',
             },
             body: json.encode({'device_fingerprint': deviceId}),
@@ -230,6 +236,102 @@ class LicenseService {
       
     } catch (e) {
       return false;
+    }
+  }
+
+  /// إنشاء وتوثيق صيدلية جديدة برقم وترخيص فريدين معزولين تماماً في قاعدة البيانات
+  static Future<({bool ok, String message, TenantConfig? config})> registerNewUniquePharmacy({
+    required String pharmacyName,
+    required String licenseType, // 'single' أو 'multi_branch'
+  }) async {
+    final cleanName = pharmacyName.trim().isEmpty ? 'صيدلية PharmaOS' : pharmacyName.trim();
+    final safeType = licenseType == 'multi_branch' ? 'multi_branch' : 'single';
+    final prefix = safeType == 'multi_branch' ? 'PHARMAOS-MULTI' : 'PHARMAOS-SINGLE';
+    final rng = Random.secure();
+    const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+    String seg(int n) => List.generate(n, (_) => chars[rng.nextInt(chars.length)]).join();
+    final newLicenseKey = '$prefix-${seg(4)}-${seg(4)}-${seg(4)}';
+
+    try {
+      final url = await CloudSyncService.getSupabaseUrl();
+      final key = await CloudSyncService.getSupabaseAnonKey();
+      final headers = {
+        'apikey': key,
+        'Authorization': 'Bearer $key',
+        'x-license-key': newLicenseKey,
+        'Content-Type': 'application/json',
+        'Prefer': 'return=representation',
+      };
+
+      final pRes = await http
+          .post(
+            Uri.parse('$url/rest/v1/pharmacies'),
+            headers: headers,
+            body: jsonEncode({
+              'name': cleanName,
+              'license_key': newLicenseKey,
+              'license_type': safeType,
+              'is_active': true,
+            }),
+          )
+          .timeout(const Duration(seconds: 10));
+
+      if (pRes.statusCode < 200 || pRes.statusCode >= 300) {
+        return (
+          ok: false,
+          message: 'تعذر تسجيل الصيدلية في السحابة (HTTP ${pRes.statusCode}): ${pRes.body}',
+          config: null,
+        );
+      }
+
+      final pList = jsonDecode(pRes.body);
+      final pId = (pList is List && pList.isNotEmpty)
+          ? pList.first['id'].toString()
+          : DateTime.now().millisecondsSinceEpoch.toString().substring(7);
+
+      // إنشاء الفرع الرئيسي الخاص بهذه الصيدلية فقط
+      String bId = '1';
+      try {
+        final bRes = await http
+            .post(
+              Uri.parse('$url/rest/v1/branches'),
+              headers: headers,
+              body: jsonEncode({
+                'pharmacy_id': int.tryParse(pId) ?? 2,
+                'name': 'الفرع الرئيسي',
+                'branch_activation_key': 'MAIN-${seg(4)}',
+                'is_active': true,
+              }),
+            )
+            .timeout(const Duration(seconds: 8));
+        if (bRes.statusCode >= 200 && bRes.statusCode < 300) {
+          final bList = jsonDecode(bRes.body);
+          if (bList is List && bList.isNotEmpty) {
+            bId = bList.first['id'].toString();
+          }
+        }
+      } catch (_) {}
+
+      final current = await getTenantConfig();
+      final updated = current.copyWith(
+        pharmacyId: pId,
+        pharmacyName: cleanName,
+        licenseKey: newLicenseKey,
+        branchId: bId,
+        branchName: 'الفرع الرئيسي',
+        licenseType: safeType,
+        isActivated: true,
+        pausedByAdmin: false,
+      );
+      await saveTenantConfig(updated);
+      CloudSyncService.scheduleSync(reason: 'new_unique_pharmacy');
+      return (
+        ok: true,
+        message: 'تم إنشاء هوية وترخيص معزول بنجاح (#$pId • $newLicenseKey)',
+        config: updated,
+      );
+    } catch (e) {
+      return (ok: false, message: 'تعذر الاتصال بالسيرفر: $e', config: null);
     }
   }
 }

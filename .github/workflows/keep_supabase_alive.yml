@@ -13,23 +13,23 @@ jobs:
       - name: Active DB Heartbeat Write & Read on Supabase
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL || 'https://bwgilcmzffcwdcxhfyfk.supabase.co' }}
-          SUPABASE_KEY: ${{ secrets.SUPABASE_ANON_KEY || 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImJ3Z2lsY216ZmZjd2RjeGhmeWZrIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODg5MDMzMzEsImV4cCI6MjEwNDQ3OTMzMX0.ldSLO0S-OvUb1RR9ewMkM-COVvlon0-hl6tBh4VsjGA' }}
+          SUPABASE_KEY: ${{ secrets.SUPABASE_ANON_KEY || 'sb_publishable_fS45ChjUqSx9LV3IBjny_A_kv048V16' }}
         run: |
           set -e
           NOW_ISO=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
           echo "Pinging Supabase at $NOW_ISO -> $SUPABASE_URL"
 
-          # 1) فحص القراءة من قاعدة البيانات
-          curl -fsS --max-time 20 -X GET "$SUPABASE_URL/rest/v1/pharmacies?select=id&limit=1" \
-            -H "apikey: $SUPABASE_KEY" \
-            -H "Authorization: Bearer $SUPABASE_KEY" > /dev/null
-
-          # 2) كتابة نبضة حقيقية في جدول supabase_keepalive لإبقاء محرك PostgreSQL نشطاً
-          curl -sS --max-time 20 -X POST "$SUPABASE_URL/rest/v1/supabase_keepalive" \
+          # 1) كتابة نبضة حقيقية في جدول supabase_keepalive لإبقاء محرك PostgreSQL نشطاً
+          curl -fsS --max-time 20 -X POST "$SUPABASE_URL/rest/v1/supabase_keepalive" \
             -H "apikey: $SUPABASE_KEY" \
             -H "Authorization: Bearer $SUPABASE_KEY" \
             -H "Content-Type: application/json" \
             -H "Prefer: resolution=merge-duplicates,return=minimal" \
-            -d "{\"id\":1,\"last_ping_at\":\"$NOW_ISO\",\"source\":\"github_actions\"}" > /dev/null || true
+            -d "{\"id\":1,\"last_ping_at\":\"$NOW_ISO\",\"source\":\"github_actions\"}" > /dev/null
+
+          # 2) قراءة للتأكد من استجابة PostgREST وقاعدة البيانات
+          curl -fsS --max-time 20 -X GET "$SUPABASE_URL/rest/v1/supabase_keepalive?id=eq.1" \
+            -H "apikey: $SUPABASE_KEY" \
+            -H "Authorization: Bearer $SUPABASE_KEY" > /dev/null
 
           echo "✅ Supabase DB heartbeat completed successfully at $NOW_ISO"

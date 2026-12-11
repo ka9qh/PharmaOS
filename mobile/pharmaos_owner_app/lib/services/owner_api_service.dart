@@ -69,6 +69,7 @@ class OwnerApiService {
         'apikey': cfg.supabaseKey.isNotEmpty ? cfg.supabaseKey : SupabaseConfig.anonKey,
         'Authorization':
             'Bearer ${cfg.supabaseKey.isNotEmpty ? cfg.supabaseKey : SupabaseConfig.anonKey}',
+        'x-license-key': cfg.licenseKey.trim(),
         'Content-Type': 'application/json',
         if (preferUpsert) 'Prefer': 'resolution=merge-duplicates,return=minimal',
       };
@@ -564,6 +565,20 @@ class OwnerApiService {
   }
 
   static Future<List<TeleConsultation>> fetchConsultations(OwnerConfig cfg) async {
+    final primary = await _getListWithCache(
+      cfg: cfg,
+      cacheKey: 'tele_consults_cloud_${cfg.pharmacyId}',
+      queryPath:
+          'cloud_tele_consultations?pharmacy_id=eq.${cfg.pharmacyId}&order=created_at.desc&limit=60',
+    );
+    if (primary.rows.isNotEmpty) {
+      return primary.rows.map((r) => TeleConsultation.fromJson({
+            ...r,
+            'sender_name': r['pharmacist_name'] ?? r['sender_name'] ?? 'الصيدلي المناوب',
+            'owner_reply': r['manager_reply'] ?? r['owner_reply'],
+            'replied_at': r['answered_at'] ?? r['replied_at'],
+          })).toList();
+    }
     final res = await _getListWithCache(
       cfg: cfg,
       cacheKey: 'tele_consults_${cfg.pharmacyId}',
@@ -580,6 +595,23 @@ class OwnerApiService {
     required List<String> suggestedMedicines,
   }) async {
     try {
+      final isNumericId = int.tryParse(consultationId) != null;
+      if (isNumericId) {
+        final res = await http
+            .patch(
+              Uri.parse('${_baseUrl(cfg)}/rest/v1/cloud_tele_consultations?id=eq.$consultationId'),
+              headers: _headers(cfg),
+              body: jsonEncode({
+                'manager_reply': ownerReply,
+                'manager_name': 'المدير (${cfg.pharmacyName})',
+                'suggested_medicines': suggestedMedicines.join(', '),
+                'status': 'answered',
+                'answered_at': DateTime.now().toIso8601String(),
+              }),
+            )
+            .timeout(SupabaseConfig.requestTimeout);
+        if (res.statusCode >= 200 && res.statusCode < 300) return true;
+      }
       final res = await http
           .patch(
             Uri.parse('${_baseUrl(cfg)}/rest/v1/tele_consultations?id=eq.$consultationId'),

@@ -92,6 +92,7 @@ class _SecureActivationTokensCardState extends State<SecureActivationTokensCard>
             headers: {
               'apikey': apiKey,
               'Authorization': 'Bearer $apiKey',
+              'x-license-key': _licenseKey,
               'Content-Type': 'application/json',
             },
           )
@@ -138,6 +139,7 @@ class _SecureActivationTokensCardState extends State<SecureActivationTokensCard>
             headers: {
               'apikey': apiKey,
               'Authorization': 'Bearer $apiKey',
+              'x-license-key': _licenseKey,
               'Content-Type': 'application/json',
             },
             body: jsonEncode({'is_active': newStatus}),

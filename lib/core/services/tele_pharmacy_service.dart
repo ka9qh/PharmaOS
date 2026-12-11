@@ -91,10 +91,16 @@ class TeleConsultation {
 }
 
 class TelePharmacyService {
-  static Map<String, String> _getHeaders(String apiKey) {
+  static String _cachedLicenseKey = 'PHARMAOS-COMMERCIAL-LIFETIME';
+
+  static Map<String, String> _getHeaders(String apiKey, {String? licenseKey}) {
+    final lKey = (licenseKey != null && licenseKey.trim().isNotEmpty)
+        ? licenseKey.trim()
+        : _cachedLicenseKey;
     return {
       'apikey': apiKey,
       'Authorization': 'Bearer $apiKey',
+      'x-license-key': lKey,
       'Content-Type': 'application/json',
       'Prefer': 'return=representation',
     };
@@ -112,6 +118,7 @@ class TelePharmacyService {
   }) async {
     try {
       final tenantConfig = await LicenseService.getTenantConfig();
+      _cachedLicenseKey = tenantConfig.licenseKey;
       final supabaseUrl = await CloudSyncService.getSupabaseUrl();
       final apiKey = await CloudSyncService.getSupabaseAnonKey();
       final pharmacyId = int.tryParse(tenantConfig.pharmacyId) ?? 1;
@@ -172,6 +179,7 @@ class TelePharmacyService {
   }) async {
     try {
       final tenantConfig = await LicenseService.getTenantConfig();
+      _cachedLicenseKey = tenantConfig.licenseKey;
       final supabaseUrl = await CloudSyncService.getSupabaseUrl();
       final apiKey = await CloudSyncService.getSupabaseAnonKey();
       final pharmacyId = customPharmacyId ?? (int.tryParse(tenantConfig.pharmacyId) ?? 1);

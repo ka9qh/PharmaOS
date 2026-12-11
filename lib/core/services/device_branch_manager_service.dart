@@ -208,6 +208,7 @@ class DeviceBranchManagerService {
         headers: {
           'apikey': key,
           'Authorization': 'Bearer $key',
+          'x-license-key': tenantConfig.licenseKey,
           'Content-Type': 'application/json',
           'Prefer': 'return=minimal',
         },
@@ -268,6 +269,7 @@ class DeviceBranchManagerService {
     try {
       final url = await CloudSyncService.getSupabaseUrl();
       final key = await CloudSyncService.getSupabaseAnonKey();
+      final tenant = await LicenseService.getTenantConfig();
       final pInt = int.tryParse(pharmacyId) ?? 2;
       final bInt = int.tryParse(effectiveBranchId) ?? 2;
       await http.post(
@@ -275,6 +277,7 @@ class DeviceBranchManagerService {
         headers: {
           'apikey': key,
           'Authorization': 'Bearer $key',
+          'x-license-key': tenant.licenseKey,
           'Content-Type': 'application/json',
           'Prefer': 'resolution=merge-duplicates,return=minimal',
         },
@@ -309,10 +312,12 @@ class DeviceBranchManagerService {
     required String branchName,
     required String licenseType,
     required String currentDeviceId,
+    String licenseKey = 'PHARMAOS-COMMERCIAL-LIFETIME',
   }) async {
     final headers = {
       'apikey': apiKey,
       'Authorization': 'Bearer $apiKey',
+      'x-license-key': licenseKey,
       'Content-Type': 'application/json',
       'Prefer': 'resolution=merge-duplicates,return=minimal',
     };

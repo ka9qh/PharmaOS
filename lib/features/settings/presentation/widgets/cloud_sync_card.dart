@@ -21,9 +21,13 @@ class _CloudSyncCardState extends State<CloudSyncCard> {
   bool _isSyncEnabled = true;
   bool _isSyncing = false;
   bool _isTesting = false;
+  bool _isGeneratingTenant = false;
   bool? _isOnline;
   bool _isDnsError = false;
   bool _showServerFields = false;
+  String _activeLicenseKey = 'PHARMAOS-COMMERCIAL-LIFETIME';
+  String _activeLicenseType = 'single';
+  String _activePharmacyId = '2';
   DateTime? _lastSyncTime;
   String _serverStatus = 'جاري فحص الاتصال بالسيرفر...';
 
@@ -65,6 +69,9 @@ class _CloudSyncCardState extends State<CloudSyncCard> {
         _urlCtrl.text = url;
         _keyCtrl.text = key;
         _pharmacyNameCtrl.text = pharmacyName;
+        _activeLicenseKey = tenant.licenseKey;
+        _activeLicenseType = tenant.licenseType;
+        _activePharmacyId = tenant.pharmacyId;
       });
     }
     await _testConnection(silent: true);
@@ -116,6 +123,89 @@ class _CloudSyncCardState extends State<CloudSyncCard> {
               ? 'تم حفظ الإعدادات وتأكيد الاتصال السحابي بنجاح'
               : _serverStatus),
           backgroundColor: _isOnline == true ? Colors.teal : Colors.orange.shade800,
+        ),
+      );
+    }
+  }
+
+  Future<void> _showCreateUniquePharmacyDialog() async {
+    final nameCtrl = TextEditingController(text: _pharmacyNameCtrl.text.trim());
+    String selectedType = _activeLicenseType == 'multi_branch' ? 'multi_branch' : 'single';
+
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setS) => AlertDialog(
+          title: const Text('توليد ترخيص وهوية معزولة لهذه الصيدلية'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Text(
+                'سيتم إنشاء سجل صيدلية مستقل برقم pharmacy_id ومفتاح ترخيص فريد في Supabase لعزل بياناتها تماماً عن أي صيدلية أخرى.',
+                style: TextStyle(fontSize: 12.5),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: nameCtrl,
+                decoration: const InputDecoration(
+                  labelText: 'الاسم الرسمي للصيدلية',
+                  border: OutlineInputBorder(),
+                ),
+              ),
+              const SizedBox(height: 12),
+              DropdownButtonFormField<String>(
+                value: selectedType,
+                decoration: const InputDecoration(
+                  labelText: 'نوع الترخيص',
+                  border: OutlineInputBorder(),
+                ),
+                items: const [
+                  DropdownMenuItem(
+                    value: 'single',
+                    child: Text('صيدلية فردية (عدة أجهزة كاشير بدون فروع)'),
+                  ),
+                  DropdownMenuItem(
+                    value: 'multi_branch',
+                    child: Text('صيدلية متعددة الفروع (فروع وأجهزة متعددة)'),
+                  ),
+                ],
+                onChanged: (v) {
+                  if (v != null) setS(() => selectedType = v);
+                },
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('إلغاء')),
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('إنشاء وتفعيل الآن'),
+            ),
+          ],
+        ),
+      ),
+    );
+
+    final chosenName = nameCtrl.text.trim();
+    nameCtrl.dispose();
+    if (confirmed != true || chosenName.isEmpty) return;
+
+    setState(() => _isGeneratingTenant = true);
+    final res = await LicenseService.registerNewUniquePharmacy(
+      pharmacyName: chosenName,
+      licenseType: selectedType,
+    );
+    if (!mounted) return;
+    setState(() => _isGeneratingTenant = false);
+
+    if (res.ok && res.config != null) {
+      await _loadSyncStatus();
+    }
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(res.message),
+          backgroundColor: res.ok ? Colors.teal : Colors.red.shade700,
         ),
       );
     }
@@ -230,6 +320,34 @@ class _CloudSyncCardState extends State<CloudSyncCard> {
                 ),
               ],
             ),
+            if (_activeLicenseKey == 'PHARMAOS-COMMERCIAL-LIFETIME') ...[
+              const SizedBox(height: 10),
+              Container(
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: Colors.blue.shade50,
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: Colors.blue.shade200),
+                ),
+                child: Row(
+                  children: [
+                    Icon(Icons.verified_user_outlined, color: Colors.blue.shade800, size: 20),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Text(
+                        'الصيدلية تعمل حالياً بالرمز التجريبي الافتراضي (#$_activePharmacyId). لتسليم النظام لأكثر من صيدلية بعزل تام، أنشئ لها ترخيصاً فريداً الآن.',
+                        style: TextStyle(fontSize: 12, color: Colors.blue.shade900),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    FilledButton.tonal(
+                      onPressed: _isGeneratingTenant ? null : _showCreateUniquePharmacyDialog,
+                      child: Text(_isGeneratingTenant ? 'جاري الإنشاء...' : 'توليد ترخيص فريد'),
+                    ),
+                  ],
+                ),
+              ),
+            ],
             if (_isDnsError) ...[
               const SizedBox(height: 10),
               Container(

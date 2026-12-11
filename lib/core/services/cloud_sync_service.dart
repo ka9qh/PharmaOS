@@ -137,9 +137,7 @@ class CloudSyncService {
   static Future<String> getSupabaseAnonKey() async {
     final prefs = await SharedPreferences.getInstance();
     final saved = prefs.getString(_prefCustomSupabaseKey);
-    if (saved != null &&
-        saved.trim().length > 50 &&
-        !saved.contains('sb_publishable')) {
+    if (saved != null && saved.trim().length > 20) {
       return saved.trim();
     }
     return defaultSupabaseAnonKey;
@@ -153,7 +151,7 @@ class CloudSyncService {
     if (cleanUrl.startsWith('http')) {
       await prefs.setString(_prefCustomSupabaseUrl, cleanUrl);
     }
-    if (anonKey.trim().length > 50) {
+    if (anonKey.trim().length > 20) {
       await prefs.setString(_prefCustomSupabaseKey, anonKey.trim());
     }
   }
@@ -161,11 +159,12 @@ class CloudSyncService {
   static Future<({bool ok, String message, bool isDnsError})> testCloudConnection() async {
     final url = await getSupabaseUrl();
     final key = await getSupabaseAnonKey();
+    final tenant = await LicenseService.getTenantConfig();
     try {
       final res = await http
           .get(
             Uri.parse('$url/rest/v1/pharmacies?select=id&limit=1'),
-            headers: _getHeaders(key),
+            headers: _getHeaders(key, licenseKey: tenant.licenseKey),
           )
           .timeout(const Duration(seconds: 8));
       if (res.statusCode >= 200 && res.statusCode < 300) {
@@ -211,11 +210,13 @@ class CloudSyncService {
     return fallback;
   }
 
-  static Map<String, String> _getHeaders(String apiKey) {
+  static Map<String, String> _getHeaders(String apiKey, {String? licenseKey}) {
     final key = apiKey.trim().isNotEmpty ? apiKey.trim() : SupabaseConfig.anonKey;
     return {
       'apikey': key,
       'Authorization': 'Bearer $key',
+      if (licenseKey != null && licenseKey.trim().isNotEmpty)
+        'x-license-key': licenseKey.trim(),
       'Content-Type': 'application/json',
       'Prefer': 'return=minimal',
     };
@@ -272,7 +273,7 @@ class CloudSyncService {
       var tenantConfig = await LicenseService.getTenantConfig();
       final supabaseUrl = await getSupabaseUrl();
       final apiKey = await getSupabaseAnonKey();
-      final headers = _getHeaders(apiKey);
+      final headers = _getHeaders(apiKey, licenseKey: tenantConfig.licenseKey);
 
       final db = sl<AppDatabase>();
       int syncedSalesCount = 0;
@@ -328,6 +329,7 @@ class CloudSyncService {
         branchName: tenantConfig.branchName,
         licenseType: tenantConfig.licenseType,
         currentDeviceId: tenantConfig.deviceId,
+        licenseKey: tenantConfig.licenseKey,
       );
 
       // خرائط مرجعية سريعة

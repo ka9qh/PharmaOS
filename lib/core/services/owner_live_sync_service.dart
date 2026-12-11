@@ -87,6 +87,7 @@ class OwnerLiveSyncService {
   static final Set<String> _processedMessageIds = {};
 
   static String? lastChatError;
+  static String _activeLicenseKey = 'PHARMAOS-COMMERCIAL-LIFETIME';
 
   static String _generateUuidV4() {
     final random = math.Random();
@@ -180,11 +181,15 @@ class OwnerLiveSyncService {
     return fallback;
   }
 
-  static Map<String, String> _headers(String apiKey) {
+  static Map<String, String> _headers(String apiKey, {String? licenseKey}) {
     final key = apiKey.trim().isNotEmpty ? apiKey.trim() : SupabaseConfig.anonKey;
+    final lKey = (licenseKey != null && licenseKey.trim().isNotEmpty)
+        ? licenseKey.trim()
+        : _activeLicenseKey;
     return {
       'apikey': key,
       'Authorization': 'Bearer $key',
+      'x-license-key': lKey,
       'Content-Type': 'application/json',
       'Prefer': 'return=representation',
     };
@@ -197,6 +202,7 @@ class OwnerLiveSyncService {
 
     try {
       final tenantConfig = await LicenseService.getTenantConfig();
+      _activeLicenseKey = tenantConfig.licenseKey;
       final supabaseUrl = await CloudSyncService.getSupabaseUrl();
       final apiKey = await CloudSyncService.getSupabaseAnonKey();
       final pharmacyId = _resolveIntId(tenantConfig.pharmacyId, 2);
@@ -661,6 +667,7 @@ class OwnerLiveSyncService {
   static Future<List<ChatMessage>> fetchChatMessages() async {
     try {
       final tenantConfig = await LicenseService.getTenantConfig();
+      _activeLicenseKey = tenantConfig.licenseKey;
       final supabaseUrl = await CloudSyncService.getSupabaseUrl();
       final apiKey = await CloudSyncService.getSupabaseAnonKey();
       final pharmacyId = _resolveIntId(tenantConfig.pharmacyId, 2);
@@ -695,6 +702,7 @@ class OwnerLiveSyncService {
     lastChatError = null;
     try {
       final tenantConfig = await LicenseService.getTenantConfig();
+      _activeLicenseKey = tenantConfig.licenseKey;
       final supabaseUrl = await CloudSyncService.getSupabaseUrl();
       final apiKey = await CloudSyncService.getSupabaseAnonKey();
       final pharmacyId = _resolveIntId(tenantConfig.pharmacyId, 2);
@@ -1034,6 +1042,7 @@ class OwnerLiveSyncService {
     final sw = Stopwatch()..start();
     try {
       final tenantConfig = await LicenseService.getTenantConfig();
+      _activeLicenseKey = tenantConfig.licenseKey;
       final supabaseUrl = await CloudSyncService.getSupabaseUrl();
       final apiKey = await CloudSyncService.getSupabaseAnonKey();
       final pharmacyId = _resolveIntId(tenantConfig.pharmacyId, 2);
