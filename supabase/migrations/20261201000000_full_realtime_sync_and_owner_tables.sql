@@ -233,11 +233,45 @@ ALTER TABLE IF EXISTS public.owner_chat_messages ADD COLUMN IF NOT EXISTS messag
 ALTER TABLE IF EXISTS public.owner_chat_messages ADD COLUMN IF NOT EXISTS message_text TEXT DEFAULT '';
 ALTER TABLE IF EXISTS public.owner_chat_messages ADD COLUMN IF NOT EXISTS read_at TIMESTAMPTZ;
 
+-- 5.5 جداول منع توقف سوبا بيس (Keep-Alive) وإدارة الأجهزة والفروع المتعددة
+CREATE TABLE IF NOT EXISTS public.supabase_keepalive (
+  id INTEGER PRIMARY KEY DEFAULT 1,
+  last_ping_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  source TEXT DEFAULT 'github_actions',
+  ping_count BIGINT NOT NULL DEFAULT 1
+);
+
+CREATE TABLE IF NOT EXISTS public.cloud_devices (
+  id BIGSERIAL PRIMARY KEY,
+  pharmacy_id BIGINT NOT NULL DEFAULT 2,
+  branch_id BIGINT NOT NULL DEFAULT 2,
+  branch_name TEXT NOT NULL DEFAULT 'الفرع الرئيسي',
+  device_id TEXT NOT NULL,
+  device_name TEXT NOT NULL DEFAULT 'نقطة بيع رئيسية',
+  device_role TEXT NOT NULL DEFAULT 'cashier',
+  device_token TEXT DEFAULT '',
+  hardware_fingerprint TEXT DEFAULT '',
+  is_main_server BOOLEAN NOT NULL DEFAULT false,
+  is_active BOOLEAN NOT NULL DEFAULT true,
+  last_seen_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE (pharmacy_id, device_id)
+);
+
+ALTER TABLE IF EXISTS public.pharmacies ADD COLUMN IF NOT EXISTS license_type TEXT DEFAULT 'single';
+ALTER TABLE IF EXISTS public.cloud_sales ADD COLUMN IF NOT EXISTS device_id TEXT DEFAULT 'POS-01';
+ALTER TABLE IF EXISTS public.cloud_shifts ADD COLUMN IF NOT EXISTS device_id TEXT DEFAULT 'POS-01';
+ALTER TABLE IF EXISTS public.remote_commands ADD COLUMN IF NOT EXISTS device_id TEXT;
+
 -- 6. منح الصلاحيات الكاملة وسياسات الوصول + تفعيل البث اللحظي بشكل آمن
 DO $$
 DECLARE
   tbl TEXT;
   tables TEXT[] := ARRAY[
+    'supabase_keepalive',
+    'pharmacies',
+    'branches',
+    'cloud_devices',
     'remote_commands',
     'owner_chat_messages',
     'cloud_stream_frames',

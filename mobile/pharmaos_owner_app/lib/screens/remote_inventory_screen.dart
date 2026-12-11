@@ -5,6 +5,7 @@ import '../models/models.dart';
 import '../services/catalog_db_service.dart';
 import '../services/owner_api_service.dart';
 import '../theme/owner_theme.dart';
+import '../widgets/scope_filter_bar.dart';
 
 class RemoteInventoryScreen extends StatefulWidget {
   final OwnerConfig config;
@@ -312,7 +313,14 @@ class _RemoteInventoryScreenState extends State<RemoteInventoryScreen>
       body: Column(
         children: [
           Padding(
-            padding: const EdgeInsets.fromLTRB(12, 10, 12, 6),
+            padding: const EdgeInsets.fromLTRB(12, 10, 12, 0),
+            child: ScopeFilterBar(
+              config: widget.config,
+              onScopeChanged: () => _loadCloudData(),
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(12, 8, 12, 6),
             child: TextField(
               controller: _searchCtrl,
               onChanged: (_) => _loadCatalogPage(resetPage: true),

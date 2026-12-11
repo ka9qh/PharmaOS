@@ -28,9 +28,20 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> {
   }
 
   Future<void> _init() async {
-    final cfg = await OwnerApiService.getConfig();
+    var cfg = await OwnerApiService.getConfig();
     if (mounted) {
       setState(() => _config = cfg);
+    }
+    if (cfg != null) {
+      final hydrated = await OwnerApiService.fetchPharmacyProfile(cfg);
+      await Future.wait([
+        OwnerApiService.fetchBranches(hydrated),
+        OwnerApiService.fetchDevices(hydrated),
+        OwnerApiService.registerOwnerDevice(hydrated),
+      ]);
+      if (mounted) {
+        setState(() => _config = hydrated);
+      }
     }
     Future.delayed(const Duration(seconds: 2), () async {
       final update = await AppUpdaterService.checkForUpdates();

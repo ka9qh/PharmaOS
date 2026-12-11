@@ -10,6 +10,7 @@ import '../config/supabase_config.dart';
 import '../di/service_locator.dart';
 import '../database/app_database.dart';
 import 'license_service.dart';
+import 'device_branch_manager_service.dart';
 import 'shift_manager_service.dart';
 import 'wanted_medicines_service.dart';
 
@@ -144,6 +145,57 @@ class CloudSyncService {
     return defaultSupabaseAnonKey;
   }
 
+  static Future<void> setCustomSupabaseConfig(String url, String anonKey) async {
+    final prefs = await SharedPreferences.getInstance();
+    final cleanUrl = url.trim().endsWith('/')
+        ? url.trim().substring(0, url.trim().length - 1)
+        : url.trim();
+    if (cleanUrl.startsWith('http')) {
+      await prefs.setString(_prefCustomSupabaseUrl, cleanUrl);
+    }
+    if (anonKey.trim().length > 50) {
+      await prefs.setString(_prefCustomSupabaseKey, anonKey.trim());
+    }
+  }
+
+  static Future<({bool ok, String message, bool isDnsError})> testCloudConnection() async {
+    final url = await getSupabaseUrl();
+    final key = await getSupabaseAnonKey();
+    try {
+      final res = await http
+          .get(
+            Uri.parse('$url/rest/v1/pharmacies?select=id&limit=1'),
+            headers: _getHeaders(key),
+          )
+          .timeout(const Duration(seconds: 8));
+      if (res.statusCode >= 200 && res.statusCode < 300) {
+        return (
+          ok: true,
+          message: 'متصل بسيرفر Supabase بنجاح',
+          isDnsError: false,
+        );
+      }
+      return (
+        ok: false,
+        message: 'رد السيرفر بحالة HTTP ${res.statusCode}',
+        isDnsError: false,
+      );
+    } catch (e) {
+      final err = e.toString();
+      final dns = err.contains('Failed host lookup') ||
+          err.contains('No such host') ||
+          err.contains('errno = 7') ||
+          err.contains('errno = 11001');
+      return (
+        ok: false,
+        message: dns
+            ? 'تعذر الوصول لعنوان السيرفر (مشروع Supabase متوقف/Paused أو الرابط تغير)'
+            : 'تعذر الاتصال بالسيرفر: $err',
+        isDnsError: dns,
+      );
+    }
+  }
+
   static Future<DateTime?> getLastSyncTime() async {
     final prefs = await SharedPreferences.getInstance();
     final str = prefs.getString(_prefLastSyncTime);
@@ -265,6 +317,18 @@ class CloudSyncService {
 
       final pharmacyIntId = _resolveIntId(tenantConfig.pharmacyId, 2);
       final branchIntId = _resolveIntId(tenantConfig.branchId, 2);
+
+      // مزامنة بيانات الصيدلية الرسمية والأجهزة المرتبطة بها
+      await DeviceBranchManagerService.syncTopologyToCloud(
+        supabaseUrl: supabaseUrl,
+        apiKey: apiKey,
+        pharmacyIntId: pharmacyIntId,
+        branchIntId: branchIntId,
+        pharmacyName: tenantConfig.pharmacyName,
+        branchName: tenantConfig.branchName,
+        licenseType: tenantConfig.licenseType,
+        currentDeviceId: tenantConfig.deviceId,
+      );
 
       // خرائط مرجعية سريعة
       final allCats = await db.select(db.categories).get();

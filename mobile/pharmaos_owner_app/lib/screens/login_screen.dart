@@ -108,7 +108,9 @@ class _LoginScreenState extends State<LoginScreen> {
     );
 
     final check = await OwnerApiService.testConnection(cfg);
-    await OwnerApiService.saveConfig(cfg);
+    final hydrated = await OwnerApiService.fetchPharmacyProfile(cfg);
+    await OwnerApiService.saveConfig(hydrated);
+    await OwnerApiService.registerOwnerDevice(hydrated);
 
     if (!mounted) return;
     setState(() => _isLoading = false);

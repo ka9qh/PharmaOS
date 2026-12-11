@@ -4,6 +4,7 @@ import 'package:intl/intl.dart' hide TextDirection;
 import '../models/models.dart';
 import '../services/owner_api_service.dart';
 import '../theme/owner_theme.dart';
+import '../widgets/scope_filter_bar.dart';
 import 'remote_purchases_screen.dart';
 
 class ComprehensiveInvoicesScreen extends StatefulWidget {
@@ -252,7 +253,14 @@ class _ComprehensiveInvoicesScreenState
       body: Column(
         children: [
           Padding(
-            padding: const EdgeInsets.fromLTRB(12, 10, 12, 4),
+            padding: const EdgeInsets.fromLTRB(12, 10, 12, 0),
+            child: ScopeFilterBar(
+              config: widget.config,
+              onScopeChanged: () => _loadAll(),
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
             child: TextField(
               controller: _searchCtrl,
               onChanged: (_) => setState(() {}),

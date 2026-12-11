@@ -12,9 +12,32 @@ import 'catalog_db_service.dart';
 class OwnerApiService {
   static const String _prefConfigKey = 'pharmaos_owner_config_v1';
 
-  // حالة الاتصال والسحابة
+  // حالة الاتصال والسحابة + نطاق العرض (الكل / فرع محدد / جهاز محدد)
   static final ValueNotifier<bool> isCloudOnline = ValueNotifier<bool>(true);
   static final ValueNotifier<String?> lastSyncError = ValueNotifier<String?>(null);
+  static final ValueNotifier<OwnerViewScope> activeScope =
+      ValueNotifier<OwnerViewScope>(OwnerViewScope.all);
+  static final ValueNotifier<List<CloudBranch>> branchesNotifier =
+      ValueNotifier<List<CloudBranch>>([]);
+  static final ValueNotifier<List<CloudDevice>> devicesNotifier =
+      ValueNotifier<List<CloudDevice>>([]);
+
+  static String _branchFilter() {
+    final bId = activeScope.value.branchId;
+    return bId != null ? '&branch_id=eq.$bId' : '';
+  }
+
+  static String _deviceFilter() {
+    final dId = activeScope.value.deviceId;
+    return (dId != null && dId.isNotEmpty)
+        ? '&device_id=eq.${Uri.encodeComponent(dId)}'
+        : '';
+  }
+
+  static String _scopeCacheTag() => activeScope.value.cacheSuffix;
+
+  static int effectiveBranchId(OwnerConfig cfg) =>
+      activeScope.value.branchId ?? cfg.branchId;
 
   // =====================================================================
   // إدارة الإعدادات وتسجيل الدخول
@@ -74,9 +97,132 @@ class OwnerApiService {
       return {'ok': false, 'error': 'HTTP ${res.statusCode}: ${res.body}'};
     } catch (e) {
       isCloudOnline.value = false;
-      lastSyncError.value = e.toString();
-      return {'ok': false, 'error': e.toString()};
+      final err = e.toString();
+      final isDns = err.contains('Failed host lookup') ||
+          err.contains('No address associated with hostname') ||
+          err.contains('errno = 7');
+      final friendly = isDns
+          ? 'عنوان سيرفر Supabase لا يستجيب (المشروع متوقف/Paused في Supabase بعد 7 أيام أو تغير رابطه). افتح لوحة Supabase واضغط Restore Project أو عدّل الرابط هنا.'
+          : err;
+      lastSyncError.value = friendly;
+      return {'ok': false, 'error': friendly, 'isDnsError': isDns};
     }
+  }
+
+  /// جلب الاسم الرسمي للصيدلية ونوع الترخيص (single / multi_branch) من السحابة وتحديثه محلياً
+  static Future<OwnerConfig> fetchPharmacyProfile(OwnerConfig cfg) async {
+    try {
+      final res = await http
+          .get(
+            Uri.parse(
+              '${_baseUrl(cfg)}/rest/v1/pharmacies?license_key=eq.${Uri.encodeComponent(cfg.licenseKey)}&select=id,name,license_type,is_active&limit=1',
+            ),
+            headers: _headers(cfg),
+          )
+          .timeout(const Duration(seconds: 8));
+      if (res.statusCode == 200) {
+        final data = jsonDecode(res.body);
+        if (data is List && data.isNotEmpty) {
+          final p = data.first as Map<String, dynamic>;
+          final updated = OwnerConfig(
+            pharmacyId: (p['id'] as num?)?.toInt() ?? cfg.pharmacyId,
+            branchId: cfg.branchId,
+            pharmacyName: (p['name']?.toString().trim().isNotEmpty == true)
+                ? p['name'].toString().trim()
+                : cfg.pharmacyName,
+            licenseKey: cfg.licenseKey,
+            licenseType: p['license_type']?.toString() ?? cfg.licenseType,
+            supabaseUrl: cfg.supabaseUrl,
+            supabaseKey: cfg.supabaseKey,
+          );
+          await saveConfig(updated);
+          return updated;
+        }
+      }
+    } catch (_) {}
+    return cfg;
+  }
+
+  /// جلب جميع الفروع المرتبطة بالصيدلية (مع استبعاد سجلات هواتف المدير من قائمة الفروع)
+  static Future<List<CloudBranch>> fetchBranches(OwnerConfig cfg) async {
+    final res = await _getListWithCache(
+      cfg: cfg,
+      cacheKey: 'branches_${cfg.pharmacyId}',
+      queryPath:
+          'branches?pharmacy_id=eq.${cfg.pharmacyId}&order=id.asc',
+    );
+    final all = res.rows.map(CloudBranch.fromJson).toList();
+    final branchesOnly = all.where((b) => !b.isOwnerPhone).toList();
+    branchesNotifier.value = branchesOnly;
+    return branchesOnly;
+  }
+
+  /// جلب جميع الأجهزة (الكاشيرات، السيرفر الرئيسي، وهواتف المدير المقترنة)
+  static Future<List<CloudDevice>> fetchDevices(OwnerConfig cfg) async {
+    final res = await _getListWithCache(
+      cfg: cfg,
+      cacheKey: 'devices_${cfg.pharmacyId}',
+      queryPath:
+          'cloud_devices?pharmacy_id=eq.${cfg.pharmacyId}&order=is_main_server.desc,branch_id.asc,device_name.asc',
+    );
+    final list = res.rows.map(CloudDevice.fromJson).toList();
+    devicesNotifier.value = list;
+    return list;
+  }
+
+  /// تسجيل هاتف المدير في السحابة ليظهر تلقائياً في شاشة النظام (الهواتف المقترنة)
+  static Future<void> registerOwnerDevice(OwnerConfig cfg) async {
+    final ownerKey = 'OWNER-${cfg.pharmacyId}-${Platform.operatingSystem.toUpperCase()}';
+    final devId = 'owner-${Platform.operatingSystem}-${cfg.pharmacyId}';
+    try {
+      await http
+          .post(
+            Uri.parse('${_baseUrl(cfg)}/rest/v1/cloud_devices'),
+            headers: _headers(cfg, preferUpsert: true),
+            body: jsonEncode({
+              'pharmacy_id': cfg.pharmacyId,
+              'branch_id': cfg.branchId,
+              'branch_name': 'تطبيق المدير',
+              'device_id': devId,
+              'device_name': 'هاتف المدير (${Platform.operatingSystem})',
+              'device_role': 'owner_mobile',
+              'device_token': ownerKey,
+              'is_main_server': false,
+              'is_active': true,
+              'last_seen_at': DateTime.now().toIso8601String(),
+            }),
+          )
+          .timeout(const Duration(seconds: 7));
+    } catch (_) {}
+
+    // التسجيل التوافقي في جدول branches ليظهر في بطاقة "الهواتف والأجهزة المقترنة بتطبيق المدير"
+    try {
+      final checkRes = await http
+          .get(
+            Uri.parse(
+              '${_baseUrl(cfg)}/rest/v1/branches?pharmacy_id=eq.${cfg.pharmacyId}&branch_activation_key=eq.${Uri.encodeComponent(ownerKey)}&limit=1',
+            ),
+            headers: _headers(cfg),
+          )
+          .timeout(const Duration(seconds: 7));
+      if (checkRes.statusCode == 200) {
+        final existing = jsonDecode(checkRes.body);
+        if (existing is List && existing.isEmpty) {
+          await http
+              .post(
+                Uri.parse('${_baseUrl(cfg)}/rest/v1/branches'),
+                headers: _headers(cfg),
+                body: jsonEncode({
+                  'pharmacy_id': cfg.pharmacyId,
+                  'name': 'هاتف المدير (${Platform.operatingSystem})',
+                  'branch_activation_key': ownerKey,
+                  'is_active': true,
+                }),
+              )
+              .timeout(const Duration(seconds: 7));
+        }
+      }
+    } catch (_) {}
   }
 
   // =====================================================================
@@ -218,9 +364,9 @@ class OwnerApiService {
   }) async {
     final res = await _getListWithCache(
       cfg: cfg,
-      cacheKey: 'sales_${cfg.pharmacyId}_${cfg.branchId}',
+      cacheKey: 'sales_${cfg.pharmacyId}_${_scopeCacheTag()}',
       queryPath:
-          'cloud_sales?pharmacy_id=eq.${cfg.pharmacyId}&branch_id=eq.${cfg.branchId}&order=created_at.desc&limit=$limit',
+          'cloud_sales?pharmacy_id=eq.${cfg.pharmacyId}${_branchFilter()}${_deviceFilter()}&order=created_at.desc&limit=$limit',
     );
     return (
       items: res.rows.map(CloudSale.fromJson).toList(),
@@ -248,9 +394,9 @@ class OwnerApiService {
   }) async {
     final res = await _getListWithCache(
       cfg: cfg,
-      cacheKey: 'purchases_${cfg.pharmacyId}_${cfg.branchId}',
+      cacheKey: 'purchases_${cfg.pharmacyId}_${_scopeCacheTag()}',
       queryPath:
-          'cloud_purchases?pharmacy_id=eq.${cfg.pharmacyId}&branch_id=eq.${cfg.branchId}&order=created_at.desc&limit=$limit',
+          'cloud_purchases?pharmacy_id=eq.${cfg.pharmacyId}${_branchFilter()}&order=created_at.desc&limit=$limit',
     );
     return res.rows.map(CloudPurchase.fromJson).toList();
   }
@@ -275,9 +421,9 @@ class OwnerApiService {
   }) async {
     final res = await _getListWithCache(
       cfg: cfg,
-      cacheKey: 'returns_${cfg.pharmacyId}_${cfg.branchId}',
+      cacheKey: 'returns_${cfg.pharmacyId}_${_scopeCacheTag()}',
       queryPath:
-          'cloud_returns?pharmacy_id=eq.${cfg.pharmacyId}&branch_id=eq.${cfg.branchId}&order=created_at.desc&limit=$limit',
+          'cloud_returns?pharmacy_id=eq.${cfg.pharmacyId}${_branchFilter()}&order=created_at.desc&limit=$limit',
     );
     return res.rows.map(CloudReturn.fromJson).toList();
   }
@@ -291,9 +437,9 @@ class OwnerApiService {
   }) async {
     final res = await _getListWithCache(
       cfg: cfg,
-      cacheKey: 'medicines_live_${cfg.pharmacyId}_${cfg.branchId}',
+      cacheKey: 'medicines_live_${cfg.pharmacyId}_${_scopeCacheTag()}',
       queryPath:
-          'cloud_medicines?pharmacy_id=eq.${cfg.pharmacyId}&branch_id=eq.${cfg.branchId}&order=available_quantity.desc,id.asc&limit=$limit',
+          'cloud_medicines?pharmacy_id=eq.${cfg.pharmacyId}${_branchFilter()}&order=available_quantity.desc,id.asc&limit=$limit',
     );
     return res.rows.map(CloudMedicine.fromJson).toList();
   }
@@ -304,9 +450,9 @@ class OwnerApiService {
   }) async {
     final res = await _getListWithCache(
       cfg: cfg,
-      cacheKey: 'batches_${cfg.pharmacyId}_${cfg.branchId}',
+      cacheKey: 'batches_${cfg.pharmacyId}_${_scopeCacheTag()}',
       queryPath:
-          'cloud_batches?pharmacy_id=eq.${cfg.pharmacyId}&branch_id=eq.${cfg.branchId}&quantity=gt.0&order=expiry_date.asc&limit=$limit',
+          'cloud_batches?pharmacy_id=eq.${cfg.pharmacyId}${_branchFilter()}&quantity=gt.0&order=expiry_date.asc&limit=$limit',
     );
     return res.rows.map(CloudBatch.fromJson).toList();
   }
@@ -317,9 +463,9 @@ class OwnerApiService {
   static Future<List<CloudSupplier>> fetchSuppliers(OwnerConfig cfg) async {
     final res = await _getListWithCache(
       cfg: cfg,
-      cacheKey: 'suppliers_${cfg.pharmacyId}_${cfg.branchId}',
+      cacheKey: 'suppliers_${cfg.pharmacyId}_${_scopeCacheTag()}',
       queryPath:
-          'cloud_suppliers?pharmacy_id=eq.${cfg.pharmacyId}&branch_id=eq.${cfg.branchId}&order=total_debt.desc',
+          'cloud_suppliers?pharmacy_id=eq.${cfg.pharmacyId}${_branchFilter()}&order=total_debt.desc',
     );
     return res.rows.map(CloudSupplier.fromJson).toList();
   }
@@ -327,9 +473,9 @@ class OwnerApiService {
   static Future<List<CloudCustomer>> fetchCustomers(OwnerConfig cfg) async {
     final res = await _getListWithCache(
       cfg: cfg,
-      cacheKey: 'customers_${cfg.pharmacyId}_${cfg.branchId}',
+      cacheKey: 'customers_${cfg.pharmacyId}_${_scopeCacheTag()}',
       queryPath:
-          'cloud_customers?pharmacy_id=eq.${cfg.pharmacyId}&branch_id=eq.${cfg.branchId}&order=total_debt.desc',
+          'cloud_customers?pharmacy_id=eq.${cfg.pharmacyId}${_branchFilter()}&order=total_debt.desc',
     );
     return res.rows.map(CloudCustomer.fromJson).toList();
   }
@@ -340,9 +486,9 @@ class OwnerApiService {
   }) async {
     final res = await _getListWithCache(
       cfg: cfg,
-      cacheKey: 'expenses_${cfg.pharmacyId}_${cfg.branchId}',
+      cacheKey: 'expenses_${cfg.pharmacyId}_${_scopeCacheTag()}',
       queryPath:
-          'cloud_expenses?pharmacy_id=eq.${cfg.pharmacyId}&branch_id=eq.${cfg.branchId}&order=created_at.desc&limit=$limit',
+          'cloud_expenses?pharmacy_id=eq.${cfg.pharmacyId}${_branchFilter()}&order=created_at.desc&limit=$limit',
     );
     return res.rows.map(CloudExpense.fromJson).toList();
   }
@@ -353,9 +499,9 @@ class OwnerApiService {
   }) async {
     final res = await _getListWithCache(
       cfg: cfg,
-      cacheKey: 'closings_${cfg.pharmacyId}_${cfg.branchId}',
+      cacheKey: 'closings_${cfg.pharmacyId}_${_scopeCacheTag()}',
       queryPath:
-          'cloud_day_closings?pharmacy_id=eq.${cfg.pharmacyId}&branch_id=eq.${cfg.branchId}&order=closing_date.desc&limit=$limit',
+          'cloud_day_closings?pharmacy_id=eq.${cfg.pharmacyId}${_branchFilter()}&order=closing_date.desc&limit=$limit',
     );
     return res.rows.map(CloudDayClosing.fromJson).toList();
   }
@@ -363,9 +509,9 @@ class OwnerApiService {
   static Future<CloudShift?> fetchActiveShift(OwnerConfig cfg) async {
     final res = await _getListWithCache(
       cfg: cfg,
-      cacheKey: 'shift_${cfg.pharmacyId}_${cfg.branchId}',
+      cacheKey: 'shift_${cfg.pharmacyId}_${_scopeCacheTag()}',
       queryPath:
-          'cloud_shifts?pharmacy_id=eq.${cfg.pharmacyId}&branch_id=eq.${cfg.branchId}&order=updated_at.desc&limit=1',
+          'cloud_shifts?pharmacy_id=eq.${cfg.pharmacyId}${_branchFilter()}${_deviceFilter()}&order=updated_at.desc&limit=1',
     );
     if (res.rows.isEmpty) return null;
     return CloudShift.fromJson(res.rows.first);
@@ -374,9 +520,9 @@ class OwnerApiService {
   static Future<List<CloudWallet>> fetchWallets(OwnerConfig cfg) async {
     final res = await _getListWithCache(
       cfg: cfg,
-      cacheKey: 'wallets_${cfg.pharmacyId}_${cfg.branchId}',
+      cacheKey: 'wallets_${cfg.pharmacyId}_${_scopeCacheTag()}',
       queryPath:
-          'cloud_wallets?pharmacy_id=eq.${cfg.pharmacyId}&branch_id=eq.${cfg.branchId}&order=local_id.asc',
+          'cloud_wallets?pharmacy_id=eq.${cfg.pharmacyId}${_branchFilter()}&order=local_id.asc',
     );
     return res.rows.map(CloudWallet.fromJson).toList();
   }
@@ -390,9 +536,9 @@ class OwnerApiService {
   }) async {
     final res = await _getListWithCache(
       cfg: cfg,
-      cacheKey: 'prescriptions_${cfg.pharmacyId}_${cfg.branchId}',
+      cacheKey: 'prescriptions_${cfg.pharmacyId}_${_scopeCacheTag()}',
       queryPath:
-          'cloud_prescriptions?pharmacy_id=eq.${cfg.pharmacyId}&branch_id=eq.${cfg.branchId}&order=created_at.desc&limit=$limit',
+          'cloud_prescriptions?pharmacy_id=eq.${cfg.pharmacyId}${_branchFilter()}&order=created_at.desc&limit=$limit',
     );
     return res.rows.map(CloudPrescription.fromJson).toList();
   }
@@ -400,9 +546,9 @@ class OwnerApiService {
   static Future<List<CloudWantedItem>> fetchWantedItems(OwnerConfig cfg) async {
     final res = await _getListWithCache(
       cfg: cfg,
-      cacheKey: 'wanted_${cfg.pharmacyId}_${cfg.branchId}',
+      cacheKey: 'wanted_${cfg.pharmacyId}_${_scopeCacheTag()}',
       queryPath:
-          'cloud_wanted_items?pharmacy_id=eq.${cfg.pharmacyId}&branch_id=eq.${cfg.branchId}&order=created_at.desc&limit=200',
+          'cloud_wanted_items?pharmacy_id=eq.${cfg.pharmacyId}${_branchFilter()}&order=created_at.desc&limit=200',
     );
     return res.rows.map(CloudWantedItem.fromJson).toList();
   }
@@ -410,9 +556,9 @@ class OwnerApiService {
   static Future<List<CloudWorker>> fetchWorkers(OwnerConfig cfg) async {
     final res = await _getListWithCache(
       cfg: cfg,
-      cacheKey: 'workers_${cfg.pharmacyId}_${cfg.branchId}',
+      cacheKey: 'workers_${cfg.pharmacyId}_${_scopeCacheTag()}',
       queryPath:
-          'cloud_workers?pharmacy_id=eq.${cfg.pharmacyId}&branch_id=eq.${cfg.branchId}&order=local_id.asc',
+          'cloud_workers?pharmacy_id=eq.${cfg.pharmacyId}${_branchFilter()}&order=local_id.asc',
     );
     return res.rows.map(CloudWorker.fromJson).toList();
   }
@@ -518,7 +664,9 @@ class OwnerApiService {
             headers: _headers(cfg),
             body: jsonEncode({
               'pharmacy_id': cfg.pharmacyId,
-              'branch_id': cfg.branchId,
+              'branch_id': effectiveBranchId(cfg),
+              if (activeScope.value.deviceId != null)
+                'device_id': activeScope.value.deviceId,
               'type': commandType,
               'command_type': commandType,
               'payload': payload,
@@ -614,7 +762,8 @@ class OwnerApiService {
     bool streamPaused = false;
     DateTime lastWsFrameAt = DateTime.fromMillisecondsSinceEpoch(0);
 
-    final String topic = 'realtime:stream_${cfg.pharmacyId}_${cfg.branchId}';
+    final int targetBranchId = effectiveBranchId(cfg);
+    final String topic = 'realtime:stream_${cfg.pharmacyId}_$targetBranchId';
     final Map<String, Map<String, dynamic>> chunkBuffers = {};
 
     void sendWsJson(Map<String, dynamic> data) {

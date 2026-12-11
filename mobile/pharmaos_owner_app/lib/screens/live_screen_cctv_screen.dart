@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import '../models/models.dart';
 import '../services/owner_api_service.dart';
 import '../theme/owner_theme.dart';
+import '../widgets/scope_filter_bar.dart';
 
 class LiveScreenCctvScreen extends StatefulWidget {
   final OwnerConfig config;
@@ -162,6 +163,14 @@ class _LiveScreenCctvScreenState extends State<LiveScreenCctvScreen> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
+            ScopeFilterBar(
+              config: widget.config,
+              onScopeChanged: () {
+                setState(() => _currentBytes = null);
+                _startConnection();
+              },
+            ),
+            const SizedBox(height: 10),
             // اختيار نوع البث (شاشة النظام أو الكاميرا)
             Row(
               children: [

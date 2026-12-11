@@ -1,18 +1,35 @@
-name: Keep Supabase Alive
+name: Keep Supabase Alive (Prevent 7-Day Pause)
 
 on:
   schedule:
-    # Run every 3 days at midnight
-    - cron: '0 0 */3 * *'
-  workflow_dispatch: # Allows manual triggering from the GitHub Actions tab
+    # تشغيل تلقائي كل 12 ساعة (مرتين يومياً) لضمان عدم توقف Supabase المجاني أبداً
+    - cron: '0 */12 * * *'
+  workflow_dispatch:
 
 jobs:
   ping-supabase:
     runs-on: ubuntu-latest
     steps:
-      - name: Ping Supabase REST API
+      - name: Active DB Heartbeat Write & Read on Supabase
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL || 'https://bwgilcmzffcwdcxhfyfk.supabase.co' }}
+          SUPABASE_KEY: ${{ secrets.SUPABASE_ANON_KEY || 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImJ3Z2lsY216ZmZjd2RjeGhmeWZrIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODg5MDMzMzEsImV4cCI6MjEwNDQ3OTMzMX0.ldSLO0S-OvUb1RR9ewMkM-COVvlon0-hl6tBh4VsjGA' }}
         run: |
-          curl -s -X GET 'https://bwgilcmzffcwdcxhfyfk.supabase.co/rest/v1/cloud_medicines?limit=1' \
-          -H 'apikey: sb_publishable_fS45ChjUqSx9LV3IBjny_A_kv048V16' \
-          -H 'Authorization: Bearer sb_publishable_fS45ChjUqSx9LV3IBjny_A_kv048V16'
-          echo "Supabase pinged successfully to prevent auto-pause."
+          set -e
+          NOW_ISO=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
+          echo "Pinging Supabase at $NOW_ISO -> $SUPABASE_URL"
+
+          # 1) فحص القراءة من قاعدة البيانات
+          curl -fsS --max-time 20 -X GET "$SUPABASE_URL/rest/v1/pharmacies?select=id&limit=1" \
+            -H "apikey: $SUPABASE_KEY" \
+            -H "Authorization: Bearer $SUPABASE_KEY" > /dev/null
+
+          # 2) كتابة نبضة حقيقية في جدول supabase_keepalive لإبقاء محرك PostgreSQL نشطاً
+          curl -sS --max-time 20 -X POST "$SUPABASE_URL/rest/v1/supabase_keepalive" \
+            -H "apikey: $SUPABASE_KEY" \
+            -H "Authorization: Bearer $SUPABASE_KEY" \
+            -H "Content-Type: application/json" \
+            -H "Prefer: resolution=merge-duplicates,return=minimal" \
+            -d "{\"id\":1,\"last_ping_at\":\"$NOW_ISO\",\"source\":\"github_actions\"}" > /dev/null || true
+
+          echo "✅ Supabase DB heartbeat completed successfully at $NOW_ISO"

@@ -225,23 +225,37 @@ class DeviceBranchManagerService {
     return newBranch;
   }
 
-  /// إضافة جهاز جديد وتوليد رمز تفعيل له
+  /// إضافة جهاز جديد وتوليد رمز تفعيل له ومزامنته مع السحابة
+  /// الصيدلية الفردية (single) تسمح بعدة أجهزة كاشير داخل نفس الصيدلية/الفرع،
+  /// بينما متعددة الفروع (multi_branch) تسمح بعدة فروع وعدة أجهزة لكل فرع.
   static Future<DeviceConfig> addDevice({
     required String branchId,
     required String name,
     bool isMainServer = false,
   }) async {
     final devices = await getDevices();
-    
-    String? pharmacyId;
+    final branches = await getBranches();
+
+    String pharmacyId = '2';
+    String effectiveBranchId = branchId;
+    String effectiveBranchName = 'الفرع الرئيسي';
     try {
       final tenantConfig = await LicenseService.getTenantConfig();
       pharmacyId = tenantConfig.pharmacyId;
+      if (tenantConfig.licenseType != 'multi_branch') {
+        effectiveBranchId = tenantConfig.branchId.isNotEmpty ? tenantConfig.branchId : '2';
+        effectiveBranchName = tenantConfig.branchName;
+      } else {
+        final matched = branches.where((b) => b.id == branchId).toList();
+        if (matched.isNotEmpty) {
+          effectiveBranchName = matched.first.name;
+        }
+      }
     } catch (_) {}
 
     final newDev = DeviceConfig(
       id: 'dev-${DateTime.now().millisecondsSinceEpoch}',
-      branchId: branchId,
+      branchId: effectiveBranchId,
       name: name,
       token: _generateSecureToken('DEV-${devices.length + 1}', pharmacyId: pharmacyId),
       isMainServer: isMainServer,
@@ -249,7 +263,116 @@ class DeviceBranchManagerService {
     );
     devices.add(newDev);
     await saveDevices(devices);
+
+    // مزامنة الجهاز الجديد فورياً إلى جدول cloud_devices في Supabase
+    try {
+      final url = await CloudSyncService.getSupabaseUrl();
+      final key = await CloudSyncService.getSupabaseAnonKey();
+      final pInt = int.tryParse(pharmacyId) ?? 2;
+      final bInt = int.tryParse(effectiveBranchId) ?? 2;
+      await http.post(
+        Uri.parse('$url/rest/v1/cloud_devices'),
+        headers: {
+          'apikey': key,
+          'Authorization': 'Bearer $key',
+          'Content-Type': 'application/json',
+          'Prefer': 'resolution=merge-duplicates,return=minimal',
+        },
+        body: jsonEncode({
+          'pharmacy_id': pInt,
+          'branch_id': bInt,
+          'branch_name': effectiveBranchName,
+          'device_id': newDev.id,
+          'device_name': newDev.name,
+          'device_role': isMainServer ? 'server' : 'cashier',
+          'device_token': newDev.token,
+          'is_main_server': isMainServer,
+          'is_active': true,
+          'last_seen_at': DateTime.now().toIso8601String(),
+        }),
+      ).timeout(const Duration(seconds: 8));
+    } catch (e) {
+      debugPrint('Device cloud sync note: $e');
+    }
+
+    CloudSyncService.scheduleSync(reason: 'device_added');
     return newDev;
+  }
+
+  /// مزامنة بيانات الصيدلية الرسمية والفروع وكافة الأجهزة المسجلة مع السحابة
+  static Future<void> syncTopologyToCloud({
+    required String supabaseUrl,
+    required String apiKey,
+    required int pharmacyIntId,
+    required int branchIntId,
+    required String pharmacyName,
+    required String branchName,
+    required String licenseType,
+    required String currentDeviceId,
+  }) async {
+    final headers = {
+      'apikey': apiKey,
+      'Authorization': 'Bearer $apiKey',
+      'Content-Type': 'application/json',
+      'Prefer': 'resolution=merge-duplicates,return=minimal',
+    };
+
+    try {
+      // 1) تحديث اسم الصيدلية ونوع الترخيص في جدول pharmacies
+      await http
+          .patch(
+            Uri.parse('$supabaseUrl/rest/v1/pharmacies?id=eq.$pharmacyIntId'),
+            headers: headers,
+            body: jsonEncode({
+              'name': pharmacyName,
+              'license_type': licenseType,
+            }),
+          )
+          .timeout(const Duration(seconds: 8));
+    } catch (_) {}
+
+    try {
+      // 2) مزامنة الجهاز الحالي وكافة الأجهزة المحلية في جدول cloud_devices
+      final devices = await getDevices();
+      final branches = await getBranches();
+      final branchNameById = {for (final b in branches) b.id: b.name};
+
+      final payload = <Map<String, dynamic>>[
+        {
+          'pharmacy_id': pharmacyIntId,
+          'branch_id': branchIntId,
+          'branch_name': branchName,
+          'device_id': currentDeviceId,
+          'device_name': 'الجهاز الرئيسي ($branchName)',
+          'device_role': 'server',
+          'is_main_server': true,
+          'is_active': true,
+          'last_seen_at': DateTime.now().toIso8601String(),
+        },
+        for (final d in devices)
+          if (d.id != currentDeviceId)
+            {
+              'pharmacy_id': pharmacyIntId,
+              'branch_id': int.tryParse(d.branchId) ?? branchIntId,
+              'branch_name': branchNameById[d.branchId] ?? branchName,
+              'device_id': d.id,
+              'device_name': d.name,
+              'device_role': d.isMainServer ? 'server' : 'cashier',
+              'device_token': d.token,
+              'is_main_server': d.isMainServer,
+              'is_active': true,
+              'last_seen_at': DateTime.now().toIso8601String(),
+            },
+      ];
+
+      await http
+          .post(
+            Uri.parse('$supabaseUrl/rest/v1/cloud_devices'),
+            headers: headers,
+            body: jsonEncode(payload),
+          )
+          .timeout(const Duration(seconds: 8));
+    } catch (_) {}
   }
 
   /// حذف جهاز

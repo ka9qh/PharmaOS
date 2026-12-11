@@ -6,6 +6,7 @@ import '../models/models.dart';
 import '../services/catalog_db_service.dart';
 import '../services/owner_api_service.dart';
 import '../theme/owner_theme.dart';
+import '../widgets/scope_filter_bar.dart';
 import 'live_chat_screen.dart';
 import 'tele_pharmacy_tab.dart';
 
@@ -132,6 +133,11 @@ class _DashboardTabState extends State<DashboardTab> {
                 padding: const EdgeInsets.all(14),
                 children: [
                   _buildConnectionBanner(s),
+                  const SizedBox(height: 10),
+                  ScopeFilterBar(
+                    config: widget.config,
+                    onScopeChanged: () => _loadData(),
+                  ),
                   const SizedBox(height: 12),
                   if (s != null) ...[
                     _buildShiftDrawerBanner(s),

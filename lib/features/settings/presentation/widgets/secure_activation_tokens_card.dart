@@ -31,6 +31,10 @@ class _SecureActivationTokensCardState extends State<SecureActivationTokensCard>
   String _hardwareId = 'LOADING...';
   String _activationRequestCode = '';
   String _licenseKey = 'PHARMAOS-COMMERCIAL-LIFETIME';
+  String _supabaseUrl = CloudSyncService.defaultSupabaseUrl;
+  String _supabaseKey = CloudSyncService.defaultSupabaseAnonKey;
+  String _deviceId = 'POS-01';
+  String _branchName = 'الفرع الرئيسي';
 
   // قائمة أجهزة هاتف المدير المتصلة
   List<Map<String, dynamic>> _linkedOwnerDevices = [];
@@ -51,16 +55,22 @@ class _SecureActivationTokensCardState extends State<SecureActivationTokensCard>
       final pName = settings.pharmacyName.isNotEmpty ? settings.pharmacyName : 'صيدلية نموذجية';
       final reqCode = await DeviceBranchManagerService.generatePharmacyActivationRequestCode(pName, hwId);
       final tenantConfig = await LicenseService.getTenantConfig();
+      final activeUrl = await CloudSyncService.getSupabaseUrl();
+      final activeKey = await CloudSyncService.getSupabaseAnonKey();
 
       if (mounted) {
         setState(() {
           _pharmacyName = pName;
           _pharmacyId = tenantConfig.pharmacyId.isNotEmpty ? tenantConfig.pharmacyId : '2';
           _branchId = tenantConfig.branchId.isNotEmpty ? tenantConfig.branchId : '2';
+          _branchName = tenantConfig.branchName;
+          _deviceId = tenantConfig.deviceId;
           _licenseType = tenantConfig.licenseType;
           _hardwareId = hwId;
           _activationRequestCode = reqCode;
           _licenseKey = tenantConfig.licenseKey.isNotEmpty ? tenantConfig.licenseKey : 'PHARMAOS-COMMERCIAL-LIFETIME';
+          _supabaseUrl = activeUrl;
+          _supabaseKey = activeKey;
           _isLoading = false;
         });
       }
@@ -354,11 +364,13 @@ class _SecureActivationTokensCardState extends State<SecureActivationTokensCard>
       'app': 'pharmaos_owner',
       'pharmacy_id': int.tryParse(_pharmacyId) ?? 2,
       'branch_id': int.tryParse(_branchId) ?? 2,
+      'branch_name': _branchName,
+      'device_id': _deviceId,
       'pharmacy_name': _pharmacyName,
       'license_key': _licenseKey,
       'license_type': _licenseType,
-      'supabase_url': CloudSyncService.defaultSupabaseUrl,
-      'supabase_key': CloudSyncService.defaultSupabaseAnonKey,
+      'supabase_url': _supabaseUrl,
+      'supabase_key': _supabaseKey,
     });
   }
 

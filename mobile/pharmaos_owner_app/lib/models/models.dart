@@ -57,6 +57,7 @@ class CloudSale {
   final String customerName;
   final int itemsCount;
   final String status;
+  final String deviceId;
   final DateTime createdAt;
 
   const CloudSale({
@@ -72,6 +73,7 @@ class CloudSale {
     required this.customerName,
     required this.itemsCount,
     required this.status,
+    this.deviceId = 'POS-01',
     required this.createdAt,
   });
 
@@ -90,6 +92,7 @@ class CloudSale {
       customerName: json['customer_name']?.toString() ?? 'عميل نقدي',
       itemsCount: (json['items_count'] as num?)?.toInt() ?? 0,
       status: json['status']?.toString() ?? 'completed',
+      deviceId: json['device_id']?.toString() ?? 'POS-01',
       createdAt:
           DateTime.tryParse(json['created_at']?.toString() ?? '')?.toLocal() ??
               DateTime.now(),
@@ -994,4 +997,99 @@ class DashboardSummary {
     required this.alertBatches,
     this.isFromCache = false,
   });
+}
+
+class CloudBranch {
+  final int id;
+  final int pharmacyId;
+  final String name;
+  final String activationKey;
+  final bool isActive;
+  final DateTime createdAt;
+
+  const CloudBranch({
+    required this.id,
+    required this.pharmacyId,
+    required this.name,
+    required this.activationKey,
+    required this.isActive,
+    required this.createdAt,
+  });
+
+  bool get isOwnerPhone =>
+      activationKey.startsWith('OWNER-') || name.contains('هاتف المدير');
+
+  factory CloudBranch.fromJson(Map<String, dynamic> json) {
+    return CloudBranch(
+      id: (json['id'] as num?)?.toInt() ?? 0,
+      pharmacyId: (json['pharmacy_id'] as num?)?.toInt() ?? 2,
+      name: json['name']?.toString() ?? 'الفرع الرئيسي',
+      activationKey: json['branch_activation_key']?.toString() ?? '',
+      isActive: json['is_active'] != false,
+      createdAt:
+          DateTime.tryParse(json['created_at']?.toString() ?? '')?.toLocal() ??
+              DateTime.now(),
+    );
+  }
+}
+
+class CloudDevice {
+  final String id;
+  final int pharmacyId;
+  final int branchId;
+  final String branchName;
+  final String deviceId;
+  final String deviceName;
+  final String deviceRole; // 'server' | 'cashier' | 'owner_mobile'
+  final bool isMainServer;
+  final bool isActive;
+  final DateTime lastSeenAt;
+
+  const CloudDevice({
+    required this.id,
+    required this.pharmacyId,
+    required this.branchId,
+    required this.branchName,
+    required this.deviceId,
+    required this.deviceName,
+    required this.deviceRole,
+    required this.isMainServer,
+    required this.isActive,
+    required this.lastSeenAt,
+  });
+
+  factory CloudDevice.fromJson(Map<String, dynamic> json) {
+    return CloudDevice(
+      id: json['id']?.toString() ?? '',
+      pharmacyId: (json['pharmacy_id'] as num?)?.toInt() ?? 2,
+      branchId: (json['branch_id'] as num?)?.toInt() ?? 2,
+      branchName: json['branch_name']?.toString() ?? 'الفرع الرئيسي',
+      deviceId: json['device_id']?.toString() ?? 'POS-01',
+      deviceName: json['device_name']?.toString() ?? 'نقطة بيع',
+      deviceRole: json['device_role']?.toString() ?? 'cashier',
+      isMainServer: json['is_main_server'] == true,
+      isActive: json['is_active'] != false,
+      lastSeenAt:
+          DateTime.tryParse(json['last_seen_at']?.toString() ?? '')?.toLocal() ??
+              DateTime.now(),
+    );
+  }
+}
+
+class OwnerViewScope {
+  final int? branchId; // null = جميع الفروع
+  final String branchLabel;
+  final String? deviceId; // null = جميع الأجهزة
+  final String deviceLabel;
+
+  const OwnerViewScope({
+    this.branchId,
+    this.branchLabel = 'جميع الفروع',
+    this.deviceId,
+    this.deviceLabel = 'جميع الأجهزة',
+  });
+
+  static const OwnerViewScope all = OwnerViewScope();
+
+  String get cacheSuffix => '${branchId ?? 'all'}_${deviceId ?? 'all'}';
 }

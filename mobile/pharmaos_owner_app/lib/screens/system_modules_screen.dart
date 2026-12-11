@@ -36,6 +36,15 @@ class _SystemModulesScreenState extends State<SystemModulesScreen> {
     final s = _stats;
     final items = [
       (
+        'الفروع والأجهزة المرتبطة',
+        widget.config.licenseType == 'multi_branch'
+            ? 'إدارة الفروع وكاشيرات كل فرع ومراقبتها'
+            : 'أجهزة الكاشير داخل الصيدلية والهواتف المقترنة',
+        Icons.devices_outlined,
+        OwnerTheme.primaryTeal,
+        () => Navigator.push(context, MaterialPageRoute(builder: (_) => _BranchesDevicesTablePage(config: widget.config))),
+      ),
+      (
         'الشركات الدوائية',
         '${s?.companiesCount ?? 856} شركة مصنعة وبلد المنشأ',
         Icons.business_outlined,
@@ -737,6 +746,177 @@ class _ShiftsWalletsPageState extends State<_ShiftsWalletsPage> {
             ),
           ),
         ],
+      ),
+    );
+  }
+}
+
+class _BranchesDevicesTablePage extends StatefulWidget {
+  final OwnerConfig config;
+  const _BranchesDevicesTablePage({required this.config});
+
+  @override
+  State<_BranchesDevicesTablePage> createState() => _BranchesDevicesTablePageState();
+}
+
+class _BranchesDevicesTablePageState extends State<_BranchesDevicesTablePage> {
+  List<CloudBranch> _branches = [];
+  List<CloudDevice> _devices = [];
+  bool _loading = true;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    setState(() => _loading = true);
+    final res = await Future.wait([
+      OwnerApiService.fetchBranches(widget.config),
+      OwnerApiService.fetchDevices(widget.config),
+    ]);
+    if (mounted) {
+      setState(() {
+        _branches = res[0] as List<CloudBranch>;
+        _devices = res[1] as List<CloudDevice>;
+        _loading = false;
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final isMulti = widget.config.licenseType == 'multi_branch';
+
+    return Directionality(
+      textDirection: TextDirection.rtl,
+      child: Scaffold(
+        backgroundColor: OwnerTheme.lightBg,
+        appBar: AppBar(
+          title: const Text('الفروع والأجهزة المرتبطة بالترخيص'),
+          actions: [
+            IconButton(onPressed: _load, icon: const Icon(Icons.refresh_rounded)),
+          ],
+        ),
+        body: _loading
+            ? const Center(child: CircularProgressIndicator())
+            : ListView(
+                padding: const EdgeInsets.all(14),
+                children: [
+                  Container(
+                    padding: const EdgeInsets.all(14),
+                    decoration: OwnerTheme.cardDecoration(),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(widget.config.pharmacyName,
+                            style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w800)),
+                        const SizedBox(height: 4),
+                        Text(
+                          isMulti
+                              ? 'نوع الترخيص: صيدلية متعددة الفروع (يسمح بعدة فروع وعدة أجهزة لكل فرع)'
+                              : 'نوع الترخيص: صيدلية فردية (يسمح بعدة أجهزة كاشير داخل الصيدلية بدون فروع إضافية)',
+                          style: const TextStyle(fontSize: 12.5, color: OwnerTheme.primaryTeal, fontWeight: FontWeight.w600),
+                        ),
+                        const SizedBox(height: 4),
+                        Text(
+                          'مفتاح الترخيص: ${widget.config.licenseKey}  •  رقم الصيدلية: #${widget.config.pharmacyId}',
+                          style: const TextStyle(fontSize: 11.5, color: OwnerTheme.textSecondary),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 14),
+                  Container(
+                    decoration: OwnerTheme.cardDecoration(),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(14, 12, 14, 6),
+                          child: Text('الفروع المسجلة (${_branches.length})',
+                              style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 14)),
+                        ),
+                        if (_branches.isEmpty)
+                          const Padding(
+                            padding: EdgeInsets.all(16),
+                            child: Text('الفرع الرئيسي النشط (لا توجد فروع إضافية مسجلة)'),
+                          )
+                        else
+                          SingleChildScrollView(
+                            scrollDirection: Axis.horizontal,
+                            child: DataTable(
+                              columns: const [
+                                DataColumn(label: Text('#')),
+                                DataColumn(label: Text('اسم الفرع')),
+                                DataColumn(label: Text('رمز الفرع')),
+                                DataColumn(label: Text('الحالة')),
+                              ],
+                              rows: _branches
+                                  .map((b) => DataRow(cells: [
+                                        DataCell(Text('${b.id}')),
+                                        DataCell(Text(b.name, style: const TextStyle(fontWeight: FontWeight.w700))),
+                                        DataCell(Text(b.activationKey.isEmpty ? '-' : b.activationKey)),
+                                        DataCell(Text(
+                                          b.isActive ? 'نشط' : 'موقوف',
+                                          style: TextStyle(
+                                            color: b.isActive ? OwnerTheme.successGreen : OwnerTheme.dangerRed,
+                                            fontWeight: FontWeight.w700,
+                                          ),
+                                        )),
+                                      ]))
+                                  .toList(),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 14),
+                  Container(
+                    decoration: OwnerTheme.cardDecoration(),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(14, 12, 14, 6),
+                          child: Text('الأجهزة والكاشيرات والهواتف المقترنة (${_devices.length})',
+                              style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 14)),
+                        ),
+                        if (_devices.isEmpty)
+                          const Padding(
+                            padding: EdgeInsets.all(16),
+                            child: Text('لا توجد أجهزة متزامنة بعد — تأكد من اتصال السيرفر السحابي'),
+                          )
+                        else
+                          SingleChildScrollView(
+                            scrollDirection: Axis.horizontal,
+                            child: DataTable(
+                              columns: const [
+                                DataColumn(label: Text('اسم الجهاز')),
+                                DataColumn(label: Text('الدور')),
+                                DataColumn(label: Text('الفرع')),
+                                DataColumn(label: Text('المعرّف')),
+                                DataColumn(label: Text('آخر اتصال')),
+                              ],
+                              rows: _devices
+                                  .map((d) => DataRow(cells: [
+                                        DataCell(Text(d.deviceName, style: const TextStyle(fontWeight: FontWeight.w700))),
+                                        DataCell(Text(d.deviceRole == 'server'
+                                            ? 'جهاز رئيسي'
+                                            : (d.deviceRole == 'owner_mobile' ? 'هاتف المدير' : 'كاشير'))),
+                                        DataCell(Text(d.branchName)),
+                                        DataCell(Text(d.deviceId)),
+                                        DataCell(Text(DateFormat('MM/dd HH:mm').format(d.lastSeenAt))),
+                                      ]))
+                                  .toList(),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
       ),
     );
   }
