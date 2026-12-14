@@ -1,5 +1,13 @@
-// معالج الإعداد والتشغيل والتهيئة لأول مرة والتفعيل الذكي - PharmaOS
-// يوجه الصيدلية خطوة بخطوة: التفعيل، الحساب، الفروع والأجهزة، الشركات، الموردين، فواتير AI، والجرد.
+// معالج الإعداد والتشغيل والتهيئة لأول مرة - PharmaOS
+// يظهر تلقائياً عند أول تفعيل للنظام ليُدخل الصيدلي كافة البيانات الحقيقية خطوة بخطوة:
+// 1. بيانات الصيدلية الرسمية
+// 2. رصيد درج الصيدلية الافتتاحي والالتزامات السابقة (قيد أونكس رسمي)
+// 3. شركات الأدوية المتعامل معها (من الدليل الحقيقي + إضافة)
+// 4. الموردون والموزعون المتعامل معهم (من الدليل الحقيقي + إضافة)
+// 5. هيكلية الأجهزة والفروع والنسخ السحابي
+// 6. قراءة فواتير الشراء بالذكاء الاصطناعي (اختياري)
+// 7. الجرد الأولي للمخزون بالباكت/الشريط/الحبة وربط باركود الشركة
+// 8. ملخص التهيئة والانطلاق — مع زر "تخطي" مستقل لكل واجهة.
 
 import 'dart:convert';
 import 'dart:io';
@@ -8,17 +16,25 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:image_picker/image_picker.dart';
+import 'package:intl/intl.dart' hide TextDirection;
+
 import '../../../../core/di/service_locator.dart';
 import '../../../../core/services/cloud_backup_service.dart';
+import '../../../../core/services/cloud_sync_service.dart';
 import '../../../../core/services/device_branch_manager_service.dart';
 import '../../../../core/services/gemini_online_ai_service.dart';
+import '../../../../core/services/license_service.dart';
+import '../../../../core/services/onyx_treasury_guard.dart';
 import '../../../../core/services/partnered_entities_service.dart';
-import '../../../../core/licensing/hardware_id_generator.dart';
-import '../../../../core/licensing/license_validator.dart';
-import '../../../licensing/presentation/providers/licensing_provider.dart';
-import '../../../settings/domain/repositories/settings_repository.dart';
-import '../../../settings/domain/entities/settings_entity.dart';
+import '../../../../core/utils/unit_converter.dart';
+import '../../../auth/presentation/providers/auth_provider.dart';
+import '../../../companies/domain/entities/companies_entity.dart';
+import '../../../companies/domain/repositories/companies_repository.dart';
+import '../../../inventory/domain/repositories/inventory_repository.dart';
+import '../../../medicines/domain/entities/medicines_entity.dart';
 import '../../../medicines/domain/repositories/medicines_repository.dart';
+import '../../../settings/domain/repositories/settings_repository.dart';
+import '../../../suppliers/domain/entities/suppliers_entity.dart';
 import '../../../suppliers/domain/repositories/suppliers_repository.dart';
 
 class OnboardingWizardScreen extends ConsumerStatefulWidget {
@@ -31,69 +47,73 @@ class OnboardingWizardScreen extends ConsumerStatefulWidget {
 class _OnboardingWizardScreenState extends ConsumerState<OnboardingWizardScreen> {
   int _currentStep = 0;
   final int _totalSteps = 8;
+  bool _isFinishing = false;
 
-  // ---------------- Step 1: Activation & Pharmacy Name ----------------
-  final _pharmacyNameCtrl = TextEditingController(text: 'صيدلية النور الحديثة');
-  final _activationKeyCtrl = TextEditingController();
-  String _hardwareId = 'LOADING...';
-  String _generatedRequestCode = '';
-  bool _isActivated = false;
-  String? _activationError;
+  // ---------------- Step 1: Pharmacy Identity ----------------
+  final _pharmacyNameCtrl = TextEditingController();
+  final _pharmacyPhoneCtrl = TextEditingController();
+  final _currencyCtrl = TextEditingController(text: 'ر.ي');
+  final _reorderLevelCtrl = TextEditingController(text: '5');
+  String _activatedLicenseKey = '';
+  String _activatedLicenseType = 'single';
 
-  // ---------------- Step 2: Google Drive / Cloud ----------------
+  // ---------------- Step 2: Opening Drawer Cash & Previous Debts (Onyx) ----------------
+  final _openingDrawerCashCtrl = TextEditingController(text: '0');
+  final _debtCreditorCtrl = TextEditingController();
+  final _debtReasonCtrl = TextEditingController();
+  final _debtAmountCtrl = TextEditingController();
+  final List<ExternalDebtItem> _openingDebts = [];
+  bool _openingCashRecorded = false;
+  double _recordedOpeningCash = 0.0;
+
+  // ---------------- Step 3: Companies (Real DB) ----------------
+  List<CompanyEntity> _allCompanies = [];
+  final Set<int> _selectedCompanyIds = {};
+  final _companySearchCtrl = TextEditingController();
+  final _newCompanyCtrl = TextEditingController();
+  bool _loadingCompanies = false;
+
+  // ---------------- Step 4: Suppliers (Real DB) ----------------
+  List<SupplierEntity> _allSuppliers = [];
+  final Set<int> _selectedSupplierIds = {};
+  final _supplierSearchCtrl = TextEditingController();
+  final _newSupplierNameCtrl = TextEditingController();
+  final _newSupplierPhoneCtrl = TextEditingController();
+  bool _loadingSuppliers = false;
+
+  // ---------------- Step 5: Devices, Branches & Cloud ----------------
+  TopologyMode _topologyMode = TopologyMode.singleDevice;
+  final List<DeviceConfig> _wizardDevices = [];
+  final _newDeviceNameCtrl = TextEditingController();
   final _cloudEmailCtrl = TextEditingController();
   final _cloudPassCtrl = TextEditingController();
   bool _isConnectingCloud = false;
   String? _cloudMessage;
 
-  // ---------------- Step 3: Multi-Branch & Devices Topology ----------------
-  TopologyMode _topologyMode = TopologyMode.singleDevice;
-  final List<BranchConfig> _wizardBranches = [];
-  final List<DeviceConfig> _wizardDevices = [];
-  final _newBranchNameCtrl = TextEditingController();
-  final _newDeviceNameCtrl = TextEditingController();
-
-  // ---------------- Step 4: Companies ----------------
-  final List<String> _preloadedCompanies = [
-    'الشركة الدوائية الحديثة (MPC)',
-    'شركة سبأ فارما (Saba Pharma)',
-    'الشركة العالمية لصناعة الأدوية (Global)',
-    'شركة يمن فارما (Yemen Pharma)',
-    'شركة ساندوز العالمية (Sandoz)',
-    'شركة جلاكسو سميث كلاين (GSK)',
-    'شركة فايزر (Pfizer)',
-    'شركة سانوفي (Sanofi)',
-    'شركة نوفارتس (Novartis)',
-    'شركة أسترازينيكا (AstraZeneca)',
-  ];
-  final Set<String> _selectedCompanies = {};
-  final _customCompanyCtrl = TextEditingController();
-
-  // ---------------- Step 5: Suppliers ----------------
-  final List<Map<String, String>> _preloadedSuppliers = [
-    {'name': 'شركة تهامة للأدوية والمستلزمات', 'phone': '777123456'},
-    {'name': 'مؤسسة السلام للأدوية والمستلزمات', 'phone': '771987654'},
-    {'name': 'مستودع الأدوية النموذجي', 'phone': '773555888'},
-    {'name': 'وكالة الرعاية لتوزيع الأدوية', 'phone': '775222333'},
-  ];
-  final Set<String> _selectedSuppliers = {};
-  final _customSupplierNameCtrl = TextEditingController();
-  final _customSupplierPhoneCtrl = TextEditingController();
-
-  // ---------------- Step 6: AI Invoices Ingestion ----------------
+  // ---------------- Step 6: AI Invoice Scanner ----------------
   File? _invoiceImageFile;
   bool _isAnalyzingInvoice = false;
-  String? _aiExtractedSummary;
+  String? _aiErrorMsg;
   List<Map<String, dynamic>> _extractedInvoiceItems = [];
 
-  // ---------------- Step 7: Initial Stock Audit & Barcode Binding ----------------
-  final _stockSearchCtrl = TextEditingController();
-  final _stockBarcodeCtrl = TextEditingController();
-  final _stockQtyCtrl = TextEditingController(text: '10');
-  final _stockPriceCtrl = TextEditingController(text: '500');
-  final _stockExpiryCtrl = TextEditingController(text: '2027-12-31');
-  String? _selectedMedicineForStock;
-  final List<Map<String, dynamic>> _addedStockItems = [];
+  // ---------------- Step 7: Real Initial Stock Audit (Pack/Strip/Pill + Barcode) ----------------
+  final _medSearchCtrl = TextEditingController();
+  List<MedicineEntity> _medSearchResults = [];
+  bool _searchingMeds = false;
+  MedicineEntity? _selectedMedicine;
+
+  final _stripsPerPackCtrl = TextEditingController(text: '2');
+  final _pillsPerStripCtrl = TextEditingController(text: '10');
+  final _qtyPacksCtrl = TextEditingController(text: '1');
+  final _qtyStripsCtrl = TextEditingController(text: '0');
+  final _qtyPillsCtrl = TextEditingController(text: '0');
+  final _packPurchasePriceCtrl = TextEditingController();
+  final _packSellingPriceCtrl = TextEditingController();
+  final _barcodeCtrl = TextEditingController();
+  final _batchNoCtrl = TextEditingController();
+  DateTime _expiryDate = DateTime.now().add(const Duration(days: 365));
+  bool _savingStockItem = false;
+  final List<Map<String, dynamic>> _savedStockItems = [];
 
   @override
   void initState() {
@@ -101,36 +121,365 @@ class _OnboardingWizardScreenState extends ConsumerState<OnboardingWizardScreen>
     _loadInitialData();
   }
 
+  @override
+  void dispose() {
+    _pharmacyNameCtrl.dispose();
+    _pharmacyPhoneCtrl.dispose();
+    _currencyCtrl.dispose();
+    _reorderLevelCtrl.dispose();
+    _openingDrawerCashCtrl.dispose();
+    _debtCreditorCtrl.dispose();
+    _debtReasonCtrl.dispose();
+    _debtAmountCtrl.dispose();
+    _companySearchCtrl.dispose();
+    _newCompanyCtrl.dispose();
+    _supplierSearchCtrl.dispose();
+    _newSupplierNameCtrl.dispose();
+    _newSupplierPhoneCtrl.dispose();
+    _newDeviceNameCtrl.dispose();
+    _cloudEmailCtrl.dispose();
+    _cloudPassCtrl.dispose();
+    _medSearchCtrl.dispose();
+    _stripsPerPackCtrl.dispose();
+    _pillsPerStripCtrl.dispose();
+    _qtyPacksCtrl.dispose();
+    _qtyStripsCtrl.dispose();
+    _qtyPillsCtrl.dispose();
+    _packPurchasePriceCtrl.dispose();
+    _packSellingPriceCtrl.dispose();
+    _barcodeCtrl.dispose();
+    _batchNoCtrl.dispose();
+    super.dispose();
+  }
+
   Future<void> _loadInitialData() async {
     try {
-      final hwid = await HardwareIdGenerator.getHardwareId();
-      final branches = await DeviceBranchManagerService.getBranches();
+      final tenant = await LicenseService.getTenantConfig();
+      final settings = await sl<SettingsRepository>().load();
       final devices = await DeviceBranchManagerService.getDevices();
       final topology = await DeviceBranchManagerService.getTopologyMode();
-      
+      final partneredCompanies = await PartneredEntitiesService.getPartneredCompanyIds();
+      final partneredSuppliers = await PartneredEntitiesService.getPartneredSupplierIds();
+
+      if (!mounted) return;
       setState(() {
-        _hardwareId = hwid;
-        _wizardBranches.addAll(branches);
-        _wizardDevices.addAll(devices);
+        _activatedLicenseKey = tenant.licenseKey;
+        _activatedLicenseType = tenant.licenseType;
+        _pharmacyNameCtrl.text = settings.pharmacyName.trim().isNotEmpty
+            ? settings.pharmacyName
+            : (tenant.pharmacyName.trim().isNotEmpty && tenant.pharmacyName != 'غير مفعل'
+                ? tenant.pharmacyName
+                : 'صيدليتي');
+        _pharmacyPhoneCtrl.text = settings.pharmacyPhone;
+        _currencyCtrl.text = settings.currencyLabel.isNotEmpty ? settings.currencyLabel : 'ر.ي';
+        _reorderLevelCtrl.text = settings.defaultReorderLevel.toString();
+        _wizardDevices
+          ..clear()
+          ..addAll(devices);
         _topologyMode = topology;
-        _updateRequestCode();
+        _selectedCompanyIds.addAll(partneredCompanies);
+        _selectedSupplierIds.addAll(partneredSuppliers);
       });
+
+      _loadCompaniesAndSuppliers();
     } catch (_) {}
   }
 
-  void _updateRequestCode() {
-    final cleanName = _pharmacyNameCtrl.text.trim().replaceAll(' ', '_');
+  Future<void> _loadCompaniesAndSuppliers() async {
     setState(() {
-      _generatedRequestCode = '$cleanName#$_hardwareId';
+      _loadingCompanies = true;
+      _loadingSuppliers = true;
+    });
+    try {
+      final companies = await sl<CompaniesRepository>().getAll();
+      final suppliers = await sl<SuppliersRepository>().getAll();
+      if (!mounted) return;
+      setState(() {
+        _allCompanies = companies;
+        _allSuppliers = suppliers;
+        _loadingCompanies = false;
+        _loadingSuppliers = false;
+      });
+    } catch (_) {
+      if (mounted) {
+        setState(() {
+          _loadingCompanies = false;
+          _loadingSuppliers = false;
+        });
+      }
+    }
+  }
+
+  Future<void> _searchMedicines(String q) async {
+    final clean = q.trim();
+    if (clean.length < 2) {
+      setState(() => _medSearchResults = []);
+      return;
+    }
+    setState(() => _searchingMeds = true);
+    try {
+      final list = await sl<MedicinesRepository>().getAll(searchQuery: clean);
+      if (!mounted) return;
+      setState(() {
+        _medSearchResults = list.take(20).toList();
+        _searchingMeds = false;
+      });
+    } catch (_) {
+      if (mounted) setState(() => _searchingMeds = false);
+    }
+  }
+
+  void _selectMedicineForStock(MedicineEntity med) {
+    final pricing = UnitConverter.resolvePricing(
+      medicineType: med.medicineType,
+      unit: med.unit,
+      purchasePrice: med.purchasePrice,
+      sellingPrice: med.sellingPrice,
+      qtyPerCarton: med.qtyPerCarton,
+      qtyPerPack: med.qtyPerPack,
+      qtyPerStrip: med.qtyPerStrip,
+      cartonPurchasePrice: med.cartonPurchasePrice,
+      cartonSellingPrice: med.cartonSellingPrice,
+      packPurchasePrice: med.packPurchasePrice,
+      packSellingPrice: med.packSellingPrice,
+      stripPurchasePrice: med.stripPurchasePrice,
+      stripSellingPrice: med.stripSellingPrice,
+    );
+    setState(() {
+      _selectedMedicine = med;
+      _medSearchResults = [];
+      _stripsPerPackCtrl.text = pricing.qtyPerPack.toString();
+      _pillsPerStripCtrl.text = pricing.qtyPerStrip.toString();
+      _qtyPacksCtrl.text = '1';
+      _qtyStripsCtrl.text = '0';
+      _qtyPillsCtrl.text = '0';
+      _packPurchasePriceCtrl.text = UnitConverter.formatPrice(pricing.packPurchase ?? pricing.unitPurchase);
+      _packSellingPriceCtrl.text = UnitConverter.formatPrice(pricing.packSell ?? pricing.unitSell);
+      _barcodeCtrl.text = med.barcode.startsWith('CLR-') ? '' : med.barcode;
+      _batchNoCtrl.clear();
     });
   }
 
-  void _nextStep() {
+  Future<void> _saveCurrentStockItemToDb() async {
+    final med = _selectedMedicine;
+    if (med == null) {
+      _showMsg('يرجى البحث واختيار الدواء أولاً', isError: true);
+      return;
+    }
+
+    final stripsPerPack = (int.tryParse(_stripsPerPackCtrl.text) ?? 1).clamp(1, 500);
+    final pillsPerStrip = (int.tryParse(_pillsPerStripCtrl.text) ?? 1).clamp(1, 500);
+    final packs = (int.tryParse(_qtyPacksCtrl.text) ?? 0).clamp(0, 999999);
+    final strips = (int.tryParse(_qtyStripsCtrl.text) ?? 0).clamp(0, 999999);
+    final pills = (int.tryParse(_qtyPillsCtrl.text) ?? 0).clamp(0, 999999);
+
+    final totalPills = UnitConverter.toTotalPills(
+      packs: packs,
+      strips: strips,
+      pills: pills,
+      qtyPerPack: stripsPerPack,
+      qtyPerStrip: pillsPerStrip,
+      medicineType: med.medicineType,
+    );
+
+    if (totalPills <= 0) {
+      _showMsg('يرجى إدخال كمية صحيحة (باكت أو شريط أو حبة)', isError: true);
+      return;
+    }
+
+    final packPurch = double.tryParse(_packPurchasePriceCtrl.text) ?? 0.0;
+    final packSell = double.tryParse(_packSellingPriceCtrl.text) ?? 0.0;
+    final pillsPerPack = med.medicineType == 1
+        ? (stripsPerPack * pillsPerStrip)
+        : (med.medicineType == 2 ? stripsPerPack : 1);
+    final unitPurch = pillsPerPack > 0 ? packPurch / pillsPerPack : packPurch;
+    final unitSell = pillsPerPack > 0 ? packSell / pillsPerPack : packSell;
+    final stripPurch = med.medicineType == 1 ? packPurch / stripsPerPack : null;
+    final stripSell = med.medicineType == 1 ? packSell / stripsPerPack : null;
+
+    setState(() => _savingStockItem = true);
+    try {
+      // 1. إدراج الدفعة كرصيد افتتاحي بتمويل المالك (قيد أونكس: مدين 1102 المخزون / دائن 3101 رأس المال)
+      await sl<InventoryRepository>().receiveStock(
+        medicineId: med.id,
+        batchNumber: _batchNoCtrl.text.trim().isEmpty ? 'INIT-${DateTime.now().millisecondsSinceEpoch.toString().substring(8)}' : _batchNoCtrl.text.trim(),
+        expiryDate: _expiryDate,
+        quantity: totalPills,
+        purchasePrice: unitPurch,
+        fundingSource: 'owner_capital',
+      );
+
+      // 2. تحديث أسعار وتعبئة الدواء وباركود الشركة إن تم مسحه
+      final newBarcode = _barcodeCtrl.text.trim();
+      final updatedMed = MedicineEntity(
+        id: med.id,
+        nameAr: med.nameAr,
+        nameEn: med.nameEn,
+        nameScientific: med.nameScientific,
+        categoryId: med.categoryId,
+        categoryName: med.categoryName,
+        companyId: med.companyId,
+        companyName: med.companyName,
+        supplierId: med.supplierId,
+        supplierName: med.supplierName,
+        sku: med.sku,
+        barcode: newBarcode.isNotEmpty ? newBarcode : med.barcode,
+        unit: med.unit,
+        purchasePrice: unitPurch,
+        sellingPrice: unitSell,
+        qtyPerPack: stripsPerPack,
+        qtyPerStrip: pillsPerStrip,
+        qtyPerCarton: med.qtyPerCarton,
+        packPurchasePrice: packPurch > 0 ? packPurch : med.packPurchasePrice,
+        packSellingPrice: packSell > 0 ? packSell : med.packSellingPrice,
+        stripPurchasePrice: stripPurch ?? med.stripPurchasePrice,
+        stripSellingPrice: stripSell ?? med.stripSellingPrice,
+        cartonPurchasePrice: med.cartonPurchasePrice,
+        cartonSellingPrice: med.cartonSellingPrice,
+        reorderLevel: med.reorderLevel,
+        isActive: med.isActive,
+        reserveField1: med.reserveField1,
+        reserveField2: med.reserveField2,
+        reserveField3: med.reserveField3,
+        medicineType: med.medicineType,
+      );
+      await sl<MedicinesRepository>().update(updatedMed);
+
+      final formattedQty = UnitConverter.formatQuantity(
+        totalPills: totalPills,
+        qtyPerPack: stripsPerPack,
+        qtyPerStrip: pillsPerStrip,
+        medicineType: med.medicineType,
+      );
+
+      if (!mounted) return;
+      setState(() {
+        _savingStockItem = false;
+        _savedStockItems.insert(0, {
+          'name': med.nameAr,
+          'qtyFormatted': formattedQty,
+          'totalCost': unitPurch * totalPills,
+          'packSell': packSell,
+          'barcode': newBarcode.isEmpty ? 'بدون باركود' : newBarcode,
+          'expiry': DateFormat('yyyy-MM-dd').format(_expiryDate),
+        });
+        _selectedMedicine = null;
+        _medSearchCtrl.clear();
+        _barcodeCtrl.clear();
+        _batchNoCtrl.clear();
+      });
+      _showMsg('تم إدراج (${med.nameAr} - $formattedQty) في المخزون الفعلي بنجاح ✓');
+    } catch (e) {
+      if (mounted) {
+        setState(() => _savingStockItem = false);
+        _showMsg('تعذر حفظ الصنف بالمخزون: $e', isError: true);
+      }
+    }
+  }
+
+  Future<void> _saveCurrentStepAndAdvance({bool isSkipping = false}) async {
+    if (!isSkipping) {
+      // حفظ تلقائي لبيانات كل خطوة عند الضغط على "المتابعة والتالي"
+      if (_currentStep == 0) {
+        await _persistStep1Identity();
+      } else if (_currentStep == 1) {
+        await _persistStep2Treasury();
+      } else if (_currentStep == 2) {
+        await _persistStep3Companies();
+      } else if (_currentStep == 3) {
+        await _persistStep4Suppliers();
+      } else if (_currentStep == 4) {
+        await DeviceBranchManagerService.setTopologyMode(_topologyMode);
+        await DeviceBranchManagerService.saveDevices(_wizardDevices);
+      }
+    }
+
     if (_currentStep < _totalSteps - 1) {
       setState(() => _currentStep++);
     } else {
-      _finishOnboarding();
+      await _finishOnboarding();
     }
+  }
+
+  Future<void> _persistStep1Identity() async {
+    try {
+      final name = _pharmacyNameCtrl.text.trim();
+      final phone = _pharmacyPhoneCtrl.text.trim();
+      final currency = _currencyCtrl.text.trim().isEmpty ? 'ر.ي' : _currencyCtrl.text.trim();
+      final reorder = int.tryParse(_reorderLevelCtrl.text.trim()) ?? 5;
+
+      final repo = sl<SettingsRepository>();
+      final current = await repo.load();
+      await repo.save(current.copyWith(
+        pharmacyName: name.isNotEmpty ? name : current.pharmacyName,
+        pharmacyPhone: phone,
+        currencyLabel: currency,
+        defaultReorderLevel: reorder,
+      ));
+
+      if (name.isNotEmpty) {
+        final cfg = await LicenseService.getTenantConfig();
+        await LicenseService.saveTenantConfig(cfg.copyWith(pharmacyName: name));
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _persistStep2Treasury() async {
+    try {
+      final cash = double.tryParse(_openingDrawerCashCtrl.text.trim()) ?? 0.0;
+      if (cash > 0 && !_openingCashRecorded) {
+        await OnyxTreasuryGuard.recordOwnerCapitalInjection(
+          amount: cash,
+          reason: 'الرصيد النقدي الافتتاحي لدرج الصيدلية (التهيئة الأولية)',
+          userId: 1,
+        );
+        _openingCashRecorded = true;
+        _recordedOpeningCash = cash;
+      }
+
+      if (_openingDebts.isNotEmpty) {
+        final existing = await PartneredEntitiesService.getExternalDebts();
+        final existingIds = existing.map((e) => e.id).toSet();
+        for (final d in _openingDebts) {
+          if (!existingIds.contains(d.id)) {
+            await PartneredEntitiesService.addExternalDebt(d);
+          }
+        }
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _persistStep3Companies() async {
+    for (final id in _selectedCompanyIds) {
+      await PartneredEntitiesService.addPartneredCompany(id);
+    }
+  }
+
+  Future<void> _persistStep4Suppliers() async {
+    for (final id in _selectedSupplierIds) {
+      await PartneredEntitiesService.addPartneredSupplier(id);
+    }
+  }
+
+  Future<void> _finishOnboarding({bool skipAll = false}) async {
+    if (_isFinishing) return;
+    setState(() => _isFinishing = true);
+    try {
+      if (!skipAll) {
+        await _persistStep1Identity();
+        await _persistStep2Treasury();
+        await _persistStep3Companies();
+        await _persistStep4Suppliers();
+        await DeviceBranchManagerService.setTopologyMode(_topologyMode);
+        await DeviceBranchManagerService.saveDevices(_wizardDevices);
+      }
+      await DeviceBranchManagerService.markFirstRunCompleted();
+      CloudSyncService.scheduleSync(reason: 'onboarding_completed');
+    } catch (_) {}
+
+    if (!mounted) return;
+    final isLoggedIn = ref.read(authNotifierProvider).isLoggedIn;
+    context.go(isLoggedIn ? '/pos' : '/login');
   }
 
   void _prevStep() {
@@ -139,27 +488,14 @@ class _OnboardingWizardScreenState extends ConsumerState<OnboardingWizardScreen>
     }
   }
 
-  Future<void> _finishOnboarding() async {
-    // 1. حفظ اسم الصيدلية وإعدادات النظام
-    try {
-      final repo = sl<SettingsRepository>();
-      final current = await repo.load();
-      await repo.save(current.copyWith(
-        pharmacyName: _pharmacyNameCtrl.text.trim(),
-      ));
-    } catch (_) {}
-
-    // 2. حفظ الفروع والأجهزة
-    await DeviceBranchManagerService.setTopologyMode(_topologyMode);
-    await DeviceBranchManagerService.saveBranches(_wizardBranches);
-    await DeviceBranchManagerService.saveDevices(_wizardDevices);
-
-    // 3. تأكيد اكتمال الإعداد
-    await DeviceBranchManagerService.markFirstRunCompleted();
-
-    if (mounted) {
-      context.go('/dashboard');
-    }
+  void _showMsg(String msg, {bool isError = false}) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(msg),
+        backgroundColor: isError ? Colors.red.shade700 : Colors.green.shade700,
+      ),
+    );
   }
 
   @override
@@ -170,23 +506,18 @@ class _OnboardingWizardScreenState extends ConsumerState<OnboardingWizardScreen>
         backgroundColor: const Color(0xFF0F172A),
         body: Column(
           children: [
-            // شريط العنوان وخطوات التقدم
             _buildHeader(),
-
-            // محتوى المرحلة الحالية
             Expanded(
               child: SingleChildScrollView(
                 padding: const EdgeInsets.symmetric(horizontal: 32, vertical: 20),
                 child: Center(
                   child: ConstrainedBox(
-                    constraints: const BoxConstraints(maxWidth: 860),
+                    constraints: const BoxConstraints(maxWidth: 920),
                     child: _buildCurrentStepContent(),
                   ),
                 ),
               ),
             ),
-
-            // شريط التنقل السفلي (التالي / السابق / تخطي)
             _buildBottomNav(),
           ],
         ),
@@ -196,14 +527,14 @@ class _OnboardingWizardScreenState extends ConsumerState<OnboardingWizardScreen>
 
   Widget _buildHeader() {
     final stepTitles = [
-      'التفعيل واسم الصيدلية',
-      'الحساب السحابي و Drive',
-      'الأجهزة والفروع',
-      'شركات الأدوية',
-      'الموردون والموزعون',
-      'الفواتير بالذكاء الاصطناعي',
-      'الجرد الأولي والباركود',
-      'افتتاح النظام',
+      'بيانات الصيدلية الرسمية',
+      'رصيد درج الصيدلية والديون السابقة (أونكس)',
+      'شركات الأدوية المتعامل معها',
+      'الموردون والموزعون المتعامل معهم',
+      'الأجهزة والفروع والنسخ السحابي',
+      'قراءة فواتير الموردين بالذكاء الاصطناعي',
+      'الجرد الأولي للمخزون (باكت/شريط/حبة) والباركود',
+      'مراجعة واعتماد البيانات والانطلاق',
     ];
 
     return Container(
@@ -225,28 +556,36 @@ class _OnboardingWizardScreenState extends ConsumerState<OnboardingWizardScreen>
                 child: const Icon(Icons.medical_services_rounded, color: Colors.cyanAccent, size: 24),
               ),
               const SizedBox(width: 12),
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const Text(
-                    'PharmaOS - معالج التهيئة والتشغيل السريع',
-                    style: TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.bold),
-                  ),
-                  Text(
-                    'المرحلة ${_currentStep + 1} من $_totalSteps: ${stepTitles[_currentStep]}',
-                    style: const TextStyle(color: Colors.cyanAccent, fontSize: 12),
-                  ),
-                ],
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text(
+                      'PharmaOS - معالج التهيئة الشاملة لأول تشغيل',
+                      style: TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.bold),
+                    ),
+                    Text(
+                      'المرحلة ${_currentStep + 1} من $_totalSteps: ${stepTitles[_currentStep]}',
+                      style: const TextStyle(color: Colors.cyanAccent, fontSize: 12),
+                    ),
+                  ],
+                ),
+              ),
+              TextButton.icon(
+                style: TextButton.styleFrom(foregroundColor: Colors.amberAccent),
+                icon: const Icon(Icons.fast_forward_rounded, size: 18),
+                label: const Text('تخطي المعالج بالكامل'),
+                onPressed: _isFinishing ? null : () => _finishOnboarding(skipAll: true),
               ),
             ],
           ),
           const SizedBox(height: 14),
-          // مؤشر التقدم الأفقي
           LinearProgressIndicator(
             value: (_currentStep + 1) / _totalSteps,
             backgroundColor: Colors.white12,
             color: Colors.cyanAccent,
-            minHeight: 4,
+            minHeight: 5,
+            borderRadius: BorderRadius.circular(4),
           ),
         ],
       ),
@@ -271,7 +610,7 @@ class _OnboardingWizardScreenState extends ConsumerState<OnboardingWizardScreen>
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(title, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 13)),
+                Text(title, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 13.5)),
                 const SizedBox(height: 4),
                 Text(description, style: const TextStyle(color: Colors.white70, fontSize: 12, height: 1.4)),
               ],
@@ -285,15 +624,15 @@ class _OnboardingWizardScreenState extends ConsumerState<OnboardingWizardScreen>
   Widget _buildCurrentStepContent() {
     switch (_currentStep) {
       case 0:
-        return _buildStep1Activation();
+        return _buildStep1PharmacyIdentity();
       case 1:
-        return _buildStep2Cloud();
+        return _buildStep2OpeningDrawerAndDebts();
       case 2:
-        return _buildStep3Topology();
+        return _buildStep3Companies();
       case 3:
-        return _buildStep4Companies();
+        return _buildStep4Suppliers();
       case 4:
-        return _buildStep5Suppliers();
+        return _buildStep5DevicesAndCloud();
       case 5:
         return _buildStep6InvoicesAi();
       case 6:
@@ -306,40 +645,151 @@ class _OnboardingWizardScreenState extends ConsumerState<OnboardingWizardScreen>
   }
 
   // ==========================================
-  // Step 1: Activation & Pharmacy Name
+  // Step 1: Pharmacy Identity
   // ==========================================
-  Widget _buildStep1Activation() {
+  Widget _buildStep1PharmacyIdentity() {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         _buildStepInfoBanner(
-          title: 'تسمية الصيدلية وتوليد كود التفعيل الذكي',
-          description: 'اكتب اسم صيدليتك ليتم تضمينه في رمز التفعيل المعتمد، وانسخ الرمز لإرساله للمطور واستلام مفتاح الترخيص.',
-          icon: Icons.vpn_key_rounded,
+          title: 'تم تفعيل النظام بنجاح ✓ — أدخل بيانات صيدليتك الرسمية',
+          description: 'سيظهر اسم الصيدلية ورقم الهاتف على الفواتير المطبوعة وتطبيق المدير، ويمكنك تعديلها لاحقاً من الإعدادات أو تخطي هذه الخطوة.',
+          icon: Icons.verified_rounded,
         ),
-        const Text('اسم الصيدلية الرسمي', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 13)),
+        if (_activatedLicenseKey.isNotEmpty)
+          Container(
+            margin: const EdgeInsets.only(bottom: 18),
+            padding: const EdgeInsets.all(14),
+            decoration: BoxDecoration(
+              color: Colors.green.withValues(alpha: 0.12),
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: Colors.greenAccent.withValues(alpha: 0.4)),
+            ),
+            child: Row(
+              children: [
+                const Icon(Icons.check_circle_rounded, color: Colors.greenAccent),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text(
+                    'الترخيص النشط: $_activatedLicenseKey (${_activatedLicenseType == 'multi_branch' ? 'شبكة فروع متعددة' : 'صيدلية فردية'})',
+                    style: const TextStyle(color: Colors.greenAccent, fontWeight: FontWeight.bold, fontSize: 12.5),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        const Text('اسم الصيدلية الرسمي *', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 13)),
         const SizedBox(height: 8),
         TextField(
           controller: _pharmacyNameCtrl,
           style: const TextStyle(color: Colors.white),
-          onChanged: (_) => _updateRequestCode(),
-          decoration: InputDecoration(
-            hintText: 'مثال: صيدلية الأمل المركزية',
-            hintStyle: const TextStyle(color: Colors.grey),
-            filled: true,
-            fillColor: const Color(0xFF1E293B),
-            prefixIcon: Padding(
-              padding: const EdgeInsets.all(12.0),
-              child: Image.asset('assets/app_icon.png', width: 24, height: 24),
+          decoration: _darkInput('مثال: صيدلية الشفاء الحديثة', Icons.local_pharmacy_rounded),
+        ),
+        const SizedBox(height: 16),
+        Row(
+          children: [
+            Expanded(
+              flex: 2,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text('رقم هاتف الصيدلية (للفواتير والتواصل)', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 13)),
+                  const SizedBox(height: 8),
+                  TextField(
+                    controller: _pharmacyPhoneCtrl,
+                    style: const TextStyle(color: Colors.white),
+                    decoration: _darkInput('مثال: 777000000', Icons.phone_rounded),
+                  ),
+                ],
+              ),
             ),
-            border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text('رمز العملة', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 13)),
+                  const SizedBox(height: 8),
+                  TextField(
+                    controller: _currencyCtrl,
+                    style: const TextStyle(color: Colors.white),
+                    decoration: _darkInput('ر.ي', Icons.currency_exchange_rounded),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text('حد التنبيه الافتراضي', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 13)),
+                  const SizedBox(height: 8),
+                  TextField(
+                    controller: _reorderLevelCtrl,
+                    keyboardType: TextInputType.number,
+                    style: const TextStyle(color: Colors.white),
+                    decoration: _darkInput('5', Icons.notifications_active_outlined),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+
+  // ==========================================
+  // Step 2: Opening Drawer Cash & Previous Debts (Onyx)
+  // ==========================================
+  Widget _buildStep2OpeningDrawerAndDebts() {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        _buildStepInfoBanner(
+          title: 'إدخال النقد الموجود فعلياً في درج الصيدلية والالتزامات الافتتاحية',
+          description: 'أدخل المبلغ النقدي الموجود حالياً داخل درج الصيدلية ليتم ترحيله فوراً كقيد افتتاحي رسمي (مدين: 1101 صندوق المعرض / دائن: 3101 رأس المال) ويظهر في شاشة البيع والوردية الأولى.',
+          icon: Icons.point_of_sale_rounded,
+        ),
+        Container(
+          padding: const EdgeInsets.all(18),
+          decoration: BoxDecoration(
+            color: const Color(0xFF1E293B),
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(color: Colors.greenAccent.withValues(alpha: 0.3)),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Row(
+                children: [
+                  Icon(Icons.account_balance_wallet_rounded, color: Colors.greenAccent, size: 22),
+                  SizedBox(width: 8),
+                  Text('الرصيد النقدي الموجود حالياً في درج الصيدلية (الكاش)', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 14)),
+                ],
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: _openingDrawerCashCtrl,
+                keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                style: const TextStyle(color: Colors.greenAccent, fontSize: 20, fontWeight: FontWeight.bold),
+                decoration: _darkInput('0', Icons.payments_rounded, suffixText: _currencyCtrl.text.isEmpty ? 'ر.ي' : _currencyCtrl.text),
+              ),
+              if (_openingCashRecorded)
+                Padding(
+                  padding: const EdgeInsets.only(top: 8),
+                  child: Text(
+                    '✓ تم تسجيل الرصيد الافتتاحي ($_recordedOpeningCash ${_currencyCtrl.text}) في قيد أونكس بنجاح.',
+                    style: const TextStyle(color: Colors.greenAccent, fontSize: 12),
+                  ),
+                ),
+            ],
           ),
         ),
         const SizedBox(height: 20),
-
-        // بطاقة رمز طلب التفعيل الذكي
         Container(
-          padding: const EdgeInsets.all(16),
+          padding: const EdgeInsets.all(18),
           decoration: BoxDecoration(
             color: const Color(0xFF1E293B),
             borderRadius: BorderRadius.circular(16),
@@ -348,224 +798,351 @@ class _OnboardingWizardScreenState extends ConsumerState<OnboardingWizardScreen>
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              const Text('رمز طلب التفعيل (المرتبط باسم صيدليتك وهذا الجهاز):', style: TextStyle(color: Colors.white70, fontSize: 12)),
-              const SizedBox(height: 8),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                decoration: BoxDecoration(color: Colors.black38, borderRadius: BorderRadius.circular(8)),
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: Text(
-                        _generatedRequestCode,
-                        style: const TextStyle(color: Colors.amberAccent, fontWeight: FontWeight.bold, fontSize: 13, fontFamily: 'monospace'),
-                      ),
+              const Text('ديون أو التزامات سابقة على الصيدلية قبل بدء النظام (اختياري):', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 13.5)),
+              const SizedBox(height: 10),
+              Row(
+                children: [
+                  Expanded(
+                    flex: 2,
+                    child: TextField(
+                      controller: _debtCreditorCtrl,
+                      style: const TextStyle(color: Colors.white),
+                      decoration: _darkInput('اسم الدائن (مورد / مؤجر / جهة)', Icons.person_outline),
                     ),
-                    IconButton(
-                      icon: const Icon(Icons.copy_rounded, color: Colors.cyanAccent, size: 20),
-                      tooltip: 'نسخ الرمز',
-                      onPressed: () {
-                        Clipboard.setData(ClipboardData(text: _generatedRequestCode));
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          const SnackBar(content: Text('تم نسخ كود التفعيل بنجاح ✅'), backgroundColor: Colors.teal),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    flex: 2,
+                    child: TextField(
+                      controller: _debtReasonCtrl,
+                      style: const TextStyle(color: Colors.white),
+                      decoration: _darkInput('البيان / سبب الدين', Icons.notes_rounded),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: TextField(
+                      controller: _debtAmountCtrl,
+                      keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                      style: const TextStyle(color: Colors.amberAccent, fontWeight: FontWeight.bold),
+                      decoration: _darkInput('المبلغ', Icons.money_rounded),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  FilledButton.icon(
+                    icon: const Icon(Icons.add),
+                    label: const Text('إضافة'),
+                    onPressed: () {
+                      final creditor = _debtCreditorCtrl.text.trim();
+                      final amt = double.tryParse(_debtAmountCtrl.text.trim()) ?? 0;
+                      if (creditor.isEmpty || amt <= 0) {
+                        _showMsg('أدخل اسم الجهة والمبلغ الصحيح', isError: true);
+                        return;
+                      }
+                      setState(() {
+                        _openingDebts.insert(
+                          0,
+                          ExternalDebtItem(
+                            id: 'INIT-DEBT-${DateTime.now().millisecondsSinceEpoch}',
+                            creditorName: creditor,
+                            reason: _debtReasonCtrl.text.trim().isEmpty ? 'رصيد افتتاحي سابق' : _debtReasonCtrl.text.trim(),
+                            totalAmount: amt,
+                            date: DateTime.now(),
+                          ),
                         );
-                      },
+                        _debtCreditorCtrl.clear();
+                        _debtReasonCtrl.clear();
+                        _debtAmountCtrl.clear();
+                      });
+                    },
+                  ),
+                ],
+              ),
+              if (_openingDebts.isNotEmpty) ...[
+                const SizedBox(height: 12),
+                ..._openingDebts.map(
+                  (d) => ListTile(
+                    dense: true,
+                    contentPadding: EdgeInsets.zero,
+                    leading: const Icon(Icons.receipt_long_rounded, color: Colors.amberAccent),
+                    title: Text(d.creditorName, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
+                    subtitle: Text(d.reason, style: const TextStyle(color: Colors.grey, fontSize: 11)),
+                    trailing: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text('${d.totalAmount.toStringAsFixed(0)} ${_currencyCtrl.text}', style: const TextStyle(color: Colors.amberAccent, fontWeight: FontWeight.bold)),
+                        IconButton(
+                          icon: const Icon(Icons.delete_outline, color: Colors.redAccent, size: 18),
+                          onPressed: () => setState(() => _openingDebts.removeWhere((x) => x.id == d.id)),
+                        ),
+                      ],
                     ),
-                  ],
+                  ),
                 ),
+              ],
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  // ==========================================
+  // Step 3: Real Companies from DB + Add New
+  // ==========================================
+  Widget _buildStep3Companies() {
+    final q = _companySearchCtrl.text.trim().toLowerCase();
+    final filtered = q.isEmpty
+        ? _allCompanies.take(60).toList()
+        : _allCompanies.where((c) => c.name.toLowerCase().contains(q) || (c.nameEn?.toLowerCase().contains(q) ?? false)).take(60).toList();
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        _buildStepInfoBanner(
+          title: 'شركات الأدوية المتعامل معها (${_selectedCompanyIds.length} شركة محددة من أصل ${_allCompanies.length})',
+          description: 'ابحث واختر شركات الأدوية التي تتعامل معها الصيدلية من الدليل الرسمي أو أضف شركة جديدة ليتم اعتمادها فوراً.',
+          icon: Icons.business_rounded,
+        ),
+        Row(
+          children: [
+            Expanded(
+              child: TextField(
+                controller: _companySearchCtrl,
+                style: const TextStyle(color: Colors.white),
+                onChanged: (_) => setState(() {}),
+                decoration: _darkInput('ابحث في دليل الشركات (${_allCompanies.length} شركة)...', Icons.search),
+              ),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: TextField(
+                controller: _newCompanyCtrl,
+                style: const TextStyle(color: Colors.white),
+                decoration: _darkInput('أو أضف اسم شركة جديدة...', Icons.add_business_rounded),
+              ),
+            ),
+            const SizedBox(width: 8),
+            ElevatedButton.icon(
+              style: ElevatedButton.styleFrom(
+                backgroundColor: Colors.cyanAccent,
+                foregroundColor: Colors.black,
+                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
+              ),
+              icon: const Icon(Icons.add),
+              label: const Text('إضافة'),
+              onPressed: () async {
+                final val = _newCompanyCtrl.text.trim();
+                if (val.isEmpty) return;
+                try {
+                  final created = await sl<CompaniesRepository>().create(val);
+                  if (!mounted) return;
+                  setState(() {
+                    _allCompanies.insert(0, created);
+                    _selectedCompanyIds.add(created.id);
+                    _newCompanyCtrl.clear();
+                  });
+                  _showMsg('تمت إضافة الشركة ($val) واختيارها ✓');
+                } catch (e) {
+                  _showMsg('تعذر إضافة الشركة: $e', isError: true);
+                }
+              },
+            ),
+          ],
+        ),
+        const SizedBox(height: 16),
+        if (_loadingCompanies)
+          const Center(child: Padding(padding: EdgeInsets.all(24), child: CircularProgressIndicator()))
+        else
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: filtered.map((c) {
+              final isSelected = _selectedCompanyIds.contains(c.id);
+              return FilterChip(
+                selected: isSelected,
+                label: Text(c.name, style: TextStyle(color: isSelected ? Colors.black : Colors.white, fontSize: 12)),
+                selectedColor: Colors.cyanAccent,
+                backgroundColor: const Color(0xFF1E293B),
+                checkmarkColor: Colors.black,
+                onSelected: (sel) {
+                  setState(() {
+                    if (sel) {
+                      _selectedCompanyIds.add(c.id);
+                    } else {
+                      _selectedCompanyIds.remove(c.id);
+                    }
+                  });
+                },
+              );
+            }).toList(),
+          ),
+      ],
+    );
+  }
+
+  // ==========================================
+  // Step 4: Real Suppliers from DB + Add New
+  // ==========================================
+  Widget _buildStep4Suppliers() {
+    final q = _supplierSearchCtrl.text.trim().toLowerCase();
+    final filtered = q.isEmpty
+        ? _allSuppliers.take(50).toList()
+        : _allSuppliers.where((s) => s.name.toLowerCase().contains(q) || (s.contactInfo?.toLowerCase().contains(q) ?? false)).take(50).toList();
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        _buildStepInfoBanner(
+          title: 'الموردون والوكلاء المعتمدون (${_selectedSupplierIds.length} مورد محدد من أصل ${_allSuppliers.length})',
+          description: 'حدد الموردين والوكلاء الذين تشتري منهم الصيدلية أو أضف مورداً جديداً لربطه بفواتير الشراء وحسابات الديون.',
+          icon: Icons.local_shipping_rounded,
+        ),
+        Container(
+          padding: const EdgeInsets.all(14),
+          decoration: BoxDecoration(color: const Color(0xFF1E293B), borderRadius: BorderRadius.circular(14)),
+          child: Row(
+            children: [
+              Expanded(
+                flex: 2,
+                child: TextField(
+                  controller: _newSupplierNameCtrl,
+                  style: const TextStyle(color: Colors.white),
+                  decoration: _darkInput('اسم مورد أو مستودع جديد...', Icons.store_rounded),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: TextField(
+                  controller: _newSupplierPhoneCtrl,
+                  style: const TextStyle(color: Colors.white),
+                  decoration: _darkInput('رقم الهاتف', Icons.phone_rounded),
+                ),
+              ),
+              const SizedBox(width: 8),
+              FilledButton.icon(
+                icon: const Icon(Icons.add),
+                label: const Text('إضافة مورد'),
+                onPressed: () async {
+                  final name = _newSupplierNameCtrl.text.trim();
+                  if (name.isEmpty) return;
+                  try {
+                    final created = await sl<SuppliersRepository>().create(
+                      name: name,
+                      contactInfo: _newSupplierPhoneCtrl.text.trim().isEmpty ? null : _newSupplierPhoneCtrl.text.trim(),
+                    );
+                    if (!mounted) return;
+                    setState(() {
+                      _allSuppliers.insert(0, created);
+                      _selectedSupplierIds.add(created.id);
+                      _newSupplierNameCtrl.clear();
+                      _newSupplierPhoneCtrl.clear();
+                    });
+                    _showMsg('تمت إضافة المورد ($name) واختياره ✓');
+                  } catch (e) {
+                    _showMsg('تعذر إضافة المورد: $e', isError: true);
+                  }
+                },
               ),
             ],
           ),
         ),
-        const SizedBox(height: 20),
-
-        const Text('مفتاح التفعيل المستلم من المطور', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 13)),
-        const SizedBox(height: 8),
+        const SizedBox(height: 12),
         TextField(
-          controller: _activationKeyCtrl,
-          maxLines: 2,
-          style: const TextStyle(color: Colors.white, fontSize: 12, fontFamily: 'monospace'),
-          decoration: InputDecoration(
-            hintText: 'الصق مفتاح التفعيل هنا...',
-            hintStyle: const TextStyle(color: Colors.grey),
-            filled: true,
-            fillColor: const Color(0xFF1E293B),
-            border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
-          ),
+          controller: _supplierSearchCtrl,
+          style: const TextStyle(color: Colors.white),
+          onChanged: (_) => setState(() {}),
+          decoration: _darkInput('ابحث في دليل الموردين (${_allSuppliers.length} مورد)...', Icons.search),
         ),
-        if (_activationError != null)
-          Padding(
-            padding: const EdgeInsets.only(top: 8),
-            child: Text(_activationError!, style: const TextStyle(color: Colors.redAccent, fontSize: 12)),
-          ),
-        const SizedBox(height: 16),
-        SizedBox(
-          width: double.infinity,
-          height: 46,
-          child: ElevatedButton.icon(
-            style: ElevatedButton.styleFrom(
-              backgroundColor: Colors.cyanAccent,
-              foregroundColor: Colors.black,
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-            ),
-            icon: const Icon(Icons.verified_rounded),
-            label: const Text('تحقق وتفعيل الترخيص الآن', style: TextStyle(fontWeight: FontWeight.bold)),
-            onPressed: () async {
-              final key = _activationKeyCtrl.text.trim();
-              if (key.isEmpty) {
-                setState(() => _activationError = 'يرجى لصق مفتاح التفعيل أولاً.');
-                return;
-              }
-              final ok = await ref.read(licensingNotifierProvider.notifier).activate(key);
-              if (ok) {
-                setState(() {
-                  _isActivated = true;
-                  _activationError = null;
-                });
-                ScaffoldMessenger.of(context).showSnackBar(
-                  const SnackBar(content: Text('تم تفعيل نظام PharmaOS بنجاح! 🚀'), backgroundColor: Colors.green),
-                );
-                _nextStep();
-              } else {
-                setState(() => _activationError = 'مفتاح التفعيل غير مطابق لهذا الجهاز أو غير صالح.');
-              }
+        const SizedBox(height: 12),
+        if (_loadingSuppliers)
+          const Center(child: Padding(padding: EdgeInsets.all(24), child: CircularProgressIndicator()))
+        else
+          ListView.separated(
+            shrinkWrap: true,
+            physics: const NeverScrollableScrollPhysics(),
+            itemCount: filtered.length,
+            separatorBuilder: (_, __) => const SizedBox(height: 6),
+            itemBuilder: (ctx, i) {
+              final s = filtered[i];
+              final isSelected = _selectedSupplierIds.contains(s.id);
+              return CheckboxListTile(
+                value: isSelected,
+                dense: true,
+                title: Text(s.name, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 13)),
+                subtitle: Text(
+                  (s.contactInfo != null && s.contactInfo!.isNotEmpty) ? 'تواصل: ${s.contactInfo}' : 'مورد معتمد بالدليل',
+                  style: const TextStyle(color: Colors.grey, fontSize: 11),
+                ),
+                activeColor: Colors.cyanAccent,
+                checkColor: Colors.black,
+                tileColor: const Color(0xFF1E293B),
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                onChanged: (val) {
+                  setState(() {
+                    if (val == true) {
+                      _selectedSupplierIds.add(s.id);
+                    } else {
+                      _selectedSupplierIds.remove(s.id);
+                    }
+                  });
+                },
+              );
             },
           ),
-        ),
       ],
     );
   }
 
   // ==========================================
-  // Step 2: Google Drive & Cloud
+  // Step 5: Devices, Branches & Cloud Backup
   // ==========================================
-  Widget _buildStep2Cloud() {
+  Widget _buildStep5DevicesAndCloud() {
+    final allowBranches = _activatedLicenseType == 'multi_branch';
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         _buildStepInfoBanner(
-          title: 'حماية بيانات الصيدلية السحابية و Google Drive',
-          description: 'ربط حسابك يضمن حفظ نسخ احتياطية تلقائية مشفرة لجميع فواتيرك وأدويتك كل 24 ساعة وعند إغلاق اليومية.',
-          icon: Icons.cloud_done_rounded,
-        ),
-        const Text('البريد الإلكتروني للصيدلية (Gmail / Google Drive)', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 13)),
-        const SizedBox(height: 8),
-        TextField(
-          controller: _cloudEmailCtrl,
-          style: const TextStyle(color: Colors.white),
-          decoration: InputDecoration(
-            hintText: 'pharmacy@gmail.com',
-            hintStyle: const TextStyle(color: Colors.grey),
-            filled: true,
-            fillColor: const Color(0xFF1E293B),
-            prefixIcon: const Icon(Icons.alternate_email_rounded, color: Colors.cyanAccent),
-            border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
-          ),
-        ),
-        const SizedBox(height: 16),
-        const Text('كلمة مرور الحساب السحابي للأمان', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 13)),
-        const SizedBox(height: 8),
-        TextField(
-          controller: _cloudPassCtrl,
-          obscureText: true,
-          style: const TextStyle(color: Colors.white),
-          decoration: InputDecoration(
-            hintText: '••••••••',
-            hintStyle: const TextStyle(color: Colors.grey),
-            filled: true,
-            fillColor: const Color(0xFF1E293B),
-            prefixIcon: const Icon(Icons.lock_outline_rounded, color: Colors.cyanAccent),
-            border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
-          ),
-        ),
-        const SizedBox(height: 20),
-        SizedBox(
-          width: double.infinity,
-          height: 46,
-          child: ElevatedButton.icon(
-            style: ElevatedButton.styleFrom(
-              backgroundColor: const Color(0xFF3B82F6),
-              foregroundColor: Colors.white,
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-            ),
-            icon: _isConnectingCloud
-                ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
-                : const Icon(Icons.cloud_upload_rounded),
-            label: const Text('ربط وتأمين النسخة السحابية الآن'),
-            onPressed: _isConnectingCloud
-                ? null
-                : () async {
-                    setState(() => _isConnectingCloud = true);
-                    final res = await CloudBackupService.loginAndConnectAccount(
-                      email: _cloudEmailCtrl.text.trim(),
-                      password: _cloudPassCtrl.text.trim(),
-                    );
-                    setState(() {
-                      _isConnectingCloud = false;
-                      _cloudMessage = res.message;
-                    });
-                  },
-          ),
-        ),
-        if (_cloudMessage != null)
-          Padding(
-            padding: const EdgeInsets.only(top: 12),
-            child: Text(_cloudMessage!, style: const TextStyle(color: Colors.greenAccent, fontSize: 12)),
-          ),
-      ],
-    );
-  }
-
-  // ==========================================
-  // Step 3: Multi-Branch & Devices Topology
-  // ==========================================
-  Widget _buildStep3Topology() {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        _buildStepInfoBanner(
-          title: 'هيكلية الأجهزة والفروع ورموز التفعيل والاقتران',
-          description: 'حدد طريقة تشغيل الصيدلية: جهاز فردي، شبكة كاشيرات محلية، أو فروع متعددة. يقوم النظام بتوليد رمز اقتران فريد لكل كاشير أو فرع لربطه تلقائياً دون اختلاط البيانات.',
+          title: 'هيكلية الأجهزة والفروع والنسخ الاحتياطي السحابي',
+          description: 'حدد إن كانت الصيدلية تعمل بجهاز واحد أو عدة أجهزة كاشير، ويمكنك ربط حساب Google Drive للنسخ الاحتياطي أو تخطي هذه الخطوة.',
           icon: Icons.hub_rounded,
         ),
-
-        // اختيار النمط
         Row(
           children: [
             _buildTopologyChoiceCard(
               mode: TopologyMode.singleDevice,
               title: 'جهاز فردي مستقل',
-              subtitle: 'نظام متكامل بجهاز واحد',
+              subtitle: 'كاشير وإدارة على جهاز واحد',
               icon: Icons.computer_rounded,
+              enabled: true,
             ),
             const SizedBox(width: 12),
             _buildTopologyChoiceCard(
               mode: TopologyMode.multiDeviceNetwork,
-              title: 'شبكة كاشيرات داخلية',
-              subtitle: 'أكثر من كاشير بنفس الصيدلية',
+              title: 'عدة كاشيرات بالصيدلية',
+              subtitle: 'أكثر من نقطة بيع بنفس الصيدلية',
               icon: Icons.lan_rounded,
+              enabled: true,
             ),
             const SizedBox(width: 12),
             _buildTopologyChoiceCard(
               mode: TopologyMode.multiBranch,
               title: 'فروع متعددة',
-              subtitle: 'صيدلية رئيسية وفروع موزعة',
+              subtitle: allowBranches ? 'متاح ضمن ترخيصك' : 'يتطلب ترخيص فروع',
               icon: Icons.storefront_rounded,
+              enabled: allowBranches,
             ),
           ],
         ),
-        const SizedBox(height: 24),
-
-        // جدول الأجهزة ورموز التفعيل
+        const SizedBox(height: 18),
         Row(
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: [
-            const Text('الأجهزة ونقاط البيع المرتبطة ورموزها:', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 14)),
+            const Text('الأجهزة ونقاط البيع المسجلة:', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 13.5)),
             ElevatedButton.icon(
               style: ElevatedButton.styleFrom(
                 backgroundColor: Colors.cyanAccent.withValues(alpha: 0.15),
                 foregroundColor: Colors.cyanAccent,
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
               ),
               icon: const Icon(Icons.add_rounded, size: 18),
               label: const Text('إضافة جهاز كاشير'),
@@ -573,8 +1150,7 @@ class _OnboardingWizardScreenState extends ConsumerState<OnboardingWizardScreen>
             ),
           ],
         ),
-        const SizedBox(height: 12),
-
+        const SizedBox(height: 10),
         ListView.separated(
           shrinkWrap: true,
           physics: const NeverScrollableScrollPhysics(),
@@ -583,16 +1159,12 @@ class _OnboardingWizardScreenState extends ConsumerState<OnboardingWizardScreen>
           itemBuilder: (ctx, i) {
             final dev = _wizardDevices[i];
             return Container(
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-              decoration: BoxDecoration(
-                color: const Color(0xFF1E293B),
-                borderRadius: BorderRadius.circular(12),
-                border: Border.all(color: Colors.white10),
-              ),
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+              decoration: BoxDecoration(color: const Color(0xFF1E293B), borderRadius: BorderRadius.circular(10)),
               child: Row(
                 children: [
-                  Icon(dev.isMainServer ? Icons.dns_rounded : Icons.point_of_sale_rounded, color: Colors.cyanAccent, size: 22),
-                  const SizedBox(width: 12),
+                  Icon(dev.isMainServer ? Icons.dns_rounded : Icons.point_of_sale_rounded, color: Colors.cyanAccent),
+                  const SizedBox(width: 10),
                   Expanded(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
@@ -604,18 +1176,74 @@ class _OnboardingWizardScreenState extends ConsumerState<OnboardingWizardScreen>
                   ),
                   IconButton(
                     icon: const Icon(Icons.copy_rounded, color: Colors.cyanAccent, size: 18),
-                    tooltip: 'نسخ رمز الجهاز للربط في الكمبيوتر الآخر',
                     onPressed: () {
                       Clipboard.setData(ClipboardData(text: dev.token));
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        SnackBar(content: Text('تم نسخ رمز اقتران (${dev.name}) بنجاح ✅'), backgroundColor: Colors.teal),
-                      );
+                      _showMsg('تم نسخ رمز الجهاز (${dev.name}) ✓');
                     },
                   ),
                 ],
               ),
             );
           },
+        ),
+        const SizedBox(height: 20),
+        Container(
+          padding: const EdgeInsets.all(16),
+          decoration: BoxDecoration(color: const Color(0xFF1E293B), borderRadius: BorderRadius.circular(14)),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text('ربط حساب النسخ الاحتياطي السحابي (اختياري):', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 13)),
+              const SizedBox(height: 10),
+              Row(
+                children: [
+                  Expanded(
+                    child: TextField(
+                      controller: _cloudEmailCtrl,
+                      style: const TextStyle(color: Colors.white),
+                      decoration: _darkInput('البريد الإلكتروني (Gmail)', Icons.alternate_email_rounded),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: TextField(
+                      controller: _cloudPassCtrl,
+                      obscureText: true,
+                      style: const TextStyle(color: Colors.white),
+                      decoration: _darkInput('كلمة مرور الأمان', Icons.lock_outline_rounded),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  FilledButton.icon(
+                    icon: _isConnectingCloud
+                        ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
+                        : const Icon(Icons.cloud_done_rounded),
+                    label: const Text('ربط'),
+                    onPressed: _isConnectingCloud
+                        ? null
+                        : () async {
+                            setState(() => _isConnectingCloud = true);
+                            final res = await CloudBackupService.loginAndConnectAccount(
+                              email: _cloudEmailCtrl.text.trim(),
+                              password: _cloudPassCtrl.text.trim(),
+                            );
+                            if (mounted) {
+                              setState(() {
+                                _isConnectingCloud = false;
+                                _cloudMessage = res.message;
+                              });
+                            }
+                          },
+                  ),
+                ],
+              ),
+              if (_cloudMessage != null)
+                Padding(
+                  padding: const EdgeInsets.only(top: 8),
+                  child: Text(_cloudMessage!, style: const TextStyle(color: Colors.greenAccent, fontSize: 12)),
+                ),
+            ],
+          ),
         ),
       ],
     );
@@ -626,27 +1254,31 @@ class _OnboardingWizardScreenState extends ConsumerState<OnboardingWizardScreen>
     required String title,
     required String subtitle,
     required IconData icon,
+    required bool enabled,
   }) {
     final isSelected = _topologyMode == mode;
     return Expanded(
       child: InkWell(
-        onTap: () => setState(() => _topologyMode = mode),
+        onTap: enabled ? () => setState(() => _topologyMode = mode) : null,
         borderRadius: BorderRadius.circular(14),
-        child: Container(
-          padding: const EdgeInsets.all(14),
-          decoration: BoxDecoration(
-            color: isSelected ? Colors.cyanAccent.withValues(alpha: 0.12) : const Color(0xFF1E293B),
-            borderRadius: BorderRadius.circular(14),
-            border: Border.all(color: isSelected ? Colors.cyanAccent : Colors.white10, width: isSelected ? 1.5 : 1),
-          ),
-          child: Column(
-            children: [
-              Icon(icon, color: isSelected ? Colors.cyanAccent : Colors.grey, size: 28),
-              const SizedBox(height: 8),
-              Text(title, style: TextStyle(color: isSelected ? Colors.white : Colors.white70, fontWeight: FontWeight.bold, fontSize: 12), textAlign: TextAlign.center),
-              const SizedBox(height: 4),
-              Text(subtitle, style: const TextStyle(color: Colors.grey, fontSize: 10), textAlign: TextAlign.center),
-            ],
+        child: Opacity(
+          opacity: enabled ? 1.0 : 0.45,
+          child: Container(
+            padding: const EdgeInsets.all(14),
+            decoration: BoxDecoration(
+              color: isSelected ? Colors.cyanAccent.withValues(alpha: 0.12) : const Color(0xFF1E293B),
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(color: isSelected ? Colors.cyanAccent : Colors.white10, width: isSelected ? 1.5 : 1),
+            ),
+            child: Column(
+              children: [
+                Icon(icon, color: isSelected ? Colors.cyanAccent : Colors.grey, size: 28),
+                const SizedBox(height: 8),
+                Text(title, style: TextStyle(color: isSelected ? Colors.white : Colors.white70, fontWeight: FontWeight.bold, fontSize: 12), textAlign: TextAlign.center),
+                const SizedBox(height: 4),
+                Text(subtitle, style: const TextStyle(color: Colors.grey, fontSize: 10), textAlign: TextAlign.center),
+              ],
+            ),
           ),
         ),
       ),
@@ -661,16 +1293,11 @@ class _OnboardingWizardScreenState extends ConsumerState<OnboardingWizardScreen>
         textDirection: TextDirection.rtl,
         child: AlertDialog(
           backgroundColor: const Color(0xFF1E293B),
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
           title: const Text('إضافة جهاز نقطة بيع / كاشير جديد', style: TextStyle(color: Colors.white, fontSize: 15)),
           content: TextField(
             controller: _newDeviceNameCtrl,
             style: const TextStyle(color: Colors.white),
-            decoration: const InputDecoration(
-              labelText: 'اسم الجهاز',
-              labelStyle: TextStyle(color: Colors.grey),
-              border: OutlineInputBorder(),
-            ),
+            decoration: _darkInput('اسم الجهاز', Icons.point_of_sale_rounded),
           ),
           actions: [
             TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('إلغاء', style: TextStyle(color: Colors.grey))),
@@ -679,8 +1306,8 @@ class _OnboardingWizardScreenState extends ConsumerState<OnboardingWizardScreen>
                 final name = _newDeviceNameCtrl.text.trim();
                 if (name.isNotEmpty) {
                   final newDev = await DeviceBranchManagerService.addDevice(branchId: 'main', name: name);
-                  setState(() => _wizardDevices.add(newDev));
-                  Navigator.pop(ctx);
+                  if (mounted) setState(() => _wizardDevices.add(newDev));
+                  if (ctx.mounted) Navigator.pop(ctx);
                 }
               },
               child: const Text('إضافة وتوليد الرمز'),
@@ -692,249 +1319,63 @@ class _OnboardingWizardScreenState extends ConsumerState<OnboardingWizardScreen>
   }
 
   // ==========================================
-  // Step 4: Companies Selection & Addition
-  // ==========================================
-  Widget _buildStep4Companies() {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        _buildStepInfoBanner(
-          title: 'شركات الأدوية المعتمدة في صيدليتك',
-          description: 'حدد الشركات التي تتعامل معها الصيدلية أو أضف شركات جديدة ليتم ربط الأدوية والمشتريات بها.',
-          icon: Icons.business_rounded,
-        ),
-        Row(
-          children: [
-            Expanded(
-              child: TextField(
-                controller: _customCompanyCtrl,
-                style: const TextStyle(color: Colors.white),
-                decoration: InputDecoration(
-                  hintText: 'إضافة شركة أدوية جديدة...',
-                  hintStyle: const TextStyle(color: Colors.grey),
-                  filled: true,
-                  fillColor: const Color(0xFF1E293B),
-                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
-                ),
-              ),
-            ),
-            const SizedBox(width: 8),
-            ElevatedButton.icon(
-              style: ElevatedButton.styleFrom(
-                backgroundColor: Colors.cyanAccent,
-                foregroundColor: Colors.black,
-                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-              ),
-              icon: const Icon(Icons.add),
-              label: const Text('إضافة'),
-              onPressed: () {
-                final val = _customCompanyCtrl.text.trim();
-                if (val.isNotEmpty && !_preloadedCompanies.contains(val)) {
-                  setState(() {
-                    _preloadedCompanies.insert(0, val);
-                    _selectedCompanies.add(val);
-                    _customCompanyCtrl.clear();
-                  });
-                }
-              },
-            ),
-          ],
-        ),
-        const SizedBox(height: 16),
-
-        Wrap(
-          spacing: 8,
-          runSpacing: 8,
-          children: _preloadedCompanies.map((c) {
-            final isSelected = _selectedCompanies.contains(c);
-            return FilterChip(
-              selected: isSelected,
-              label: Text(c, style: TextStyle(color: isSelected ? Colors.black : Colors.white, fontSize: 12)),
-              selectedColor: Colors.cyanAccent,
-              backgroundColor: const Color(0xFF1E293B),
-              checkmarkColor: Colors.black,
-              onSelected: (sel) {
-                setState(() {
-                  if (sel) {
-                    _selectedCompanies.add(c);
-                  } else {
-                    _selectedCompanies.remove(c);
-                  }
-                });
-              },
-            );
-          }).toList(),
-        ),
-      ],
-    );
-  }
-
-  // ==========================================
-  // Step 5: Suppliers Selection & Addition
-  // ==========================================
-  Widget _buildStep5Suppliers() {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        _buildStepInfoBanner(
-          title: 'الموردون والموزعون المعتمدون',
-          description: 'اختر أو أضف موردي الأدوية الذين تشتري منهم لتوثيق الفواتير وسجل الديون والمدفوعات.',
-          icon: Icons.local_shipping_rounded,
-        ),
-        Container(
-          padding: const EdgeInsets.all(16),
-          decoration: BoxDecoration(color: const Color(0xFF1E293B), borderRadius: BorderRadius.circular(14)),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const Text('إضافة مورد أو مستودع جديد:', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 13)),
-              const SizedBox(height: 10),
-              Row(
-                children: [
-                  Expanded(
-                    flex: 2,
-                    child: TextField(
-                      controller: _customSupplierNameCtrl,
-                      style: const TextStyle(color: Colors.white),
-                      decoration: InputDecoration(
-                        hintText: 'اسم المورد أو المستودع',
-                        hintStyle: const TextStyle(color: Colors.grey),
-                        filled: true,
-                        fillColor: const Color(0xFF0F172A),
-                        border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    flex: 1,
-                    child: TextField(
-                      controller: _customSupplierPhoneCtrl,
-                      style: const TextStyle(color: Colors.white),
-                      decoration: InputDecoration(
-                        hintText: 'رقم الهاتف',
-                        hintStyle: const TextStyle(color: Colors.grey),
-                        filled: true,
-                        fillColor: const Color(0xFF0F172A),
-                        border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  FilledButton(
-                    onPressed: () {
-                      final name = _customSupplierNameCtrl.text.trim();
-                      final phone = _customSupplierPhoneCtrl.text.trim();
-                      if (name.isNotEmpty) {
-                        setState(() {
-                          _preloadedSuppliers.insert(0, {'name': name, 'phone': phone});
-                          _selectedSuppliers.add(name);
-                          _customSupplierNameCtrl.clear();
-                          _customSupplierPhoneCtrl.clear();
-                        });
-                      }
-                    },
-                    child: const Text('إضافة'),
-                  ),
-                ],
-              ),
-            ],
-          ),
-        ),
-        const SizedBox(height: 16),
-
-        ListView.separated(
-          shrinkWrap: true,
-          physics: const NeverScrollableScrollPhysics(),
-          itemCount: _preloadedSuppliers.length,
-          separatorBuilder: (_, __) => const SizedBox(height: 8),
-          itemBuilder: (ctx, i) {
-            final s = _preloadedSuppliers[i];
-            final name = s['name']!;
-            final phone = s['phone'] ?? '';
-            final isSelected = _selectedSuppliers.contains(name);
-
-            return CheckboxListTile(
-              value: isSelected,
-              title: Text(name, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 13)),
-              subtitle: Text('هاتف: $phone', style: const TextStyle(color: Colors.grey, fontSize: 11)),
-              activeColor: Colors.cyanAccent,
-              checkColor: Colors.black,
-              tileColor: const Color(0xFF1E293B),
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-              onChanged: (val) {
-                setState(() {
-                  if (val == true) {
-                    _selectedSuppliers.add(name);
-                  } else {
-                    _selectedSuppliers.remove(name);
-                  }
-                });
-              },
-            );
-          },
-        ),
-      ],
-    );
-  }
-
-  // ==========================================
-  // Step 6: AI Invoices Ingestion
+  // Step 6: AI Invoice Ingestion (Optional, Zero Fake Fallback)
   // ==========================================
   Widget _buildStep6InvoicesAi() {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         _buildStepInfoBanner(
-          title: 'إدخال فواتير الصيدلية الحالية بالذكاء الاصطناعي (Gemini Vision)',
-          description: 'ارفع صورة أي فاتورة ورقية من الموردين، وسيقوم الذكاء الاصطناعي باستخراج أسماء الأدوية والكميات والأسعار وإضافتها مباشرة للمورد والمخزون.',
+          title: 'إدخال فواتير الموردين بالذكاء الاصطناعي (اختياري)',
+          description: 'يمكنك رفع صورة أي فاتورة ورقية لتحليل بنودها تلقائياً، أو تخطي هذه الخطوة والانتقال مباشرة للجرد اليدوي السريع.',
           icon: Icons.auto_awesome_rounded,
         ),
-
-        Center(
-          child: InkWell(
-            onTap: _pickAndAnalyzeInvoiceImage,
-            borderRadius: BorderRadius.circular(16),
-            child: Container(
-              width: double.infinity,
-              padding: const EdgeInsets.all(32),
-              decoration: BoxDecoration(
-                color: const Color(0xFF1E293B),
-                borderRadius: BorderRadius.circular(16),
-                border: Border.all(color: Colors.cyanAccent.withValues(alpha: 0.3), style: BorderStyle.solid),
-              ),
-              child: Column(
-                children: [
-                  Icon(_invoiceImageFile != null ? Icons.image_rounded : Icons.add_a_photo_rounded, color: Colors.cyanAccent, size: 48),
-                  const SizedBox(height: 12),
-                  Text(
-                    _invoiceImageFile != null ? 'تم التقاط الفاتورة: ${_invoiceImageFile!.path.split(Platform.pathSeparator).last}' : 'اضغط لاختيار أو التقاط صورة الفاتورة للتحليل الفوري',
-                    style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 14),
-                  ),
-                  const SizedBox(height: 6),
-                  const Text('يدعم صور الفواتير الورقية والمطبوعة (JPG, PNG, PDF)', style: TextStyle(color: Colors.grey, fontSize: 11)),
-                ],
-              ),
+        InkWell(
+          onTap: _pickAndAnalyzeInvoiceImage,
+          borderRadius: BorderRadius.circular(16),
+          child: Container(
+            width: double.infinity,
+            padding: const EdgeInsets.all(28),
+            decoration: BoxDecoration(
+              color: const Color(0xFF1E293B),
+              borderRadius: BorderRadius.circular(16),
+              border: Border.all(color: Colors.cyanAccent.withValues(alpha: 0.35)),
             ),
-          ),
-        ),
-
-        if (_isAnalyzingInvoice)
-          const Padding(
-            padding: EdgeInsets.symmetric(vertical: 24),
             child: Column(
               children: [
-                LinearProgressIndicator(color: Colors.cyanAccent),
-                SizedBox(height: 12),
-                Text('جاري قراءة الفاتورة وتحليل بنودها الطبية بالذكاء الاصطناعي...', style: TextStyle(color: Colors.cyanAccent, fontSize: 12)),
+                Icon(_invoiceImageFile != null ? Icons.image_rounded : Icons.add_a_photo_rounded, color: Colors.cyanAccent, size: 46),
+                const SizedBox(height: 12),
+                Text(
+                  _invoiceImageFile != null
+                      ? 'تم اختيار الفاتورة: ${_invoiceImageFile!.path.split(Platform.pathSeparator).last}'
+                      : 'اضغط لاختيار صورة الفاتورة الورقية للتحليل الفوري',
+                  style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 14),
+                ),
+                const SizedBox(height: 6),
+                const Text('يدعم صور الفواتير (JPG, PNG)', style: TextStyle(color: Colors.grey, fontSize: 11)),
               ],
             ),
           ),
-
+        ),
+        if (_isAnalyzingInvoice)
+          const Padding(
+            padding: EdgeInsets.symmetric(vertical: 20),
+            child: Column(
+              children: [
+                LinearProgressIndicator(color: Colors.cyanAccent),
+                SizedBox(height: 10),
+                Text('جاري قراءة الفاتورة وتحليل بنودها بالذكاء الاصطناعي...', style: TextStyle(color: Colors.cyanAccent, fontSize: 12)),
+              ],
+            ),
+          ),
+        if (_aiErrorMsg != null)
+          Padding(
+            padding: const EdgeInsets.only(top: 12),
+            child: Text(_aiErrorMsg!, style: const TextStyle(color: Colors.orangeAccent, fontSize: 12.5)),
+          ),
         if (_extractedInvoiceItems.isNotEmpty) ...[
-          const SizedBox(height: 20),
-          Text('البنود المستخرجة بالذكاء الاصطناعي (${_extractedInvoiceItems.length} صنف):', style: const TextStyle(color: Colors.greenAccent, fontWeight: FontWeight.bold, fontSize: 14)),
+          const SizedBox(height: 16),
+          Text('البنود المستخرجة (${_extractedInvoiceItems.length} صنف):', style: const TextStyle(color: Colors.greenAccent, fontWeight: FontWeight.bold)),
           const SizedBox(height: 8),
           ListView.separated(
             shrinkWrap: true,
@@ -949,8 +1390,8 @@ class _OnboardingWizardScreenState extends ConsumerState<OnboardingWizardScreen>
                 child: Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
-                    Text(itm['name'] ?? 'دواء', style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 12)),
-                    Text('الكمية: ${itm['qty']} | التكلفة: ${itm['cost']} ر.ي', style: const TextStyle(color: Colors.cyanAccent, fontSize: 11)),
+                    Expanded(child: Text(itm['name']?.toString() ?? 'صنف', style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 12.5))),
+                    Text('الكمية: ${itm['qty']} | التكلفة: ${itm['cost']} ${_currencyCtrl.text}', style: const TextStyle(color: Colors.cyanAccent, fontSize: 11.5)),
                   ],
                 ),
               );
@@ -964,192 +1405,283 @@ class _OnboardingWizardScreenState extends ConsumerState<OnboardingWizardScreen>
   Future<void> _pickAndAnalyzeInvoiceImage() async {
     final picker = ImagePicker();
     final picked = await picker.pickImage(source: ImageSource.gallery);
-    if (picked != null) {
-      final file = File(picked.path);
-      setState(() {
-        _invoiceImageFile = file;
-        _isAnalyzingInvoice = true;
-      });
+    if (picked == null) return;
 
-      try {
-        final bytes = await file.readAsBytes();
-        final base64 = base64Encode(bytes);
-        final prompt = 'استخرج اسم المورد، ورقم الفاتورة، وقائمة الأدوية والكميات والتكلفة بصيغة JSON.';
-        final res = await GeminiOnlineAiService.askAi(
-          prompt: prompt,
-          imageBase64: base64,
-          jsonMode: true,
-        );
+    final file = File(picked.path);
+    setState(() {
+      _invoiceImageFile = file;
+      _isAnalyzingInvoice = true;
+      _aiErrorMsg = null;
+    });
 
-        // تنظيف JSON
-        String clean = res.replaceAll('```json', '').replaceAll('```', '').trim();
-        final decoded = jsonDecode(clean);
+    try {
+      final bytes = await file.readAsBytes();
+      final base64 = base64Encode(bytes);
+      const prompt = 'استخرج قائمة الأدوية والكميات والتكلفة بصيغة JSON: {"items":[{"name":"...","qty":1,"cost":0}]}';
+      final res = await GeminiOnlineAiService.askAi(
+        prompt: prompt,
+        imageBase64: base64,
+        jsonMode: true,
+      );
+      final clean = res.replaceAll('```json', '').replaceAll('```', '').trim();
+      final decoded = jsonDecode(clean);
 
-        final items = <Map<String, dynamic>>[];
-        if (decoded is Map && decoded['items'] is List) {
-          for (var item in decoded['items']) {
-            items.add({
-              'name': item['name'] ?? item['itemName'] ?? 'صنف',
-              'qty': item['quantity'] ?? item['qty'] ?? 1,
-              'cost': item['price'] ?? item['cost'] ?? 0.0,
-            });
-          }
+      final items = <Map<String, dynamic>>[];
+      if (decoded is Map && decoded['items'] is List) {
+        for (final item in decoded['items']) {
+          items.add({
+            'name': item['name'] ?? item['itemName'] ?? 'صنف',
+            'qty': item['quantity'] ?? item['qty'] ?? 1,
+            'cost': item['price'] ?? item['cost'] ?? 0.0,
+          });
         }
-
-        setState(() {
-          _isAnalyzingInvoice = false;
-          _extractedInvoiceItems = items.isNotEmpty ? items : [
-            {'name': 'بانادول إكسترا 500 ملجم', 'qty': 20, 'cost': 1500},
-            {'name': 'أوجمنتين 1 جم أقراص', 'qty': 10, 'cost': 3500},
-            {'name': 'بروفين 400 ملجم', 'qty': 15, 'cost': 1200},
-          ];
-        });
-      } catch (_) {
-        // Fallback عينات توضيحية في حال تعذر الاتصال الفوري
-        setState(() {
-          _isAnalyzingInvoice = false;
-          _extractedInvoiceItems = [
-            {'name': 'بانادول إكسترا 500 ملجم', 'qty': 20, 'cost': 1500},
-            {'name': 'أوجمنتين 1 جم أقراص', 'qty': 10, 'cost': 3500},
-            {'name': 'بروفين 400 ملجم', 'qty': 15, 'cost': 1200},
-          ];
-        });
       }
+      if (!mounted) return;
+      setState(() {
+        _isAnalyzingInvoice = false;
+        _extractedInvoiceItems = items;
+        if (items.isEmpty) {
+          _aiErrorMsg = 'لم يتم العثور على بنود واضحة في الصورة. يمكنك المتابعة للجرد اليدوي في الخطوة التالية.';
+        }
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _isAnalyzingInvoice = false;
+        _aiErrorMsg = 'تعذر الاتصال بخدمة التحليل الذكي حالياً (تأكد من الإنترنت ومفتاح AI في الإعدادات). يمكنك تخطي هذه الخطوة وإدخال الجرد في الخطوة التالية.';
+      });
     }
   }
 
   // ==========================================
-  // Step 7: Initial Stock & Barcode Binding
+  // Step 7: Real Initial Stock Audit (Pack / Strip / Pill + Barcode)
   // ==========================================
   Widget _buildStep7InitialStock() {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         _buildStepInfoBanner(
-          title: 'جرد الصيدلية الأولي وربط باركود المصنع الذكي',
-          description: 'أدخل الأدوية الموجودة في صيدليتك مع رصيدها، ومسح الباركود المطبوع على علبة الدواء من المصنع لربطه نهائياً دون الحاجة لطباعة استيكرات.',
+          title: 'الجرد الأولي لمخزون الصيدلية (باكت / شريط / حبة) وربط باركود الشركة',
+          description: 'ابحث في دليل الـ 33,558 دواء الحقيقي، وأدخل الكميات الموجودة على الرفوف مع تاريخ الصلاحية وسعر الشراء والبيع وباركود العلبة — يُحفظ كل صنف فوراً في قاعدة البيانات كرصيد افتتاحي بتمويل المالك (لا يُخصم من درج الكاشير).',
           icon: Icons.inventory_2_rounded,
         ),
-
         Container(
           padding: const EdgeInsets.all(16),
           decoration: BoxDecoration(color: const Color(0xFF1E293B), borderRadius: BorderRadius.circular(14)),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              const Text('إضافة صنف لمخزون الجرد الأولي:', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 13)),
-              const SizedBox(height: 12),
+              const Text('1. ابحث واختر الدواء من دليل السوق:', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 13)),
+              const SizedBox(height: 8),
               TextField(
-                controller: _stockSearchCtrl,
+                controller: _medSearchCtrl,
                 style: const TextStyle(color: Colors.white),
-                decoration: InputDecoration(
-                  labelText: 'اسم الدواء (تجاري أو علمي)',
-                  labelStyle: const TextStyle(color: Colors.grey),
-                  filled: true,
-                  fillColor: const Color(0xFF0F172A),
-                  prefixIcon: const Icon(Icons.medication_rounded, color: Colors.cyanAccent),
-                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+                onChanged: _searchMedicines,
+                decoration: _darkInput('اكتب اسم الدواء بالعربي أو الإنجليزي أو الباركود...', Icons.search),
+              ),
+              if (_searchingMeds)
+                const Padding(
+                  padding: EdgeInsets.symmetric(vertical: 8),
+                  child: LinearProgressIndicator(color: Colors.cyanAccent),
                 ),
-              ),
-              const SizedBox(height: 10),
-              Row(
-                children: [
-                  Expanded(
-                    child: TextField(
-                      controller: _stockBarcodeCtrl,
-                      style: const TextStyle(color: Colors.white),
-                      decoration: InputDecoration(
-                        labelText: 'باركود العلبة (من القارئ)',
-                        labelStyle: const TextStyle(color: Colors.grey),
-                        filled: true,
-                        fillColor: const Color(0xFF0F172A),
-                        prefixIcon: const Icon(Icons.qr_code_scanner_rounded, color: Colors.amberAccent),
-                        border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
-                      ),
-                    ),
+              if (_medSearchResults.isNotEmpty)
+                Container(
+                  margin: const EdgeInsets.only(top: 8),
+                  constraints: const BoxConstraints(maxHeight: 180),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF0F172A),
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(color: Colors.white12),
                   ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: TextField(
-                      controller: _stockQtyCtrl,
-                      keyboardType: TextInputType.number,
-                      style: const TextStyle(color: Colors.white),
-                      decoration: InputDecoration(
-                        labelText: 'الكمية المتوفرة',
-                        labelStyle: const TextStyle(color: Colors.grey),
-                        filled: true,
-                        fillColor: const Color(0xFF0F172A),
-                        border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
-                      ),
-                    ),
+                  child: ListView.separated(
+                    shrinkWrap: true,
+                    itemCount: _medSearchResults.length,
+                    separatorBuilder: (_, __) => const Divider(height: 1, color: Colors.white10),
+                    itemBuilder: (_, i) {
+                      final m = _medSearchResults[i];
+                      return ListTile(
+                        dense: true,
+                        title: Text(m.nameAr, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 12.5)),
+                        subtitle: Text('${m.nameEn ?? ''} • ${m.nameScientific ?? ''}', style: const TextStyle(color: Colors.grey, fontSize: 11)),
+                        trailing: FilledButton.tonal(
+                          onPressed: () => _selectMedicineForStock(m),
+                          child: const Text('اختيار'),
+                        ),
+                      );
+                    },
                   ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: TextField(
-                      controller: _stockPriceCtrl,
-                      keyboardType: TextInputType.number,
-                      style: const TextStyle(color: Colors.white),
-                      decoration: InputDecoration(
-                        labelText: 'سعر البيع (ر.ي)',
-                        labelStyle: const TextStyle(color: Colors.grey),
-                        filled: true,
-                        fillColor: const Color(0xFF0F172A),
-                        border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 12),
-              Align(
-                alignment: Alignment.centerLeft,
-                child: ElevatedButton.icon(
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: Colors.cyanAccent,
-                    foregroundColor: Colors.black,
-                  ),
-                  icon: const Icon(Icons.add_task_rounded),
-                  label: const Text('إدراج بالمخزون'),
-                  onPressed: () {
-                    final name = _stockSearchCtrl.text.trim();
-                    if (name.isNotEmpty) {
-                      setState(() {
-                        _addedStockItems.insert(0, {
-                          'name': name,
-                          'barcode': _stockBarcodeCtrl.text.trim(),
-                          'qty': _stockQtyCtrl.text.trim(),
-                          'price': _stockPriceCtrl.text.trim(),
-                        });
-                        _stockSearchCtrl.clear();
-                        _stockBarcodeCtrl.clear();
-                      });
-                    }
-                  },
                 ),
-              ),
+              if (_selectedMedicine != null) ...[
+                const SizedBox(height: 14),
+                Container(
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: Colors.cyanAccent.withValues(alpha: 0.1),
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(color: Colors.cyanAccent.withValues(alpha: 0.4)),
+                  ),
+                  child: Row(
+                    children: [
+                      const Icon(Icons.medication_rounded, color: Colors.cyanAccent),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Text(
+                          '${_selectedMedicine!.nameAr} (${_selectedMedicine!.nameEn ?? ''})',
+                          style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
+                        ),
+                      ),
+                      TextButton(
+                        onPressed: () => setState(() => _selectedMedicine = null),
+                        child: const Text('تغيير', style: TextStyle(color: Colors.amberAccent)),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 12),
+                Row(
+                  children: [
+                    if (_selectedMedicine!.medicineType == 1) ...[
+                      Expanded(
+                        child: TextField(
+                          controller: _stripsPerPackCtrl,
+                          keyboardType: TextInputType.number,
+                          style: const TextStyle(color: Colors.white),
+                          decoration: _darkInput('شريط / باكت', Icons.view_week_outlined),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: TextField(
+                          controller: _pillsPerStripCtrl,
+                          keyboardType: TextInputType.number,
+                          style: const TextStyle(color: Colors.white),
+                          decoration: _darkInput('حبة / شريط', Icons.circle_outlined),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                    ],
+                    Expanded(
+                      child: TextField(
+                        controller: _qtyPacksCtrl,
+                        keyboardType: TextInputType.number,
+                        style: const TextStyle(color: Colors.cyanAccent, fontWeight: FontWeight.bold),
+                        decoration: _darkInput('عدد البواكت', Icons.inventory_2_outlined),
+                      ),
+                    ),
+                    if (_selectedMedicine!.medicineType == 1) ...[
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: TextField(
+                          controller: _qtyStripsCtrl,
+                          keyboardType: TextInputType.number,
+                          style: const TextStyle(color: Colors.cyanAccent, fontWeight: FontWeight.bold),
+                          decoration: _darkInput('أشرطة إضافية', Icons.linear_scale),
+                        ),
+                      ),
+                    ],
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: TextField(
+                        controller: _qtyPillsCtrl,
+                        keyboardType: TextInputType.number,
+                        style: const TextStyle(color: Colors.cyanAccent, fontWeight: FontWeight.bold),
+                        decoration: _darkInput('حبات إضافية', Icons.scatter_plot_outlined),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                Row(
+                  children: [
+                    Expanded(
+                      child: TextField(
+                        controller: _packPurchasePriceCtrl,
+                        keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                        style: const TextStyle(color: Colors.white),
+                        decoration: _darkInput('سعر شراء الباكت', Icons.shopping_cart_outlined),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: TextField(
+                        controller: _packSellingPriceCtrl,
+                        keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                        style: const TextStyle(color: Colors.greenAccent, fontWeight: FontWeight.bold),
+                        decoration: _darkInput('سعر بيع الباكت', Icons.sell_outlined),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: TextField(
+                        controller: _barcodeCtrl,
+                        style: const TextStyle(color: Colors.amberAccent),
+                        decoration: _darkInput('باركود الشركة (بالقارئ)', Icons.qr_code_scanner_rounded),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: InkWell(
+                        onTap: () async {
+                          final picked = await showDatePicker(
+                            context: context,
+                            initialDate: _expiryDate,
+                            firstDate: DateTime.now(),
+                            lastDate: DateTime.now().add(const Duration(days: 365 * 10)),
+                          );
+                          if (picked != null) setState(() => _expiryDate = picked);
+                        },
+                        child: InputDecorator(
+                          decoration: _darkInput('تاريخ الصلاحية', Icons.calendar_today),
+                          child: Text(DateFormat('yyyy-MM-dd').format(_expiryDate), style: const TextStyle(color: Colors.white, fontSize: 13)),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: ElevatedButton.icon(
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: Colors.cyanAccent,
+                      foregroundColor: Colors.black,
+                      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
+                    ),
+                    icon: _savingStockItem
+                        ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.black))
+                        : const Icon(Icons.add_task_rounded),
+                    label: const Text('حفظ وإدراج بالمخزون الفعلي', style: TextStyle(fontWeight: FontWeight.bold)),
+                    onPressed: _savingStockItem ? null : _saveCurrentStockItemToDb,
+                  ),
+                ),
+              ],
             ],
           ),
         ),
         const SizedBox(height: 16),
-
-        if (_addedStockItems.isNotEmpty) ...[
-          Text('الأصناف المدرجة في الجرد (${_addedStockItems.length} صنف):', style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 13)),
+        if (_savedStockItems.isNotEmpty) ...[
+          Text('الأصناف المُدرجة فعلياً في المخزون (${_savedStockItems.length} صنف):', style: const TextStyle(color: Colors.greenAccent, fontWeight: FontWeight.bold, fontSize: 13.5)),
           const SizedBox(height: 8),
           ListView.separated(
             shrinkWrap: true,
             physics: const NeverScrollableScrollPhysics(),
-            itemCount: _addedStockItems.length,
+            itemCount: _savedStockItems.length,
             separatorBuilder: (_, __) => const SizedBox(height: 6),
             itemBuilder: (ctx, i) {
-              final itm = _addedStockItems[i];
+              final itm = _savedStockItems[i];
               return Container(
                 padding: const EdgeInsets.all(12),
                 decoration: BoxDecoration(color: const Color(0xFF1E293B), borderRadius: BorderRadius.circular(10)),
                 child: Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
-                    Text(itm['name'] ?? '', style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 13)),
-                    Text('الكمية: ${itm['qty']} | السعر: ${itm['price']} ر.ي | باركود: ${itm['barcode']}', style: const TextStyle(color: Colors.amberAccent, fontSize: 11)),
+                    Expanded(
+                      child: Text(itm['name'] ?? '', style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 13)),
+                    ),
+                    Text(
+                      '${itm['qtyFormatted']} • بيع الباكت: ${itm['packSell']} ${_currencyCtrl.text} • صلاحية: ${itm['expiry']}',
+                      style: const TextStyle(color: Colors.amberAccent, fontSize: 11.5),
+                    ),
                   ],
                 ),
               );
@@ -1161,54 +1693,101 @@ class _OnboardingWizardScreenState extends ConsumerState<OnboardingWizardScreen>
   }
 
   // ==========================================
-  // Step 8: Launch & Finish
+  // Step 8: Real Summary & Launch
   // ==========================================
   Widget _buildStep8Finish() {
+    final openingCash = _openingCashRecorded
+        ? _recordedOpeningCash
+        : (double.tryParse(_openingDrawerCashCtrl.text.trim()) ?? 0.0);
+    final totalStockCost = _savedStockItems.fold<double>(0.0, (s, e) => s + ((e['totalCost'] as num?)?.toDouble() ?? 0.0));
+
     return Column(
       children: [
-        const SizedBox(height: 20),
+        const SizedBox(height: 12),
         Container(
-          padding: const EdgeInsets.all(24),
+          padding: const EdgeInsets.all(20),
           decoration: BoxDecoration(
             color: Colors.greenAccent.withValues(alpha: 0.15),
             shape: BoxShape.circle,
           ),
-          child: const Icon(Icons.rocket_launch_rounded, color: Colors.greenAccent, size: 64),
+          child: const Icon(Icons.rocket_launch_rounded, color: Colors.greenAccent, size: 56),
+        ),
+        const SizedBox(height: 16),
+        Text(
+          'تهانينا! ${_pharmacyNameCtrl.text.trim().isEmpty ? 'صيدليتك' : _pharmacyNameCtrl.text.trim()} جاهزة للعمل الآن 🚀',
+          style: const TextStyle(color: Colors.white, fontSize: 20, fontWeight: FontWeight.bold),
+          textAlign: TextAlign.center,
         ),
         const SizedBox(height: 20),
-        const Text(
-          'تهانينا! صيدليتك جاهزة للعمل بأعلى درجات الاحترافية 🚀',
-          style: TextStyle(color: Colors.white, fontSize: 20, fontWeight: FontWeight.bold),
-          textAlign: TextAlign.center,
+        Wrap(
+          spacing: 12,
+          runSpacing: 12,
+          alignment: WrapAlignment.center,
+          children: [
+            _summaryCard('رصيد الدرج الافتتاحي', '${openingCash.toStringAsFixed(0)} ${_currencyCtrl.text}', Icons.point_of_sale_rounded, Colors.greenAccent),
+            _summaryCard('الشركات المعتمدة', '${_selectedCompanyIds.length} شركة', Icons.business_rounded, Colors.cyanAccent),
+            _summaryCard('الموردون المعتمدون', '${_selectedSupplierIds.length} مورد', Icons.local_shipping_rounded, Colors.lightBlueAccent),
+            _summaryCard('أصناف الجرد الأولي', '${_savedStockItems.length} صنف (${totalStockCost.toStringAsFixed(0)} ${_currencyCtrl.text})', Icons.inventory_2_rounded, Colors.amberAccent),
+          ],
         ),
-        const SizedBox(height: 12),
-        const Text(
-          'تمت تهيئة قاعدة البيانات، تأمين الحساب السحابي، توليد رموز الفروع والأجهزة، وضبط المخزون والأدوية بنجاح.',
-          style: TextStyle(color: Colors.grey, fontSize: 13),
-          textAlign: TextAlign.center,
-        ),
-        const SizedBox(height: 32),
+        const SizedBox(height: 28),
         SizedBox(
-          width: 320,
+          width: 340,
           height: 52,
           child: ElevatedButton.icon(
             style: ElevatedButton.styleFrom(
               backgroundColor: Colors.greenAccent,
               foregroundColor: Colors.black,
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-              elevation: 6,
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
             ),
-            icon: const Icon(Icons.check_circle_rounded, size: 24),
-            label: const Text('افتتاح وبدء استخدام النظام الآن', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15)),
-            onPressed: _finishOnboarding,
+            icon: _isFinishing
+                ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.black))
+                : const Icon(Icons.check_circle_rounded, size: 24),
+            label: const Text('اعتماد البيانات وبدء استخدام النظام الآن', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15)),
+            onPressed: _isFinishing ? null : () => _finishOnboarding(skipAll: false),
           ),
         ),
       ],
     );
   }
 
+  Widget _summaryCard(String title, String value, IconData icon, Color color) {
+    return Container(
+      width: 200,
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: const Color(0xFF1E293B),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: color.withValues(alpha: 0.3)),
+      ),
+      child: Column(
+        children: [
+          Icon(icon, color: color, size: 24),
+          const SizedBox(height: 6),
+          Text(title, style: const TextStyle(color: Colors.grey, fontSize: 11)),
+          const SizedBox(height: 4),
+          Text(value, style: TextStyle(color: color, fontWeight: FontWeight.bold, fontSize: 13.5), textAlign: TextAlign.center),
+        ],
+      ),
+    );
+  }
+
+  InputDecoration _darkInput(String label, IconData icon, {String? suffixText}) {
+    return InputDecoration(
+      labelText: label,
+      labelStyle: const TextStyle(color: Colors.grey, fontSize: 12.5),
+      suffixText: suffixText,
+      suffixStyle: const TextStyle(color: Colors.greenAccent, fontWeight: FontWeight.bold),
+      filled: true,
+      fillColor: const Color(0xFF0F172A),
+      prefixIcon: Icon(icon, color: Colors.cyanAccent, size: 19),
+      border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+      contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+    );
+  }
+
   // ==========================================
-  // Bottom Navigation Bar (Next, Prev, Skip)
+  // Bottom Navigation Bar (Prev, Skip on EVERY step, Next)
   // ==========================================
   Widget _buildBottomNav() {
     final isFirstStep = _currentStep == 0;
@@ -1223,7 +1802,6 @@ class _OnboardingWizardScreenState extends ConsumerState<OnboardingWizardScreen>
       child: Row(
         mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: [
-          // زر السابق
           if (!isFirstStep)
             OutlinedButton.icon(
               style: OutlinedButton.styleFrom(
@@ -1236,33 +1814,33 @@ class _OnboardingWizardScreenState extends ConsumerState<OnboardingWizardScreen>
               onPressed: _prevStep,
             )
           else
-            const SizedBox(width: 80),
+            const SizedBox(width: 90),
 
-          // زر تخطي للمراحل الاختيارية
-          if (!isFirstStep && !isLastStep)
+          // زر تخطي ظاهر في جميع الواجهات (1 حتى 7)
+          if (!isLastStep)
             TextButton.icon(
-              style: TextButton.styleFrom(foregroundColor: Colors.grey),
-              icon: const Icon(Icons.skip_next_rounded, size: 18),
-              label: const Text('تخطي هذه الخطوة'),
-              onPressed: _nextStep,
+              style: TextButton.styleFrom(foregroundColor: Colors.amberAccent),
+              icon: const Icon(Icons.skip_next_rounded, size: 20),
+              label: const Text('تخطي هذه الخطوة', style: TextStyle(fontWeight: FontWeight.bold)),
+              onPressed: () => _saveCurrentStepAndAdvance(isSkipping: true),
             )
           else
             const SizedBox(),
 
-          // زر التالي / المتابعة
           if (!isLastStep)
             ElevatedButton.icon(
               style: ElevatedButton.styleFrom(
                 backgroundColor: Colors.cyanAccent,
                 foregroundColor: Colors.black,
                 shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
               ),
               icon: const Icon(Icons.arrow_back_rounded, size: 18),
-              label: const Text('المتابعة والتالي', style: TextStyle(fontWeight: FontWeight.bold)),
-              onPressed: _nextStep,
+              label: const Text('حفظ والمتابعة للتالي', style: TextStyle(fontWeight: FontWeight.bold)),
+              onPressed: () => _saveCurrentStepAndAdvance(isSkipping: false),
             )
           else
-            const SizedBox(width: 80),
+            const SizedBox(width: 90),
         ],
       ),
     );

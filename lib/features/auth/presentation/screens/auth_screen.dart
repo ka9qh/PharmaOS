@@ -7,6 +7,7 @@ import 'package:go_router/go_router.dart';
 import '../providers/auth_provider.dart';
 import '../controllers/auth_controller.dart';
 import '../widgets/auth_widget.dart';
+import '../../../../core/services/device_branch_manager_service.dart';
 import '../../../../core/services/windows_biometric_service.dart';
 
 class AuthScreen extends ConsumerStatefulWidget {
@@ -90,9 +91,15 @@ class _AuthScreenState extends ConsumerState<AuthScreen> {
     // كان دور المستخدم لا يملك صلاحية usePos أصلاً (مثل محاسب)، فيُنقل مباشرة
     // للوحة التحكم بدل شاشة بيع لا يستطيع استخدامها. لوحة التحكم تبقى متاحة
     // بضغطة واحدة من داخل شاشة نقطة البيع لمن يملك الصلاحية.
-    ref.listen(authNotifierProvider, (previous, next) {
-      if (next.isLoggedIn) {
-        context.go('/pos');
+    ref.listen(authNotifierProvider, (previous, next) async {
+      if (next.isLoggedIn && previous?.isLoggedIn != true) {
+        final isFirstRunDone = await DeviceBranchManagerService.isFirstRunCompleted();
+        if (!context.mounted) return;
+        if (!isFirstRunDone) {
+          context.go('/onboarding');
+        } else {
+          context.go('/pos');
+        }
       }
     });
 

@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:go_router/go_router.dart';
 import '../../../../core/di/service_locator.dart';
+import '../../../../core/services/device_branch_manager_service.dart';
 import '../../../../core/services/license_service.dart';
 import '../../../../core/utils/app_colors.dart';
 import '../../../settings/domain/repositories/settings_repository.dart';
@@ -95,7 +96,13 @@ class _ActivationScreenState extends State<ActivationScreen> {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text(result.message), backgroundColor: Colors.green),
       );
-      context.go('/login');
+      final isFirstRunDone = await DeviceBranchManagerService.isFirstRunCompleted();
+      if (!mounted) return;
+      if (!isFirstRunDone) {
+        context.go('/onboarding');
+      } else {
+        context.go('/login');
+      }
     } else {
       setState(() {
         _isLoading = false;
