@@ -94,8 +94,10 @@ class CloudBackupService {
     final syncResult = await uploadToCloudVault();
 
     return CloudBackupResult(
-      success: true,
-      message: 'تم تسجيل الدخول وربط الحساب السحابي للصيدلية بنجاح ($cleanEmail) ✅\nتم إيداع نسخة الأمان في السحابة وجوجل درايف.',
+      success: syncResult.success,
+      message: syncResult.success
+          ? 'تم ربط الخزينة السحابية للصيدلية بنجاح ($cleanEmail) ✓\nتم إيداع النسخة الاحتياطية في الخزينة السحابية والكمبيوتر.'
+          : 'تم حفظ بريد الصيدلية محلياً، وتعذر الرفع السحابي حالياً: ${syncResult.message}',
       backupFile: syncResult.backupFile,
     );
   }
@@ -242,7 +244,7 @@ class CloudBackupService {
         await prefs.setInt(_prefLastSyncTimestamp, DateTime.now().millisecondsSinceEpoch);
         return CloudBackupResult(
           success: true,
-          message: 'تمت مزامنة نسخة الصيدلية بنجاح مع الحساب السحابي وجوجل درايف 🚀',
+          message: 'تمت مزامنة نسخة الصيدلية بنجاح مع الخزينة السحابية (التليجرام) والكمبيوتر 🚀',
           backupFile: backupFile,
         );
       } else {

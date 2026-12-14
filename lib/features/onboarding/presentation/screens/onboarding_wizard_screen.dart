@@ -21,15 +21,16 @@ import 'package:intl/intl.dart' hide TextDirection;
 
 import '../../../../core/database/app_database.dart';
 import '../../../../core/di/service_locator.dart';
-import '../../../../core/services/cloud_backup_service.dart';
 import '../../../../core/services/cloud_sync_service.dart';
 import '../../../../core/services/device_branch_manager_service.dart';
 import '../../../../core/services/gemini_online_ai_service.dart';
+import '../../../../core/services/google_drive_service.dart';
 import '../../../../core/services/license_service.dart';
 import '../../../../core/services/onyx_treasury_guard.dart';
 import '../../../../core/services/partnered_entities_service.dart';
 import '../../../../core/utils/unit_converter.dart';
 import '../../../auth/presentation/providers/auth_provider.dart';
+import '../../../backup/presentation/widgets/google_drive_oauth_dialog.dart';
 import '../../../companies/domain/entities/companies_entity.dart';
 import '../../../companies/domain/repositories/companies_repository.dart';
 import '../../../inventory/domain/repositories/inventory_repository.dart';
@@ -93,14 +94,16 @@ class _OnboardingWizardScreenState extends ConsumerState<OnboardingWizardScreen>
   int _suppliersPage = 0;
   static const int _suppliersPageSize = 50;
 
-  // ---------------- Step 5: Devices, Branches & Cloud ----------------
+  // ---------------- Step 5: Devices, Branches & Real Google Drive OAuth2 ----------------
   TopologyMode _topologyMode = TopologyMode.singleDevice;
   final List<DeviceConfig> _wizardDevices = [];
   final _newDeviceNameCtrl = TextEditingController();
-  final _cloudEmailCtrl = TextEditingController();
-  final _cloudPassCtrl = TextEditingController();
   bool _isConnectingCloud = false;
+  bool _isDriveReallyConnected = false;
+  String _driveVerifiedEmail = '';
+  String _driveVerifiedName = '';
   String? _cloudMessage;
+  bool _cloudMsgIsError = false;
 
   // ---------------- Step 6: AI Invoice Scanner ----------------
   File? _invoiceImageFile;
@@ -154,8 +157,6 @@ class _OnboardingWizardScreenState extends ConsumerState<OnboardingWizardScreen>
     _newSupplierNameCtrl.dispose();
     _newSupplierPhoneCtrl.dispose();
     _newDeviceNameCtrl.dispose();
-    _cloudEmailCtrl.dispose();
-    _cloudPassCtrl.dispose();
     _medSearchCtrl.dispose();
     _stripsPerPackCtrl.dispose();
     _pillsPerStripCtrl.dispose();
@@ -177,9 +178,13 @@ class _OnboardingWizardScreenState extends ConsumerState<OnboardingWizardScreen>
       final topology = await DeviceBranchManagerService.getTopologyMode();
       final partneredCompanies = await PartneredEntitiesService.getPartneredCompanyIds();
       final partneredSuppliers = await PartneredEntitiesService.getPartneredSupplierIds();
+      final driveInfo = await GoogleDriveService.getDriveInfo();
 
       if (!mounted) return;
       setState(() {
+        _isDriveReallyConnected = driveInfo['isConnected'] == true;
+        _driveVerifiedEmail = (driveInfo['email'] ?? '').toString();
+        _driveVerifiedName = (driveInfo['displayName'] ?? '').toString();
         _activatedLicenseKey = tenant.licenseKey;
         _activatedLicenseType = tenant.licenseType;
         _pharmacyNameCtrl.text = settings.pharmacyName.trim().isNotEmpty
@@ -1674,60 +1679,133 @@ class _OnboardingWizardScreenState extends ConsumerState<OnboardingWizardScreen>
         ),
         const SizedBox(height: 20),
         Container(
-          padding: const EdgeInsets.all(16),
-          decoration: BoxDecoration(color: const Color(0xFF1E293B), borderRadius: BorderRadius.circular(14)),
+          padding: const EdgeInsets.all(18),
+          decoration: BoxDecoration(
+            color: const Color(0xFF1E293B),
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(
+              color: _isDriveReallyConnected ? Colors.greenAccent.withValues(alpha: 0.45) : Colors.lightBlueAccent.withValues(alpha: 0.25),
+            ),
+          ),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              const Text('ربط حساب النسخ الاحتياطي السحابي (اختياري):', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 13)),
-              const SizedBox(height: 10),
               Row(
                 children: [
+                  Icon(
+                    _isDriveReallyConnected ? Icons.cloud_done_rounded : Icons.add_to_drive_rounded,
+                    color: _isDriveReallyConnected ? Colors.greenAccent : Colors.lightBlueAccent,
+                    size: 24,
+                  ),
+                  const SizedBox(width: 10),
                   Expanded(
-                    child: TextField(
-                      controller: _cloudEmailCtrl,
-                      style: const TextStyle(color: Colors.white),
-                      decoration: _darkInput('البريد الإلكتروني (Gmail)', Icons.alternate_email_rounded),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          _isDriveReallyConnected
+                              ? 'حساب Google Drive مربوط وموثّق رسمياً ✓'
+                              : 'ربط حساب Google Drive الرسمي (تسجيل دخول فعلي عبر المتصفح - اختياري)',
+                          style: TextStyle(
+                            color: _isDriveReallyConnected ? Colors.greenAccent : Colors.white,
+                            fontWeight: FontWeight.bold,
+                            fontSize: 13.5,
+                          ),
+                        ),
+                        const SizedBox(height: 4),
+                        Text(
+                          _isDriveReallyConnected
+                              ? 'الحساب الموثّق من Google: ${_driveVerifiedName.isNotEmpty ? '$_driveVerifiedName ($_driveVerifiedEmail)' : _driveVerifiedEmail}'
+                              : 'يفتح شاشة تسجيل دخول Google الرسمية في المتصفح (OAuth2) دون طلب كلمة سرك هنا، ثم يرفع نسخة فعلية إلى مجلد PharmaOS_Backups.',
+                          style: const TextStyle(color: Colors.white70, fontSize: 12),
+                        ),
+                      ],
                     ),
                   ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: TextField(
-                      controller: _cloudPassCtrl,
-                      obscureText: true,
-                      style: const TextStyle(color: Colors.white),
-                      decoration: _darkInput('كلمة مرور الأمان', Icons.lock_outline_rounded),
-                    ),
-                  ),
-                  const SizedBox(width: 8),
+                ],
+              ),
+              const SizedBox(height: 14),
+              Wrap(
+                spacing: 10,
+                runSpacing: 10,
+                children: [
                   FilledButton.icon(
+                    style: FilledButton.styleFrom(
+                      backgroundColor: Colors.blue.shade700,
+                      padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 13),
+                    ),
                     icon: _isConnectingCloud
                         ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
-                        : const Icon(Icons.cloud_done_rounded),
-                    label: const Text('ربط'),
+                        : const Icon(Icons.login_rounded),
+                    label: Text(_isDriveReallyConnected ? 'تبديل حساب Google Drive' : 'تسجيل الدخول بحساب Google Drive'),
                     onPressed: _isConnectingCloud
                         ? null
                         : () async {
-                            setState(() => _isConnectingCloud = true);
-                            final res = await CloudBackupService.loginAndConnectAccount(
-                              email: _cloudEmailCtrl.text.trim(),
-                              password: _cloudPassCtrl.text.trim(),
-                            );
+                            if (!await GoogleDriveService.hasValidOAuthCredentials()) {
+                              if (!mounted) return;
+                              final saved = await GoogleDriveOAuthDialog.show(context);
+                              if (!saved || !mounted) return;
+                            }
+                            setState(() {
+                              _isConnectingCloud = true;
+                              _cloudMessage = 'تم فتح المتصفح... أكمل تسجيل الدخول والموافقة في صفحة Google الرسمية.';
+                              _cloudMsgIsError = false;
+                            });
+                            final res = await GoogleDriveService.connectGoogleAccount();
+                            final info = await GoogleDriveService.getDriveInfo();
                             if (mounted) {
                               setState(() {
                                 _isConnectingCloud = false;
+                                _isDriveReallyConnected = info['isConnected'] == true;
+                                _driveVerifiedEmail = (info['email'] ?? '').toString();
+                                _driveVerifiedName = (info['displayName'] ?? '').toString();
                                 _cloudMessage = res.message;
+                                _cloudMsgIsError = !res.success;
                               });
                             }
                           },
+                  ),
+                  if (_isDriveReallyConnected)
+                    OutlinedButton.icon(
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: Colors.greenAccent,
+                        side: const BorderSide(color: Colors.greenAccent),
+                        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
+                      ),
+                      icon: const Icon(Icons.open_in_new_rounded, size: 17),
+                      label: const Text('فتح النسخة في Google Drive للتأكد'),
+                      onPressed: GoogleDriveService.openGoogleDriveInBrowser,
+                    ),
+                  OutlinedButton.icon(
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: Colors.amberAccent,
+                      side: const BorderSide(color: Colors.amberAccent),
+                      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
+                    ),
+                    icon: const Icon(Icons.vpn_key_outlined, size: 17),
+                    label: const Text('إعداد مفاتيح Google OAuth'),
+                    onPressed: () async {
+                      final saved = await GoogleDriveOAuthDialog.show(context);
+                      if (saved && mounted) {
+                        _showMsg('تم حفظ مفاتيح Google OAuth بنجاح ✓ اضغط الآن "تسجيل الدخول بحساب Google Drive"');
+                      }
+                    },
                   ),
                 ],
               ),
               if (_cloudMessage != null)
                 Padding(
-                  padding: const EdgeInsets.only(top: 8),
-                  child: Text(_cloudMessage!, style: const TextStyle(color: Colors.greenAccent, fontSize: 12)),
+                  padding: const EdgeInsets.only(top: 10),
+                  child: Text(
+                    _cloudMessage!,
+                    style: TextStyle(color: _cloudMsgIsError ? Colors.orangeAccent : Colors.greenAccent, fontSize: 12),
+                  ),
                 ),
+              const SizedBox(height: 10),
+              const Text(
+                'ملاحظة: النسخ الاحتياطي التلقائي المحلي وعلى سحابة Supabase وخزينة التليجرام يعمل تلقائياً حتى لو تخطيت ربط Google Drive الآن.',
+                style: TextStyle(color: Colors.grey, fontSize: 11.5),
+              ),
             ],
           ),
         ),

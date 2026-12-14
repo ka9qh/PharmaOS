@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../providers/backup_provider.dart';
 import '../widgets/backup_widget.dart';
+import '../widgets/google_drive_oauth_dialog.dart';
 import '../../../../core/services/cloud_backup_service.dart';
 import '../../../../core/services/google_drive_service.dart';
 import '../../../../core/services/multi_destination_backup_service.dart';
@@ -56,16 +57,14 @@ class _BackupScreenState extends ConsumerState<BackupScreen> {
   }
 
   Future<void> _connectGoogleDrive() async {
-    final email = _gmailCtrl.text.trim();
-    if (email.isEmpty || !email.contains('@')) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('يرجى إدخال بريد جوجل (Gmail) صحيح للربط.'), backgroundColor: Colors.red),
-      );
-      return;
+    if (!await GoogleDriveService.hasValidOAuthCredentials()) {
+      if (!mounted) return;
+      final saved = await GoogleDriveOAuthDialog.show(context);
+      if (!saved || !mounted) return;
     }
 
     setState(() => _isConnectingDrive = true);
-    final result = await GoogleDriveService.connectGoogleAccount(email: email);
+    final result = await GoogleDriveService.connectGoogleAccount(email: _gmailCtrl.text.trim());
     setState(() => _isConnectingDrive = false);
 
     if (mounted) {
@@ -517,6 +516,23 @@ class _BackupScreenState extends ConsumerState<BackupScreen> {
                   onPressed: _isExportingLocal ? null : _exportLocalBackup,
                 ),
                 OutlinedButton.icon(
+                  icon: const Icon(Icons.vpn_key_outlined, color: Colors.amberAccent),
+                  label: const Text('إعداد مفاتيح Google OAuth', style: TextStyle(color: Colors.amberAccent)),
+                  style: OutlinedButton.styleFrom(
+                    side: const BorderSide(color: Colors.amberAccent),
+                    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                  ),
+                  onPressed: () async {
+                    final saved = await GoogleDriveOAuthDialog.show(context);
+                    if (saved && mounted) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(content: Text('تم حفظ مفاتيح Google OAuth بنجاح ✓ اضغط الآن زر الربط لتسجيل الدخول.'), backgroundColor: Colors.green),
+                      );
+                    }
+                  },
+                ),
+                OutlinedButton.icon(
                   icon: const Icon(Icons.restore, color: Colors.orangeAccent),
                   label: const Text('استعادة البيانات من نسخة سابقة', style: TextStyle(color: Colors.orangeAccent)),
                   style: OutlinedButton.styleFrom(
@@ -635,6 +651,23 @@ class _BackupScreenState extends ConsumerState<BackupScreen> {
                   label: const Text('تصدير نسخة لسطح المكتب'),
                   style: FilledButton.styleFrom(padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14)),
                   onPressed: _isExportingLocal ? null : _exportLocalBackup,
+                ),
+                OutlinedButton.icon(
+                  icon: const Icon(Icons.vpn_key_outlined, color: Colors.amberAccent),
+                  label: const Text('إعداد مفاتيح Google OAuth', style: TextStyle(color: Colors.amberAccent)),
+                  style: OutlinedButton.styleFrom(
+                    side: const BorderSide(color: Colors.amberAccent),
+                    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                  ),
+                  onPressed: () async {
+                    final saved = await GoogleDriveOAuthDialog.show(context);
+                    if (saved && mounted) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(content: Text('تم حفظ مفاتيح Google OAuth بنجاح ✓ اضغط الآن زر الربط لتسجيل الدخول.'), backgroundColor: Colors.green),
+                      );
+                    }
+                  },
                 ),
                 OutlinedButton.icon(
                   icon: const Icon(Icons.restore, color: Colors.orangeAccent),
