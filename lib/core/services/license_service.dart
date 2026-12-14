@@ -24,7 +24,7 @@ class LicenseService {
         _cachedConfig = TenantConfig.fromJson(jsonStr);
         final pId = int.tryParse(_cachedConfig!.pharmacyId);
         final bId = int.tryParse(_cachedConfig!.branchId);
-        if (pId == null || pId <= 0 || bId == null || bId <= 0) {
+        if (_cachedConfig!.isActivated && (pId == null || pId <= 0 || bId == null || bId <= 0)) {
           _cachedConfig = _cachedConfig!.copyWith(
             pharmacyId: (pId != null && pId > 0) ? pId.toString() : '2',
             branchId: (bId != null && bId > 0) ? bId.toString() : '2',
@@ -35,13 +35,16 @@ class LicenseService {
       } catch (_) {}
     }
 
-    // الإعدادات الافتراضية لأول تشغيل
+    // الإعدادات الافتراضية لأول تشغيل (غير مفعل ليفتح شاشة التفعيل رسمياً)
     final defaultDeviceId = _generateDeviceId();
     _cachedConfig = TenantConfig(
-      pharmacyId: '2',
-      pharmacyName: 'صيدلية نموذجية',
+      pharmacyId: '0',
+      pharmacyName: 'غير مفعل',
+      licenseKey: '',
+      branchId: '0',
+      branchName: 'الفرع الرئيسي',
       deviceId: defaultDeviceId,
-      isActivated: true,
+      isActivated: false,
     );
 
     await saveTenantConfig(_cachedConfig!);
@@ -188,6 +191,27 @@ class LicenseService {
         }
       }
 
+      // إذا لم يُحدد رمز فرع فرعي، نجلب الفرع الرئيسي المرتبط بهذه الصيدلية من السيرفر
+      if (bId == null) {
+        try {
+          final mainBRes = await http.get(
+            Uri.parse('$url/rest/v1/branches?pharmacy_id=eq.$pId&is_active=eq.true&order=id.asc&limit=1'),
+            headers: {
+              'apikey': key,
+              'Authorization': 'Bearer $key',
+              'x-license-key': licenseKey.trim(),
+            },
+          ).timeout(const Duration(seconds: 8));
+          if (mainBRes.statusCode == 200) {
+            final mainBList = json.decode(mainBRes.body) as List;
+            if (mainBList.isNotEmpty) {
+              bId = mainBList.first['id'].toString();
+              bName = mainBList.first['name']?.toString() ?? 'الفرع الرئيسي';
+            }
+          }
+        } catch (_) {}
+      }
+
       // 4. تحديث بصمة الجهاز في Supabase
       final deviceId = _generateDeviceId();
       try {
@@ -200,18 +224,12 @@ class LicenseService {
               'x-license-key': licenseKey.trim(),
               'Content-Type': 'application/json',
             },
-            body: json.encode({'branch_device_fingerprint': deviceId}),
-          ).timeout(const Duration(seconds: 5));
-        } else {
-          await http.patch(
-            Uri.parse('$url/rest/v1/branches?pharmacy_id=eq.$pId&is_active=eq.true&limit=1'),
-            headers: {
-              'apikey': key,
-              'Authorization': 'Bearer $key',
-              'x-license-key': licenseKey.trim(),
-              'Content-Type': 'application/json',
-            },
-            body: json.encode({'device_fingerprint': deviceId}),
+            body: json.encode({
+              if (branchActivationKey != null && branchActivationKey.trim().isNotEmpty)
+                'branch_device_fingerprint': deviceId
+              else
+                'device_fingerprint': deviceId,
+            }),
           ).timeout(const Duration(seconds: 5));
         }
       } catch (_) {}
@@ -222,8 +240,8 @@ class LicenseService {
         pharmacyId: pId,
         pharmacyName: pName,
         licenseKey: licenseKey.trim(),
-        branchId: bId ?? current.branchId,
-        branchName: bName ?? current.branchName,
+        branchId: bId ?? '1',
+        branchName: bName ?? 'الفرع الرئيسي',
         isActivated: true,
         deviceId: deviceId,
         licenseType: lType,
@@ -232,6 +250,7 @@ class LicenseService {
       );
 
       await saveTenantConfig(updated);
+      CloudSyncService.scheduleSync(reason: 'license_activated');
       return true;
       
     } catch (e) {

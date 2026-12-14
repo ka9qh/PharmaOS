@@ -1,6 +1,9 @@
 import 'package:flutter/material.dart';
+import 'package:go_router/go_router.dart';
+import '../../../../core/di/service_locator.dart';
 import '../../../../core/services/license_service.dart';
 import '../../../../core/utils/app_colors.dart';
+import '../../../settings/domain/repositories/settings_repository.dart';
 
 class ActivationScreen extends StatefulWidget {
   const ActivationScreen({super.key});
@@ -43,8 +46,17 @@ class _ActivationScreenState extends State<ActivationScreen> {
     if (!mounted) return;
 
     if (success) {
-      // إعادة التشغيل للتطبيق لضمان تطبيق الإعدادات
-      Navigator.of(context).pushReplacementNamed('/login');
+      // مزامنة اسم الصيدلية المفعل في إعدادات الفواتير المحلية
+      try {
+        final cfg = await LicenseService.getTenantConfig();
+        final settingsRepo = sl<SettingsRepository>();
+        final currentSettings = await settingsRepo.load();
+        await settingsRepo.save(
+          currentSettings.copyWith(pharmacyName: cfg.pharmacyName),
+        );
+      } catch (_) {}
+      if (!mounted) return;
+      context.go('/login');
     } else {
       setState(() {
         _isLoading = false;
