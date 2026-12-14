@@ -11,11 +11,10 @@ import '../../domain/entities/purchases_entity.dart';
 import '../../../../core/widgets/searchable_entity_picker.dart';
 import '../../../suppliers/presentation/providers/suppliers_provider.dart';
 import '../../../medicines/presentation/providers/medicines_provider.dart';
-
-import '../../../medicines/presentation/providers/medicines_provider.dart';
 import '../../../medicines/presentation/screens/medicine_form_screen.dart';
 import '../../../../core/widgets/multi_unit_quantity_widget.dart';
-import 'dart:io';
+import '../../../../core/services/onyx_treasury_guard.dart';
+import '../../../auth/presentation/providers/auth_provider.dart';
 import 'ai_invoice_scanner_screen.dart';
 
 class _DraftLine {
@@ -164,6 +163,28 @@ class _PurchaseFormScreenState extends ConsumerState<PurchaseFormScreen> {
       return;
     }
 
+    var requestedPaid = double.tryParse(_paidAmountController.text.trim()) ?? 0.0;
+    if (requestedPaid > _totalAmount && _totalAmount > 0) {
+      requestedPaid = _totalAmount;
+    }
+    if (requestedPaid > 0) {
+      final suppliersList = ref.read(suppliersNotifierProvider).items;
+      final supName = suppliersList.where((s) => s.id == _supplierId).firstOrNull?.name ?? 'المورد';
+      final currentUserId = ref.read(authNotifierProvider).user?.id;
+      final resolution = await OnyxTreasuryGuard.guardCashOutflow(
+        context,
+        requestedCash: requestedPaid,
+        operationTitle: 'فاتورة شراء جديدة من $supName (الإجمالي: ${_totalAmount.toStringAsFixed(0)} ر.ي)',
+        partyName: supName,
+        canDeferRemainderAsDebt: true,
+        canConvertFullToCredit: true,
+        userId: currentUserId,
+      );
+      if (!resolution.approved) return;
+      requestedPaid = resolution.finalPaidAmount;
+      _paidAmountController.text = requestedPaid.toStringAsFixed(0);
+    }
+
     setState(() => _isSaving = true);
     final ok = await ref.read(purchasesNotifierProvider.notifier).createPurchase(
           supplierId: _supplierId!,
@@ -171,7 +192,7 @@ class _PurchaseFormScreenState extends ConsumerState<PurchaseFormScreen> {
               ? null
               : _supplierInvoiceController.text,
           items: items,
-          paidAmount: double.tryParse(_paidAmountController.text) ?? 0,
+          paidAmount: requestedPaid,
           invoiceImagePath: _invoiceImagePath,
         );
     setState(() => _isSaving = false);

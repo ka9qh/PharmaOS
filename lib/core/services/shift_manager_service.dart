@@ -233,6 +233,42 @@ class ShiftManagerService {
     return m.isEmpty || m == 'نقدي' || m == 'نقد' || m == 'cash';
   }
 
+  /// حساب إجمالي تغذيات الصندوق النقدية المقدمة من المدير (OwnerCapitalInjection) ضمن الفترة
+  static Future<double> _sumOwnerCapitalInjections(
+    AppDatabase db, {
+    DateTime? since,
+    DateTime? until,
+  }) async {
+    try {
+      final entries = await (db.select(db.journalEntries)
+            ..where((j) => j.source.equals('OwnerCapitalInjection')))
+          .get();
+      if (entries.isEmpty) return 0.0;
+
+      final cashAcc = await (db.select(db.accounts)
+            ..where((a) => a.code.equals('1101')))
+          .getSingleOrNull();
+      if (cashAcc == null) return 0.0;
+
+      final validIds = entries
+          .where((e) =>
+              (since == null || !e.date.isBefore(since)) &&
+              (until == null || !e.date.isAfter(until)))
+          .map((e) => e.id)
+          .toList();
+      if (validIds.isEmpty) return 0.0;
+
+      final lines = await (db.select(db.journalEntryLines)
+            ..where((l) =>
+                l.journalEntryId.isIn(validIds) &
+                l.accountId.equals(cashAcc.id)))
+          .get();
+      return lines.fold<double>(0.0, (acc, l) => acc + l.debit - l.credit);
+    } catch (_) {
+      return 0.0;
+    }
+  }
+
   /// حساب الرصيد المتوقع حالياً في الصندوق/الدرج (استناداً لآخر إغلاق مسجل + الحركات النقدية الفعلية بعده)
   static Future<double> calculateSystemDrawerBalance() async {
     try {
@@ -326,7 +362,10 @@ class ShiftManagerService {
           .where((pr) => inWindow(pr.createdAt) && _isCashMethod(pr.paymentMethod))
           .fold<double>(0.0, (acc, pr) => acc + pr.totalAmount);
 
+      final ownerInjections = await _sumOwnerCapitalInjections(db, since: since);
+
       final netDrawer = baseCash +
+          ownerInjections +
           cashSales +
           cashCustPayments +
           totalCashVendorReturns +
@@ -572,9 +611,11 @@ class ShiftManagerService {
       totalDirectCashPurchases += (p.paidAmount - absorbed);
     }
 
-    // 6. النقد المتوقع في الدرج
+    // 6. النقد المتوقع في الدرج (شاملاً أي تغذيات صندوق من المدير / جاري المالك)
+    final ownerInjections = await _sumOwnerCapitalInjections(db, since: start, until: now);
     final openingCash = active?.countedOpeningCash ?? lastClosing?.cashInDrawer ?? 0.0;
     final expectedCashInDrawer = openingCash +
+        ownerInjections +
         cashSales +
         cashCustPayments +
         totalCashVendorReturns -

@@ -1,4 +1,4 @@
-// شاشة إنشاء فاتورة شراء عن بعد وإرسالها للنظام المكتبي (مربوطة بكتالوج الـ 33,558 دواء و 275 مورد)
+// شاشة إنشاء فاتورة شراء عن بعد بنظام أونكس المحاسبي الذكي (باكت/شريط/حبة + فحص الرصيد النقدي الفعلي بالدرج)
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart' hide TextDirection;
 import '../models/models.dart';
@@ -12,9 +12,11 @@ class _DraftPurchaseLine {
   final String barcode;
   final String batchNumber;
   final DateTime expiryDate;
-  final int quantity;
-  final double purchasePrice;
-  final double sellingPrice;
+  final int totalPills;
+  final int qtyPerPack;
+  final int qtyPerStrip;
+  final double unitPurchasePrice;
+  final double unitSellingPrice;
 
   _DraftPurchaseLine({
     required this.medicineId,
@@ -22,12 +24,27 @@ class _DraftPurchaseLine {
     required this.barcode,
     required this.batchNumber,
     required this.expiryDate,
-    required this.quantity,
-    required this.purchasePrice,
-    required this.sellingPrice,
+    required this.totalPills,
+    required this.qtyPerPack,
+    required this.qtyPerStrip,
+    required this.unitPurchasePrice,
+    required this.unitSellingPrice,
   });
 
-  double get lineTotal => quantity * purchasePrice;
+  String get formattedQty => CloudMedicine.formatPackStripPill(
+        totalPills: totalPills,
+        qtyPerPack: qtyPerPack,
+        qtyPerStrip: qtyPerStrip,
+      );
+
+  double get lineTotal => totalPills * unitPurchasePrice;
+}
+
+enum _MobileOnyxChoice {
+  payAvailableAndCreditRemainder,
+  ownerFundsDeficit,
+  fullCredit,
+  cancel,
 }
 
 class RemotePurchasesScreen extends StatefulWidget {
@@ -49,8 +66,24 @@ class _RemotePurchasesScreenState extends State<RemotePurchasesScreen> {
   int? _selectedSupplierId;
   String _paymentType = 'cash';
   bool _sending = false;
+  double? _liveDrawerCash;
   final List<_DraftPurchaseLine> _lines = [];
   final _fmt = NumberFormat('#,##0.##', 'en');
+
+  @override
+  void initState() {
+    super.initState();
+    _loadLiveDrawer();
+  }
+
+  Future<void> _loadLiveDrawer() async {
+    try {
+      final summary = await OwnerApiService.fetchDashboardSummary(widget.config);
+      if (mounted) {
+        setState(() => _liveDrawerCash = summary.cashInDrawer);
+      }
+    } catch (_) {}
+  }
 
   @override
   void dispose() {
@@ -133,9 +166,11 @@ class _RemotePurchasesScreenState extends State<RemotePurchasesScreen> {
     List<CatalogMedicineRow> results =
         await CatalogDbService.searchMedicines(limit: 40);
     CatalogMedicineRow? selected;
-    final qtyCtrl = TextEditingController(text: '10');
-    final costCtrl = TextEditingController(text: '0');
-    final sellCtrl = TextEditingController(text: '0');
+    final packsCtrl = TextEditingController(text: '5');
+    final stripsCtrl = TextEditingController(text: '0');
+    final pillsCtrl = TextEditingController(text: '0');
+    final packCostCtrl = TextEditingController(text: '0');
+    final packSellCtrl = TextEditingController(text: '0');
     final batchCtrl = TextEditingController(
       text: 'B-${DateTime.now().millisecondsSinceEpoch.toString().substring(8)}',
     );
@@ -145,156 +180,205 @@ class _RemotePurchasesScreenState extends State<RemotePurchasesScreen> {
     final line = await showDialog<_DraftPurchaseLine>(
       context: context,
       builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setS) => Directionality(
-          textDirection: TextDirection.rtl,
-          child: AlertDialog(
-            title: const Text('إضافة صنف لفاتورة الشراء', style: TextStyle(fontSize: 15)),
-            content: SizedBox(
-              width: 360,
-              child: SingleChildScrollView(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    TextField(
-                      controller: searchCtrl,
-                      decoration: const InputDecoration(
-                        hintText: 'ابحث في 33,558 دواء...',
-                        prefixIcon: Icon(Icons.search),
-                      ),
-                      onChanged: (v) async {
-                        final found = await CatalogDbService.searchMedicines(
-                          query: v,
-                          limit: 30,
-                        );
-                        setS(() => results = found);
-                      },
-                    ),
-                    const SizedBox(height: 8),
-                    Container(
-                      height: 135,
-                      decoration: OwnerTheme.cardDecoration(borderRadius: 10),
-                      child: ListView.separated(
-                        itemCount: results.length,
-                        separatorBuilder: (_, __) => const Divider(height: 1),
-                        itemBuilder: (_, i) {
-                          final m = results[i];
-                          final isSel = selected?.id == m.id;
-                          return ListTile(
-                            dense: true,
-                            selected: isSel,
-                            selectedTileColor: OwnerTheme.primaryTealSoft,
-                            title: Text(m.nameAr, style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600)),
-                            subtitle: Text('${m.nameEn} • ${m.sellingPrice} ر.ي', style: const TextStyle(fontSize: 11)),
-                            onTap: () {
-                              setS(() {
-                                selected = m;
-                                costCtrl.text = m.purchasePrice.toString();
-                                sellCtrl.text = m.sellingPrice.toString();
-                              });
-                            },
+        builder: (ctx, setS) {
+          final qPack = (selected?.qtyPerPack ?? 1) > 0 ? (selected?.qtyPerPack ?? 1) : 1;
+          final qStrip = (selected?.qtyPerStrip ?? 1) > 0 ? (selected?.qtyPerStrip ?? 1) : 1;
+          final pillsPerPack = qPack * qStrip;
+          final pk = int.tryParse(packsCtrl.text.trim()) ?? 0;
+          final st = int.tryParse(stripsCtrl.text.trim()) ?? 0;
+          final pl = int.tryParse(pillsCtrl.text.trim()) ?? 0;
+          final totalPills = pillsPerPack > 1 ? ((pk * pillsPerPack) + (st * qStrip) + pl) : (pk > 0 ? pk : pl);
+
+          return Directionality(
+            textDirection: TextDirection.rtl,
+            child: AlertDialog(
+              title: const Text('إضافة صنف لفاتورة الشراء (باكت/شريط/حبة)', style: TextStyle(fontSize: 14.5)),
+              content: SizedBox(
+                width: 360,
+                child: SingleChildScrollView(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      TextField(
+                        controller: searchCtrl,
+                        decoration: const InputDecoration(
+                          hintText: 'ابحث في 33,558 دواء...',
+                          prefixIcon: Icon(Icons.search),
+                        ),
+                        onChanged: (v) async {
+                          final found = await CatalogDbService.searchMedicines(
+                            query: v,
+                            limit: 30,
                           );
+                          setS(() => results = found);
                         },
                       ),
-                    ),
-                    if (selected != null) ...[
-                      const SizedBox(height: 10),
-                      Text(
-                        'الصنف المختار: ${selected!.nameAr}',
-                        style: const TextStyle(fontWeight: FontWeight.w700, color: OwnerTheme.primaryTeal, fontSize: 12.5),
-                      ),
                       const SizedBox(height: 8),
-                      Row(
-                        children: [
-                          Expanded(
-                            child: TextField(
-                              controller: qtyCtrl,
-                              keyboardType: TextInputType.number,
-                              decoration: const InputDecoration(labelText: 'الكمية'),
-                            ),
-                          ),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: TextField(
-                              controller: batchCtrl,
-                              decoration: const InputDecoration(labelText: 'التشغيلة'),
-                            ),
-                          ),
-                        ],
+                      Container(
+                        height: 125,
+                        decoration: OwnerTheme.cardDecoration(borderRadius: 10),
+                        child: ListView.separated(
+                          itemCount: results.length,
+                          separatorBuilder: (_, __) => const Divider(height: 1),
+                          itemBuilder: (_, i) {
+                            final m = results[i];
+                            final isSel = selected?.id == m.id;
+                            return ListTile(
+                              dense: true,
+                              selected: isSel,
+                              selectedTileColor: OwnerTheme.primaryTealSoft,
+                              title: Text(m.nameAr, style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600)),
+                              subtitle: Text('${m.nameEn} • ${m.packSellingPrice > 0 ? m.packSellingPrice : m.sellingPrice} ر.ي', style: const TextStyle(fontSize: 11)),
+                              onTap: () {
+                                setS(() {
+                                  selected = m;
+                                  final qp = m.qtyPerPack > 0 ? m.qtyPerPack : 1;
+                                  final qs = m.qtyPerStrip > 0 ? m.qtyPerStrip : 1;
+                                  final ppp = qp * qs;
+                                  final pSell = m.packSellingPrice > 0 ? m.packSellingPrice : (m.sellingPrice * ppp);
+                                  final pCost = m.purchasePrice > 0 ? (m.purchasePrice * ppp) : (pSell * 0.8);
+                                  packCostCtrl.text = pCost.toStringAsFixed(0);
+                                  packSellCtrl.text = pSell.toStringAsFixed(0);
+                                });
+                              },
+                            );
+                          },
+                        ),
                       ),
-                      const SizedBox(height: 8),
-                      Row(
-                        children: [
-                          Expanded(
-                            child: TextField(
-                              controller: costCtrl,
-                              keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                              decoration: const InputDecoration(labelText: 'سعر التكلفة'),
+                      if (selected != null) ...[
+                        const SizedBox(height: 10),
+                        Text(
+                          '${selected!.nameAr} (${CloudMedicine.formatPackStripPill(totalPills: totalPills, qtyPerPack: qPack, qtyPerStrip: qStrip)})',
+                          style: const TextStyle(fontWeight: FontWeight.w700, color: OwnerTheme.primaryTeal, fontSize: 12.5),
+                        ),
+                        const SizedBox(height: 8),
+                        Row(
+                          children: [
+                            Expanded(
+                              child: TextField(
+                                controller: packsCtrl,
+                                keyboardType: TextInputType.number,
+                                decoration: const InputDecoration(labelText: 'باكت'),
+                                onChanged: (_) => setS(() {}),
+                              ),
                             ),
-                          ),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: TextField(
-                              controller: sellCtrl,
-                              keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                              decoration: const InputDecoration(labelText: 'سعر البيع'),
+                            if (qStrip > 1) ...[
+                              const SizedBox(width: 6),
+                              Expanded(
+                                child: TextField(
+                                  controller: stripsCtrl,
+                                  keyboardType: TextInputType.number,
+                                  decoration: const InputDecoration(labelText: 'شريط'),
+                                  onChanged: (_) => setS(() {}),
+                                ),
+                              ),
+                            ],
+                            if (pillsPerPack > 1) ...[
+                              const SizedBox(width: 6),
+                              Expanded(
+                                child: TextField(
+                                  controller: pillsCtrl,
+                                  keyboardType: TextInputType.number,
+                                  decoration: const InputDecoration(labelText: 'حبة'),
+                                  onChanged: (_) => setS(() {}),
+                                ),
+                              ),
+                            ],
+                          ],
+                        ),
+                        const SizedBox(height: 8),
+                        Row(
+                          children: [
+                            Expanded(
+                              child: TextField(
+                                controller: packCostCtrl,
+                                keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                                decoration: const InputDecoration(labelText: 'تكلفة الباكت'),
+                              ),
                             ),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 8),
-                      OutlinedButton.icon(
-                        onPressed: () async {
-                          final picked = await showDatePicker(
-                            context: ctx,
-                            initialDate: expiry,
-                            firstDate: DateTime.now(),
-                            lastDate: DateTime.now().add(const Duration(days: 3650)),
-                          );
-                          if (picked != null) setS(() => expiry = picked);
-                        },
-                        icon: const Icon(Icons.calendar_today, size: 16),
-                        label: Text('الانتهاء: ${DateFormat('yyyy-MM-dd').format(expiry)}'),
-                      ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: TextField(
+                                controller: packSellCtrl,
+                                keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                                decoration: const InputDecoration(labelText: 'بيع الباكت'),
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 8),
+                        Row(
+                          children: [
+                            Expanded(
+                              child: TextField(
+                                controller: batchCtrl,
+                                decoration: const InputDecoration(labelText: 'التشغيلة'),
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            OutlinedButton.icon(
+                              onPressed: () async {
+                                final picked = await showDatePicker(
+                                  context: ctx,
+                                  initialDate: expiry,
+                                  firstDate: DateTime.now(),
+                                  lastDate: DateTime.now().add(const Duration(days: 3650)),
+                                );
+                                if (picked != null) setS(() => expiry = picked);
+                              },
+                              icon: const Icon(Icons.calendar_today, size: 15),
+                              label: Text(DateFormat('yyyy-MM-dd').format(expiry), style: const TextStyle(fontSize: 11.5)),
+                            ),
+                          ],
+                        ),
+                      ],
                     ],
-                  ],
+                  ),
                 ),
               ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(ctx),
+                  child: const Text('إلغاء'),
+                ),
+                ElevatedButton(
+                  onPressed: selected == null || totalPills <= 0
+                      ? null
+                      : () {
+                          final packCost = double.tryParse(packCostCtrl.text) ?? 0.0;
+                          final packSell = double.tryParse(packSellCtrl.text) ?? 0.0;
+                          final denom = pillsPerPack > 0 ? pillsPerPack : 1;
+                          Navigator.pop(
+                            ctx,
+                            _DraftPurchaseLine(
+                              medicineId: selected!.id,
+                              medicineName: selected!.nameAr,
+                              barcode: selected!.barcode,
+                              batchNumber: batchCtrl.text.trim(),
+                              expiryDate: expiry,
+                              totalPills: totalPills,
+                              qtyPerPack: qPack,
+                              qtyPerStrip: qStrip,
+                              unitPurchasePrice: packCost / denom,
+                              unitSellingPrice: packSell / denom,
+                            ),
+                          );
+                        },
+                  child: const Text('إضافة'),
+                ),
+              ],
             ),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.pop(ctx),
-                child: const Text('إلغاء'),
-              ),
-              ElevatedButton(
-                onPressed: selected == null
-                    ? null
-                    : () {
-                        Navigator.pop(
-                          ctx,
-                          _DraftPurchaseLine(
-                            medicineId: selected!.id,
-                            medicineName: selected!.nameAr,
-                            barcode: selected!.barcode,
-                            batchNumber: batchCtrl.text.trim(),
-                            expiryDate: expiry,
-                            quantity: int.tryParse(qtyCtrl.text) ?? 1,
-                            purchasePrice: double.tryParse(costCtrl.text) ?? 0.0,
-                            sellingPrice: double.tryParse(sellCtrl.text) ?? 0.0,
-                          ),
-                        );
-                      },
-                child: const Text('إضافة'),
-              ),
-            ],
-          ),
-        ),
+          );
+        },
       ),
     );
 
     searchCtrl.dispose();
-    qtyCtrl.dispose();
-    costCtrl.dispose();
-    sellCtrl.dispose();
+    packsCtrl.dispose();
+    stripsCtrl.dispose();
+    pillsCtrl.dispose();
+    packCostCtrl.dispose();
+    packSellCtrl.dispose();
     batchCtrl.dispose();
 
     if (line != null && mounted) {
@@ -307,6 +391,150 @@ class _RemotePurchasesScreenState extends State<RemotePurchasesScreen> {
     }
   }
 
+  /// فحص الرصيد النقدي الفعلي لدرج الصيدلية بمعيار أونكس قبل اعتماد الدفع النقدي من تطبيق المدير
+  Future<({bool approved, double finalPaid, double ownerInjection})> _guardWithOnyxDrawerCheck(
+    double requestedPaid,
+  ) async {
+    if (requestedPaid <= 0.01) {
+      return (approved: true, finalPaid: 0.0, ownerInjection: 0.0);
+    }
+
+    double availableCash = _liveDrawerCash ?? 0.0;
+    try {
+      final summary = await OwnerApiService.fetchDashboardSummary(widget.config);
+      availableCash = summary.cashInDrawer;
+      if (mounted) setState(() => _liveDrawerCash = availableCash);
+    } catch (_) {}
+
+    if (requestedPaid <= availableCash + 0.01) {
+      return (approved: true, finalPaid: requestedPaid, ownerInjection: 0.0);
+    }
+
+    final deficit = (requestedPaid - availableCash).clamp(0.0, double.infinity);
+    if (!mounted) return (approved: false, finalPaid: 0.0, ownerInjection: 0.0);
+
+    _MobileOnyxChoice selected = availableCash > 0
+        ? _MobileOnyxChoice.payAvailableAndCreditRemainder
+        : _MobileOnyxChoice.ownerFundsDeficit;
+
+    final chosen = await showDialog<_MobileOnyxChoice>(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setS) => Directionality(
+          textDirection: TextDirection.rtl,
+          child: AlertDialog(
+            title: const Row(
+              children: [
+                Icon(Icons.account_balance_wallet_rounded, color: OwnerTheme.accentAmber),
+                SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    'تنبيه رصيد الدرج الفعلي (محاسبة أونكس)',
+                    style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.bold),
+                  ),
+                ),
+              ],
+            ),
+            content: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Container(
+                    padding: const EdgeInsets.all(10),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFFFFBEB),
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(color: const Color(0xFFFCD34D)),
+                    ),
+                    child: Column(
+                      children: [
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            const Text('المطلوب دفعه نقداً:', style: TextStyle(fontSize: 12)),
+                            Text('${_fmt.format(requestedPaid)} ر.ي', style: const TextStyle(fontWeight: FontWeight.bold)),
+                          ],
+                        ),
+                        const Divider(height: 12),
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            const Text('المتوفر فعلياً بالدرج الآن:', style: TextStyle(fontSize: 12)),
+                            Text('${_fmt.format(availableCash)} ر.ي', style: const TextStyle(fontWeight: FontWeight.bold, color: OwnerTheme.primaryTeal)),
+                          ],
+                        ),
+                        const Divider(height: 12),
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            const Text('العجز (الفرق):', style: TextStyle(fontSize: 12)),
+                            Text('${_fmt.format(deficit)} ر.ي', style: const TextStyle(fontWeight: FontWeight.bold, color: OwnerTheme.dangerRed)),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  const Text('اختر المعالجة المحاسبية:', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12.5)),
+                  if (availableCash > 0)
+                    RadioListTile<_MobileOnyxChoice>(
+                      contentPadding: EdgeInsets.zero,
+                      value: _MobileOnyxChoice.payAvailableAndCreditRemainder,
+                      groupValue: selected,
+                      onChanged: (v) => setS(() => selected = v!),
+                      title: Text('دفع المتوفر (${_fmt.format(availableCash)}) والباقي دين للمورد', style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700)),
+                      subtitle: Text('يُقيّد ${_fmt.format(deficit)} ر.ي آجل لصالح ${_supplierCtrl.text.trim()}', style: const TextStyle(fontSize: 11)),
+                    ),
+                  RadioListTile<_MobileOnyxChoice>(
+                    contentPadding: EdgeInsets.zero,
+                    value: _MobileOnyxChoice.ownerFundsDeficit,
+                    groupValue: selected,
+                    onChanged: (v) => setS(() => selected = v!),
+                    title: Text('المدير يقدّم العجز (${_fmt.format(deficit)}) وتُسدد كاملة', style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700)),
+                    subtitle: const Text('يُسجّل قيد تغذية صندوق من جاري المالك تلقائياً بالنظام', style: TextStyle(fontSize: 11)),
+                  ),
+                  RadioListTile<_MobileOnyxChoice>(
+                    contentPadding: EdgeInsets.zero,
+                    value: _MobileOnyxChoice.fullCredit,
+                    groupValue: selected,
+                    onChanged: (v) => setS(() => selected = v!),
+                    title: const Text('تحويل الفاتورة بالكامل إلى دين آجل (0 مدفوع)', style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700)),
+                  ),
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx, _MobileOnyxChoice.cancel),
+                child: const Text('إلغاء'),
+              ),
+              ElevatedButton(
+                onPressed: () => Navigator.pop(ctx, selected),
+                child: const Text('اعتماد المعالجة'),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+
+    if (chosen == null || chosen == _MobileOnyxChoice.cancel) {
+      return (approved: false, finalPaid: 0.0, ownerInjection: 0.0);
+    }
+    switch (chosen) {
+      case _MobileOnyxChoice.payAvailableAndCreditRemainder:
+        return (approved: true, finalPaid: availableCash, ownerInjection: 0.0);
+      case _MobileOnyxChoice.ownerFundsDeficit:
+        return (approved: true, finalPaid: requestedPaid, ownerInjection: deficit);
+      case _MobileOnyxChoice.fullCredit:
+        return (approved: true, finalPaid: 0.0, ownerInjection: 0.0);
+      case _MobileOnyxChoice.cancel:
+        return (approved: false, finalPaid: 0.0, ownerInjection: 0.0);
+    }
+  }
+
   Future<void> _submitPurchase() async {
     if (_supplierCtrl.text.trim().isEmpty || _lines.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -315,15 +543,25 @@ class _RemotePurchasesScreenState extends State<RemotePurchasesScreen> {
       return;
     }
 
-    setState(() => _sending = true);
+    var requestedPaid = (double.tryParse(_paidCtrl.text.trim()) ?? 0.0).clamp(0.0, _totalAmount);
+    final guard = await _guardWithOnyxDrawerCheck(requestedPaid);
+    if (!guard.approved) return;
+
+    setState(() {
+      _sending = true;
+      _paidCtrl.text = guard.finalPaid.toStringAsFixed(0);
+      if (guard.finalPaid < _totalAmount) _paymentType = 'credit';
+    });
+
     final payload = {
       'invoice_number': _invoiceNumCtrl.text.trim(),
       'supplier_id': _selectedSupplierId,
       'supplier_name': _supplierCtrl.text.trim(),
       'invoice_date': DateTime.now().toIso8601String(),
-      'payment_type': _paymentType,
+      'payment_type': guard.finalPaid >= _totalAmount ? 'cash' : 'credit',
       'total_amount': _totalAmount,
-      'paid_amount': double.tryParse(_paidCtrl.text) ?? 0.0,
+      'paid_amount': guard.finalPaid,
+      'owner_injection_amount': guard.ownerInjection,
       'items': _lines
           .map((e) => {
                 'medicine_id': e.medicineId,
@@ -331,9 +569,9 @@ class _RemotePurchasesScreenState extends State<RemotePurchasesScreen> {
                 'barcode': e.barcode,
                 'batch_number': e.batchNumber,
                 'expiry_date': e.expiryDate.toIso8601String(),
-                'quantity': e.quantity,
-                'purchase_price': e.purchasePrice,
-                'selling_price': e.sellingPrice,
+                'quantity': e.totalPills,
+                'purchase_price': e.unitPurchasePrice,
+                'selling_price': e.unitSellingPrice,
               })
           .toList(),
     };
@@ -350,7 +588,7 @@ class _RemotePurchasesScreenState extends State<RemotePurchasesScreen> {
     if (ok) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
-          content: Text('تم إرسال فاتورة الشراء للنظام المكتبي بنجاح'),
+          content: Text('تم إرسال فاتورة الشراء واعتماد قيد أونكس المحاسبي بنجاح ✓'),
           backgroundColor: OwnerTheme.successGreen,
         ),
       );
@@ -375,6 +613,22 @@ class _RemotePurchasesScreenState extends State<RemotePurchasesScreen> {
         body: ListView(
           padding: const EdgeInsets.all(14),
           children: [
+            if (_liveDrawerCash != null)
+              Container(
+                margin: const EdgeInsets.only(bottom: 10),
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                decoration: BoxDecoration(
+                  color: OwnerTheme.primaryTealSoft,
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    const Text('الرصيد النقدي الفعلي بدرج الصيدلية الآن:', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
+                    Text('${_fmt.format(_liveDrawerCash)} ر.ي', style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.bold, color: OwnerTheme.primaryTeal)),
+                  ],
+                ),
+              ),
             Container(
               padding: const EdgeInsets.all(14),
               decoration: OwnerTheme.cardDecoration(),
@@ -418,6 +672,8 @@ class _RemotePurchasesScreenState extends State<RemotePurchasesScreen> {
                                 _paymentType = v;
                                 if (v == 'cash') {
                                   _paidCtrl.text = _totalAmount.toStringAsFixed(0);
+                                } else if (v == 'credit' && _paidCtrl.text == _totalAmount.toStringAsFixed(0)) {
+                                  _paidCtrl.text = '0';
                                 }
                               });
                             }
@@ -429,7 +685,7 @@ class _RemotePurchasesScreenState extends State<RemotePurchasesScreen> {
                         child: TextField(
                           controller: _paidCtrl,
                           keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                          decoration: const InputDecoration(labelText: 'المبلغ المدفوع'),
+                          decoration: const InputDecoration(labelText: 'المبلغ المدفوع نقداً'),
                         ),
                       ),
                     ],
@@ -459,7 +715,6 @@ class _RemotePurchasesScreenState extends State<RemotePurchasesScreen> {
                     columns: const [
                       DataColumn(label: Text('الصنف')),
                       DataColumn(label: Text('الكمية')),
-                      DataColumn(label: Text('التكلفة')),
                       DataColumn(label: Text('الإجمالي')),
                       DataColumn(label: Text('حذف')),
                     ],
@@ -467,8 +722,7 @@ class _RemotePurchasesScreenState extends State<RemotePurchasesScreen> {
                       final l = _lines[i];
                       return DataRow(cells: [
                         DataCell(Text(l.medicineName)),
-                        DataCell(Text('${l.quantity}')),
-                        DataCell(Text('${_fmt.format(l.purchasePrice)}')),
+                        DataCell(Text(l.formattedQty, style: const TextStyle(fontWeight: FontWeight.w700, color: OwnerTheme.primaryTeal))),
                         DataCell(Text('${_fmt.format(l.lineTotal)} ر.ي')),
                         DataCell(
                           IconButton(

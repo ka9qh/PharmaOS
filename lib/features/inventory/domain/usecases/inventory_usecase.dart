@@ -23,6 +23,8 @@ class ReceiveStockUseCase {
     DateTime? expiryDate,
     required int quantity,
     required double purchasePrice,
+    String fundingSource = 'owner_capital',
+    double? paidAmount,
   }) {
     return _repo.receiveStock(
       medicineId: medicineId,
@@ -30,6 +32,8 @@ class ReceiveStockUseCase {
       expiryDate: expiryDate,
       quantity: quantity,
       purchasePrice: purchasePrice,
+      fundingSource: fundingSource,
+      paidAmount: paidAmount,
     );
   }
 }

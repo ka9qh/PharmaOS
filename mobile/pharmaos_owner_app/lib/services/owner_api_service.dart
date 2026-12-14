@@ -363,12 +363,20 @@ class OwnerApiService {
     OwnerConfig cfg, {
     int limit = 200,
   }) async {
-    final res = await _getListWithCache(
+    var res = await _getListWithCache(
       cfg: cfg,
       cacheKey: 'sales_${cfg.pharmacyId}_${_scopeCacheTag()}',
       queryPath:
-          'cloud_sales?pharmacy_id=eq.${cfg.pharmacyId}${_branchFilter()}${_deviceFilter()}&order=created_at.desc&limit=$limit',
+          'cloud_sales?select=*,cloud_sale_items(count)&pharmacy_id=eq.${cfg.pharmacyId}${_branchFilter()}${_deviceFilter()}&order=created_at.desc&limit=$limit',
     );
+    if (res.fromCache && res.rows.isEmpty) {
+      res = await _getListWithCache(
+        cfg: cfg,
+        cacheKey: 'sales_${cfg.pharmacyId}_${_scopeCacheTag()}',
+        queryPath:
+            'cloud_sales?pharmacy_id=eq.${cfg.pharmacyId}${_branchFilter()}${_deviceFilter()}&order=created_at.desc&limit=$limit',
+      );
+    }
     return (
       items: res.rows.map(CloudSale.fromJson).toList(),
       fromCache: res.fromCache,
@@ -499,6 +507,25 @@ class OwnerApiService {
           ? cm!.barcode
           : (cat?.barcode ?? '');
 
+      final unitSell = (cm != null && cm.sellingPrice > 0)
+          ? cm.sellingPrice
+          : (sellingByMedId[mid] ?? cat?.sellingPrice ?? 0.0);
+      final unitPurch = (cm != null && cm.purchasePrice > 0)
+          ? cm.purchasePrice
+          : (purchaseByMedId[mid] ?? cat?.purchasePrice ?? 0.0);
+      final qStrip = (cm != null && cm.qtyPerStrip > 0)
+          ? cm.qtyPerStrip
+          : (cat?.qtyPerStrip ?? 1);
+      final qPack = (cm != null && cm.qtyPerPack > 0)
+          ? cm.qtyPerPack
+          : (cat?.qtyPerPack ?? 1);
+
+      final rawStripSell = cm?.stripSellingPrice ?? cat?.stripSellingPrice ?? 0.0;
+      final effectiveStripSell = rawStripSell > 0 ? rawStripSell : (unitSell * qStrip);
+
+      final rawPackSell = cm?.packSellingPrice ?? cat?.packSellingPrice ?? 0.0;
+      final effectivePackSell = rawPackSell > 0 ? rawPackSell : (effectiveStripSell * qPack);
+
       stocked.add(CloudMedicine(
         id: cm?.id ?? '$mid',
         localId: mid,
@@ -510,24 +537,20 @@ class OwnerApiService {
         categoryName: cm?.categoryName ?? cat?.categoryName ?? '',
         companyName: cm?.companyName ?? cat?.companyName ?? '',
         supplierName: cm?.supplierName ?? cat?.supplierName ?? '',
-        sellingPrice: (cm != null && cm.sellingPrice > 0)
-            ? cm.sellingPrice
-            : (sellingByMedId[mid] ?? cat?.sellingPrice ?? 0.0),
-        purchasePrice: (cm != null && cm.purchasePrice > 0)
-            ? cm.purchasePrice
-            : (purchaseByMedId[mid] ?? cat?.purchasePrice ?? 0.0),
-        qtyPerStrip: cm?.qtyPerStrip ?? cat?.qtyPerStrip ?? 1,
-        stripSellingPrice: cm?.stripSellingPrice ?? cat?.stripSellingPrice ?? 0.0,
-        stripPurchasePrice: cm?.stripPurchasePrice ?? 0.0,
-        qtyPerPack: cm?.qtyPerPack ?? cat?.qtyPerPack ?? 1,
-        packSellingPrice: cm?.packSellingPrice ?? cat?.packSellingPrice ?? 0.0,
-        packPurchasePrice: cm?.packPurchasePrice ?? 0.0,
+        sellingPrice: unitSell,
+        purchasePrice: unitPurch,
+        qtyPerStrip: qStrip,
+        stripSellingPrice: effectiveStripSell,
+        stripPurchasePrice: cm?.stripPurchasePrice ?? (unitPurch * qStrip),
+        qtyPerPack: qPack,
+        packSellingPrice: effectivePackSell,
+        packPurchasePrice: cm?.packPurchasePrice ?? (unitPurch * qStrip * qPack),
         qtyPerCarton: cm?.qtyPerCarton ?? 1,
         cartonSellingPrice: cm?.cartonSellingPrice ?? 0.0,
         cartonPurchasePrice: cm?.cartonPurchasePrice ?? 0.0,
         availableQuantity: totalQty,
         reorderLevel: cm?.reorderLevel ?? 10,
-        unit: cm?.unit ?? 'علبة',
+        unit: cm?.unit ?? 'حبة',
         reserveField1: cm?.reserveField1,
         reserveField2: cm?.reserveField2,
         reserveField3: cm?.reserveField3,

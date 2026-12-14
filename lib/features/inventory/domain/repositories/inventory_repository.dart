@@ -11,6 +11,8 @@ abstract class InventoryRepository {
     DateTime? expiryDate,
     required int quantity,
     required double purchasePrice,
+    String fundingSource = 'owner_capital',
+    double? paidAmount,
   });
 
   Future<void> writeOffStock({

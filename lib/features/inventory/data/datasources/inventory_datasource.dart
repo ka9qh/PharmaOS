@@ -81,6 +81,8 @@ abstract class InventoryDataSource {
     DateTime? expiryDate,
     required int quantity,
     required double purchasePrice,
+    String fundingSource = 'owner_capital',
+    double? paidAmount,
   });
 
   Future<void> writeOffStock({
@@ -223,7 +225,36 @@ class InventoryDataSourceImpl implements InventoryDataSource {
     DateTime? expiryDate,
     required int quantity,
     required double purchasePrice,
+    String fundingSource = 'owner_capital',
+    double? paidAmount,
   }) async {
+    final totalAmount = purchasePrice * quantity;
+    final bool isCashDrawer = fundingSource == 'cash_drawer';
+    final bool isSupplierCredit = fundingSource == 'supplier_credit';
+    final double effectivePaid = isSupplierCredit
+        ? 0.0
+        : (isCashDrawer
+            ? (paidAmount ?? totalAmount).clamp(0.0, totalAmount)
+            : totalAmount);
+    final String effectiveMethod = isSupplierCredit
+        ? 'آجل'
+        : (isCashDrawer
+            ? (effectivePaid > 0 ? 'نقدي' : 'آجل')
+            : 'رصيد مخزني (تمويل المالك)');
+    final String invoiceRef = isCashDrawer
+        ? (batchNumber != null && batchNumber.isNotEmpty
+            ? 'شراء مباشر دفعة $batchNumber'
+            : 'شراء مباشر للمخزون')
+        : (isSupplierCredit
+            ? (batchNumber != null && batchNumber.isNotEmpty
+                ? 'شراء آجل دفعة $batchNumber'
+                : 'شراء آجل للمخزون')
+            : (batchNumber != null && batchNumber.isNotEmpty
+                ? 'توريد دفعة $batchNumber'
+                : 'توريد مخزون'));
+
+    int createdPurchaseId = medicineId;
+
     await _db.transaction(() async {
       // 1. إضافة الدفعة في المخزون
       final batchId = await _db.into(_db.batches).insert(
@@ -263,21 +294,20 @@ class InventoryDataSourceImpl implements InventoryDataSource {
       final seq = (todayCount + 1).toString().padLeft(4, '0');
       final purchaseNumber = 'PUR-$datePart-$seq';
 
-      final totalAmount = purchasePrice * quantity;
-
       // 4. إنشاء فاتورة المشتريات
       final purchaseId = await _db.into(_db.purchases).insert(
         PurchasesCompanion.insert(
           purchaseNumber: purchaseNumber,
-          supplierInvoiceRef: Value(batchNumber != null && batchNumber.isNotEmpty ? 'توريد دفعة $batchNumber' : 'توريد مخزون'),
+          supplierInvoiceRef: Value(invoiceRef),
           supplierId: effectiveSupplierId,
           subTotal: Value(totalAmount),
           taxAmount: const Value(0.0),
           totalAmount: totalAmount,
-          paidAmount: Value(totalAmount),
-          paymentMethod: const Value('نقدي'),
+          paidAmount: Value(effectivePaid),
+          paymentMethod: Value(effectiveMethod),
         ),
       );
+      createdPurchaseId = purchaseId;
 
       // 5. إنشاء عناصر فاتورة المشتريات
       await _db.into(_db.purchaseItems).insert(
@@ -295,32 +325,103 @@ class InventoryDataSourceImpl implements InventoryDataSource {
       );
     });
 
-    // 6. تسجيل القيد المحاسبي
-    try {
-      final inventoryAccId = await _glRepo.getAccountIdByCode('1102');
-      final cashAccId = await _glRepo.getAccountIdByCode('1101');
-      if (inventoryAccId != null && cashAccId != null) {
-        final totalAmount = purchasePrice * quantity;
-        await _glRepo.postJournalEntry(
-          referenceNumber: 'JE-REC-$medicineId-${DateTime.now().millisecondsSinceEpoch}',
-          date: DateTime.now(),
-          description: 'توريد مخزون صنف $medicineId',
-          source: 'Purchases',
-          sourceId: medicineId,
-          createdBy: 1,
-          lines: [
+    // 6. تسجيل القيد المحاسبي المزدوج وفق نظام أونكس (1102 المخزون مقابل 3101 رأس المال أو 1101 الصندوق / 2101 الموردين)
+    if (totalAmount > 0) {
+      try {
+        await _glRepo.seedDefaultAccountsIfEmpty();
+        final inventoryAccId = await _glRepo.getAccountIdByCode('1102');
+        final cashAccId = await _glRepo.getAccountIdByCode('1101');
+        final payableAccId = await _glRepo.getAccountIdByCode('2101');
+        int? ownerEquityAccId = await _glRepo.getAccountIdByCode('3101');
+        if (ownerEquityAccId == null && !isCashDrawer && !isSupplierCredit) {
+          int? eqHeader = await _glRepo.getAccountIdByCode('3');
+          eqHeader ??= await _glRepo.addAccount(
+            code: '3',
+            name: 'حقوق الملكية',
+            type: 'Equity',
+            isHeader: true,
+          );
+          ownerEquityAccId = await _glRepo.addAccount(
+            code: '3101',
+            name: 'جاري المالك / تمويل المدير',
+            type: 'Equity',
+            parentId: eqHeader,
+          );
+        }
+
+        if (inventoryAccId != null) {
+          final lines = <JournalEntryLineEntity>[
             JournalEntryLineEntity(
-              id: 0, journalEntryId: 0, accountId: inventoryAccId, accountName: '',
-              debit: totalAmount, credit: 0, description: 'توريد مخزون',
+              id: 0,
+              journalEntryId: 0,
+              accountId: inventoryAccId,
+              accountName: '',
+              debit: totalAmount,
+              credit: 0,
+              description: 'إثبات مخزون وارد للصنف #$medicineId',
             ),
-            JournalEntryLineEntity(
-              id: 0, journalEntryId: 0, accountId: cashAccId, accountName: '',
-              debit: 0, credit: totalAmount, description: 'دفع توريد مخزون',
-            ),
-          ],
-        );
-      }
-    } catch (_) {}
+          ];
+
+          if (isSupplierCredit && payableAccId != null) {
+            lines.add(JournalEntryLineEntity(
+              id: 0,
+              journalEntryId: 0,
+              accountId: payableAccId,
+              accountName: '',
+              debit: 0,
+              credit: totalAmount,
+              description: 'استحقاق مورد آجل لتوريد صنف #$medicineId',
+            ));
+          } else if (isCashDrawer) {
+            final debtPart = (totalAmount - effectivePaid).clamp(0.0, totalAmount);
+            if (effectivePaid > 0 && cashAccId != null) {
+              lines.add(JournalEntryLineEntity(
+                id: 0,
+                journalEntryId: 0,
+                accountId: cashAccId,
+                accountName: '',
+                debit: 0,
+                credit: effectivePaid,
+                description: 'مسدد نقداً من الدرج لتوريد صنف #$medicineId',
+              ));
+            }
+            if (debtPart > 0.001 && payableAccId != null) {
+              lines.add(JournalEntryLineEntity(
+                id: 0,
+                journalEntryId: 0,
+                accountId: payableAccId,
+                accountName: '',
+                debit: 0,
+                credit: debtPart,
+                description: 'متبقي آجل للمورد لتوريد صنف #$medicineId',
+              ));
+            }
+          } else if (ownerEquityAccId != null) {
+            lines.add(JournalEntryLineEntity(
+              id: 0,
+              journalEntryId: 0,
+              accountId: ownerEquityAccId,
+              accountName: '',
+              debit: 0,
+              credit: totalAmount,
+              description: 'تمويل المالك / رصيد مخزني لصنف #$medicineId',
+            ));
+          }
+
+          if (lines.length >= 2) {
+            await _glRepo.postJournalEntry(
+              referenceNumber: 'JE-REC-$medicineId-${DateTime.now().millisecondsSinceEpoch}',
+              date: DateTime.now(),
+              description: 'توريد مخزون صنف #$medicineId ($effectiveMethod)',
+              source: 'Purchases',
+              sourceId: createdPurchaseId,
+              createdBy: 1,
+              lines: lines,
+            );
+          }
+        }
+      } catch (_) {}
+    }
     CloudSyncService.scheduleSync(reason: 'inventory_receive_$medicineId');
   }
 
@@ -453,9 +554,12 @@ class InventoryDataSourceImpl implements InventoryDataSource {
     final difference = actualQuantity - systemQuantity;
     if (difference == 0) return;
 
+    int? recId;
+    double surplusTotalCost = 0.0;
+
     await _db.transaction(() async {
-      // 1. Record the reconciliation
-      await _db.into(_db.inventoryReconciliations).insert(
+      // 1. تسجيل عملية الجرد الفعلي
+      recId = await _db.into(_db.inventoryReconciliations).insert(
             InventoryReconciliationsCompanion.insert(
               medicineId: medicineId,
               actualQuantity: actualQuantity,
@@ -466,25 +570,80 @@ class InventoryDataSourceImpl implements InventoryDataSource {
             ),
           );
 
-      // 2. Adjust Batches
+      // 2. تسوية الدفعات بدقة محاسبية
       if (difference > 0) {
-        // Surplus: Add to a new or existing batch without expiry date for now
+        final med = await (_db.select(_db.medicines)
+              ..where((m) => m.id.equals(medicineId)))
+            .getSingleOrNull();
+        final unitCost = med?.purchasePrice ?? 0.0;
+        final surplusQty = difference.round();
+        surplusTotalCost = surplusQty * unitCost;
+
         await receiveStock(
           medicineId: medicineId,
-          quantity: difference.toInt(),
-          purchasePrice: 0, // This is a surplus, we might not know cost, so 0 or average cost
+          batchNumber: 'REC-${DateTime.now().millisecondsSinceEpoch.toString().substring(7)}',
+          quantity: surplusQty,
+          purchasePrice: unitCost,
         );
       } else {
-        // Deficit: Write it off
         await writeOffStock(
           medicineId: medicineId,
-          quantity: difference.abs().toInt(),
+          quantity: difference.abs().round(),
           reason: 'عجز تسوية جردية',
           notes: note,
           recordedBy: userId,
         );
       }
     });
+
+    // 3. ترحيل قيد أونكس المحاسبي للفائض الجردي (العجز يرحّل تلقائياً داخل writeOffStock)
+    if (difference > 0 && surplusTotalCost > 0) {
+      try {
+        await _glRepo.seedDefaultAccountsIfEmpty();
+        final invAccId = await _glRepo.getAccountIdByCode('1102');
+        var revAccId = await _glRepo.getAccountIdByCode('4103');
+        if (revAccId == null) {
+          final revHeader = await _glRepo.getAccountIdByCode('4');
+          revAccId = await _glRepo.addAccount(
+            code: '4103',
+            name: 'إيرادات فائض التسويات الجردية',
+            type: 'Revenue',
+            parentId: revHeader,
+          );
+        }
+        if (invAccId != null) {
+          await _glRepo.postJournalEntry(
+            referenceNumber: 'REC-${recId ?? DateTime.now().millisecondsSinceEpoch}',
+            date: DateTime.now(),
+            description: 'فائض تسوية جردية للصنف #$medicineId${note != null && note.isNotEmpty ? " ($note)" : ""}',
+            source: 'InventoryReconciliation',
+            sourceId: recId,
+            createdBy: userId ?? 1,
+            lines: [
+              JournalEntryLineEntity(
+                id: 0,
+                journalEntryId: 0,
+                accountId: invAccId,
+                accountName: 'المخزون',
+                debit: surplusTotalCost,
+                credit: 0,
+                description: 'زيادة مخزون بفائض جردي',
+              ),
+              JournalEntryLineEntity(
+                id: 0,
+                journalEntryId: 0,
+                accountId: revAccId,
+                accountName: 'إيرادات فائض التسويات الجردية',
+                debit: 0,
+                credit: surplusTotalCost,
+                description: 'إثبات فائض تسوية جردية',
+              ),
+            ],
+          );
+        }
+      } catch (_) {}
+    }
+
     CloudSyncService.scheduleSync(reason: 'inventory_reconcile_$medicineId');
   }
 

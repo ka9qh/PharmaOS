@@ -83,6 +83,8 @@ class InventoryNotifier extends AutoDisposeNotifier<InventoryState> {
     DateTime? expiryDate,
     required int quantity,
     required double purchasePrice,
+    String fundingSource = 'owner_capital',
+    double? paidAmount,
   }) async {
     try {
       await ReceiveStockUseCase(sl<InventoryRepository>()).call(
@@ -91,6 +93,8 @@ class InventoryNotifier extends AutoDisposeNotifier<InventoryState> {
         expiryDate: expiryDate,
         quantity: quantity,
         purchasePrice: purchasePrice,
+        fundingSource: fundingSource,
+        paidAmount: paidAmount,
       );
       await loadAll();
       return true;

@@ -1,4 +1,5 @@
 // شاشة المخزون المتوفر + كتالوج الـ 33,558 دواء + الدفعات والصلاحية + النواقص (جداول نظام كاملة)
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart' hide TextDirection;
 import '../models/models.dart';
@@ -37,6 +38,7 @@ class _RemoteInventoryScreenState extends State<RemoteInventoryScreen>
   List<CloudBatch> _batches = [];
   List<CloudWantedItem> _wanted = [];
   bool _loadingCloud = true;
+  Timer? _liveRefreshTimer;
 
   // بيانات الكتالوج المدمج (33,558 دواء)
   List<CatalogMedicineRow> _catalogRows = [];
@@ -50,10 +52,15 @@ class _RemoteInventoryScreenState extends State<RemoteInventoryScreen>
     super.initState();
     _tabController = TabController(length: 4, vsync: this);
     _loadAll();
+    _liveRefreshTimer = Timer.periodic(
+      const Duration(seconds: 12),
+      (_) => _loadCloudData(silent: true),
+    );
   }
 
   @override
   void dispose() {
+    _liveRefreshTimer?.cancel();
     _tabController.dispose();
     _searchCtrl.dispose();
     super.dispose();
@@ -63,8 +70,8 @@ class _RemoteInventoryScreenState extends State<RemoteInventoryScreen>
     await Future.wait([_loadCloudData(), _loadCatalogPage(resetPage: true)]);
   }
 
-  Future<void> _loadCloudData() async {
-    if (mounted) setState(() => _loadingCloud = true);
+  Future<void> _loadCloudData({bool silent = false}) async {
+    if (!silent && mounted) setState(() => _loadingCloud = true);
     try {
       final results = await Future.wait([
         OwnerApiService.fetchMedicinesLive(widget.config, limit: 800),
@@ -129,6 +136,183 @@ class _RemoteInventoryScreenState extends State<RemoteInventoryScreen>
           b.barcode.toLowerCase().contains(q) ||
           b.batchNumber.toLowerCase().contains(q);
     }).toList();
+  }
+
+  Future<void> _openReconcileDialog(CloudMedicine m) async {
+    final sPerPack = m.qtyPerPack > 0 ? m.qtyPerPack : 1;
+    final pPerStrip = m.qtyPerStrip > 0 ? m.qtyPerStrip : 1;
+    final pillsPerPack = sPerPack * pPerStrip;
+
+    final initPacks = pillsPerPack > 1 ? (m.availableQuantity ~/ pillsPerPack) : 0;
+    final rem = pillsPerPack > 1 ? (m.availableQuantity % pillsPerPack) : m.availableQuantity;
+    final initStrips = pPerStrip > 1 ? (rem ~/ pPerStrip) : 0;
+    final initPills = pPerStrip > 1 ? (rem % pPerStrip) : rem;
+
+    final packsCtrl = TextEditingController(text: initPacks.toString());
+    final stripsCtrl = TextEditingController(text: initStrips.toString());
+    final pillsCtrl = TextEditingController(text: initPills.toString());
+    final noteCtrl = TextEditingController(text: 'جرد فعلي من تطبيق المدير');
+
+    int computeTotal() {
+      final pk = int.tryParse(packsCtrl.text.trim()) ?? 0;
+      final st = int.tryParse(stripsCtrl.text.trim()) ?? 0;
+      final pl = int.tryParse(pillsCtrl.text.trim()) ?? 0;
+      if (pillsPerPack <= 1) return pl;
+      return (pk * pillsPerPack) + (st * pPerStrip) + pl;
+    }
+
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setS) {
+          final actualPills = computeTotal();
+          final diffPills = actualPills - m.availableQuantity;
+          final isSurplus = diffPills > 0;
+          final bookLabel = CloudMedicine.formatPackStripPill(
+            totalPills: m.availableQuantity,
+            qtyPerPack: m.qtyPerPack,
+            qtyPerStrip: m.qtyPerStrip,
+            unitLabel: m.unit,
+          );
+          final actualLabel = CloudMedicine.formatPackStripPill(
+            totalPills: actualPills,
+            qtyPerPack: m.qtyPerPack,
+            qtyPerStrip: m.qtyPerStrip,
+            unitLabel: m.unit,
+          );
+          final diffLabel = CloudMedicine.formatPackStripPill(
+            totalPills: diffPills.abs(),
+            qtyPerPack: m.qtyPerPack,
+            qtyPerStrip: m.qtyPerStrip,
+            unitLabel: m.unit,
+          );
+          final costImpact = diffPills.abs() * m.purchasePrice;
+
+          return Directionality(
+            textDirection: TextDirection.rtl,
+            child: AlertDialog(
+              title: Text('جرد فعلي: ${m.nameAr}', style: const TextStyle(fontSize: 15, fontWeight: FontWeight.bold)),
+              content: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.all(10),
+                      decoration: BoxDecoration(
+                        color: OwnerTheme.primaryTealSoft,
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text('الرصيد الدفتري المسجل: $bookLabel', style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 12.5)),
+                          const SizedBox(height: 4),
+                          Text('الجرد المعدود الآن: $actualLabel', style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 12.5, color: OwnerTheme.primaryTeal)),
+                          if (diffPills != 0) ...[
+                            const Divider(height: 12),
+                            Text(
+                              'الفارق (${isSurplus ? "فائض" : "عجز"}): ${isSurplus ? "+" : "-"} $diffLabel (${isSurplus ? "+" : "-"}${_fmt.format(costImpact)} ر.ي)',
+                              style: TextStyle(
+                                fontWeight: FontWeight.bold,
+                                fontSize: 12.5,
+                                color: isSurplus ? OwnerTheme.successGreen : OwnerTheme.dangerRed,
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    Row(
+                      children: [
+                        if (pillsPerPack > 1) ...[
+                          Expanded(
+                            child: TextField(
+                              controller: packsCtrl,
+                              keyboardType: TextInputType.number,
+                              decoration: const InputDecoration(labelText: 'باكت'),
+                              onChanged: (_) => setS(() {}),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                        ],
+                        if (pPerStrip > 1) ...[
+                          Expanded(
+                            child: TextField(
+                              controller: stripsCtrl,
+                              keyboardType: TextInputType.number,
+                              decoration: const InputDecoration(labelText: 'شريط'),
+                              onChanged: (_) => setS(() {}),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                        ],
+                        Expanded(
+                          child: TextField(
+                            controller: pillsCtrl,
+                            keyboardType: TextInputType.number,
+                            decoration: InputDecoration(labelText: pillsPerPack > 1 ? 'حبة' : 'الكمية'),
+                            onChanged: (_) => setS(() {}),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 10),
+                    TextField(
+                      controller: noteCtrl,
+                      decoration: const InputDecoration(labelText: 'سبب / ملاحظة القيد المحاسبي'),
+                    ),
+                  ],
+                ),
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(ctx, false),
+                  child: const Text('إلغاء'),
+                ),
+                ElevatedButton.icon(
+                  onPressed: diffPills == 0 ? null : () => Navigator.pop(ctx, true),
+                  icon: const Icon(Icons.check_circle_outline, size: 17),
+                  label: const Text('اعتماد الجرد وترحيل القيد'),
+                ),
+              ],
+            ),
+          );
+        },
+      ),
+    );
+
+    if (confirmed == true && mounted) {
+      final actualPills = computeTotal();
+      final ok = await OwnerApiService.sendRemoteCommand(
+        cfg: widget.config,
+        commandType: 'reconcile_stock',
+        payload: {
+          'medicine_id': m.localId,
+          'medicine_name': m.nameAr,
+          'actual_quantity': actualPills,
+          'note': noteCtrl.text.trim(),
+        },
+      );
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            backgroundColor: ok ? OwnerTheme.successGreen : OwnerTheme.dangerRed,
+            content: Text(ok ? 'تم إرسال الجرد الفعلي واعتماد القيد بالنظام ✓' : 'تعذر إرسال الجرد — تحقق من الاتصال'),
+          ),
+        );
+        if (ok) {
+          await Future.delayed(const Duration(seconds: 2));
+          _loadCloudData(silent: true);
+        }
+      }
+    }
+    packsCtrl.dispose();
+    stripsCtrl.dispose();
+    pillsCtrl.dispose();
+    noteCtrl.dispose();
   }
 
   Future<void> _openPriceEditDialog({
@@ -420,7 +604,15 @@ class _RemoteInventoryScreenState extends State<RemoteInventoryScreen>
               ],
               rows: list.map((m) {
                 final low = m.availableQuantity <= m.reorderLevel;
-                final packDesc = '${m.qtyPerStrip} شريط × ${m.qtyPerPack} حبة';
+                final packDesc = (m.qtyPerPack > 1 || m.qtyPerStrip > 1)
+                    ? '${m.qtyPerPack} شريط/باكت • ${m.qtyPerStrip} حبة/شريط'
+                    : 'وحدة مفردة';
+                final formattedBalance = CloudMedicine.formatPackStripPill(
+                  totalPills: m.availableQuantity,
+                  qtyPerPack: m.qtyPerPack,
+                  qtyPerStrip: m.qtyPerStrip,
+                  unitLabel: m.unit,
+                );
                 return DataRow(
                   cells: [
                     DataCell(Text(m.nameAr, style: const TextStyle(fontWeight: FontWeight.w700))),
@@ -436,11 +628,11 @@ class _RemoteInventoryScreenState extends State<RemoteInventoryScreen>
                       Container(
                         padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
                         decoration: BoxDecoration(
-                          color: (low ? OwnerTheme.dangerRed : OwnerTheme.primaryTeal).withOpacity(0.1),
+                          color: (low ? OwnerTheme.dangerRed : OwnerTheme.primaryTeal).withValues(alpha: 0.1),
                           borderRadius: BorderRadius.circular(6),
                         ),
                         child: Text(
-                          '${m.availableQuantity} ${m.unit}',
+                          formattedBalance,
                           style: TextStyle(
                             fontWeight: FontWeight.w700,
                             color: low ? OwnerTheme.dangerRed : OwnerTheme.primaryTeal,
@@ -454,6 +646,11 @@ class _RemoteInventoryScreenState extends State<RemoteInventoryScreen>
                       Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
+                          IconButton(
+                            tooltip: 'جرد فعلي (باكت/شريط/حبة)',
+                            icon: const Icon(Icons.fact_check_outlined, size: 18, color: OwnerTheme.successGreen),
+                            onPressed: () => _openReconcileDialog(m),
+                          ),
                           IconButton(
                             tooltip: 'تعديل الأسعار',
                             icon: const Icon(Icons.edit_outlined, size: 18, color: OwnerTheme.accentBlue),
@@ -653,12 +850,21 @@ class _RemoteInventoryScreenState extends State<RemoteInventoryScreen>
                 final status = expired
                     ? 'منتهي'
                     : (near ? 'قريب الانتهاء (${b.daysUntilExpiry} ي)' : 'صالح');
+                final matchedMed = _liveMedicines.where((m) => m.localId == b.medicineId).firstOrNull;
+                final formattedBatchQty = matchedMed != null
+                    ? CloudMedicine.formatPackStripPill(
+                        totalPills: b.quantity,
+                        qtyPerPack: matchedMed.qtyPerPack,
+                        qtyPerStrip: matchedMed.qtyPerStrip,
+                        unitLabel: matchedMed.unit,
+                      )
+                    : '${b.quantity}';
                 return DataRow(
                   cells: [
                     DataCell(Text(b.medicineName, style: const TextStyle(fontWeight: FontWeight.w700))),
                     DataCell(Text(b.barcode)),
                     DataCell(Text(b.batchNumber)),
-                    DataCell(Text('${b.quantity}')),
+                    DataCell(Text(formattedBatchQty, style: const TextStyle(fontWeight: FontWeight.w700, color: OwnerTheme.primaryTeal))),
                     DataCell(Text(DateFormat('yyyy-MM-dd').format(b.expiryDate))),
                     DataCell(Text('${_fmt.format(b.purchasePrice)} ر.ي')),
                     DataCell(Text('${_fmt.format(b.sellingPrice)} ر.ي')),

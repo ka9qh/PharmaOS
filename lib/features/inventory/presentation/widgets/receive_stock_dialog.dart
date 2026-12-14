@@ -7,6 +7,8 @@ import '../../../medicines/domain/repositories/medicines_repository.dart';
 import '../../../barcode/presentation/widgets/scan_medicine_barcode_dialog.dart';
 import '../../../../core/di/service_locator.dart';
 import '../../../../core/utils/unit_converter.dart';
+import '../../../../core/services/onyx_treasury_guard.dart';
+import '../../../auth/presentation/providers/auth_provider.dart';
 import '../providers/inventory_provider.dart';
 
 class ReceiveStockDialog extends ConsumerStatefulWidget {
@@ -40,9 +42,10 @@ class _ReceiveStockDialogState extends ConsumerState<ReceiveStockDialog> {
   final _unitPurchasePriceController = TextEditingController();
   final _unitSellingPriceController = TextEditingController();
 
-  // بيانات الدفعة
+  // بيانات الدفعة وطريقة التمويل المحاسبية (أونكس)
   final _batchNumberController = TextEditingController();
   DateTime? _expiryDate;
+  String _fundingSource = 'owner_capital'; // 'owner_capital' | 'cash_drawer' | 'supplier_credit'
 
   // الحسابات المحسوبة
   int _calculatedTotalPacks = 0;
@@ -202,6 +205,30 @@ class _ReceiveStockDialogState extends ConsumerState<ReceiveStockDialog> {
         (double.tryParse(_packPurchasePriceController.text) ?? 0);
     final unitSellPrice = double.tryParse(_unitSellingPriceController.text) ??
         _selectedMedicine!.sellingPrice;
+    final totalBaseQuantity = _calculatedTotalPills > 0 ? _calculatedTotalPills : _calculatedTotalPacks;
+    final totalPurchaseCost = unitPurchPrice * totalBaseQuantity;
+
+    String effectiveFunding = _fundingSource;
+    double? effectivePaidAmount;
+
+    // حماية الخزينة (أونكس): إذا اختار الدفع النقدي من درج الصيدلية وكان المبلغ أعلى من رصيد الدرج الفعلي
+    if (_fundingSource == 'cash_drawer' && totalPurchaseCost > 0) {
+      final userId = ref.read(authNotifierProvider).user?.id ?? 1;
+      final resolution = await OnyxTreasuryGuard.guardCashOutflow(
+        context,
+        requestedCash: totalPurchaseCost,
+        operationTitle: 'توريد مخزون نقدي (${_selectedMedicine!.nameAr})',
+        partyName: _selectedMedicine!.supplierName ?? 'المورد',
+        canDeferRemainderAsDebt: true,
+        canConvertFullToCredit: true,
+        userId: userId,
+      );
+      if (!resolution.approved || !mounted) return;
+      effectivePaidAmount = resolution.finalPaidAmount;
+      if (effectivePaidAmount <= 0) {
+        effectiveFunding = 'supplier_credit';
+      }
+    }
 
     setState(() {
       _isSaving = true;
@@ -209,14 +236,14 @@ class _ReceiveStockDialogState extends ConsumerState<ReceiveStockDialog> {
     });
 
     try {
-      final totalBaseQuantity = _calculatedTotalPills > 0 ? _calculatedTotalPills : _calculatedTotalPacks;
-
       final ok = await ref.read(inventoryNotifierProvider.notifier).receiveStock(
             medicineId: _selectedMedicine!.id,
             batchNumber: _batchNumberController.text.trim().isEmpty ? null : _batchNumberController.text.trim(),
             expiryDate: _expiryDate,
             quantity: totalBaseQuantity,
             purchasePrice: unitPurchPrice,
+            fundingSource: effectiveFunding,
+            paidAmount: effectivePaidAmount,
           );
 
       // تحديث أسعار وتعبئة الدواء بشكل متطابق تماماً
@@ -778,6 +805,35 @@ class _ReceiveStockDialogState extends ConsumerState<ReceiveStockDialog> {
                           ),
                         ),
                       ],
+                    ),
+
+                    const SizedBox(height: 16),
+
+                    // 6. التوجيه المحاسبي للتوريد (نظام أونكس)
+                    const Text('6. المعالجة المحاسبية للتوريد (نظام أونكس):', style: TextStyle(fontWeight: FontWeight.bold)),
+                    const SizedBox(height: 8),
+                    SegmentedButton<String>(
+                      segments: const [
+                        ButtonSegment(
+                          value: 'owner_capital',
+                          label: Text('رصيد مخزني / تمويل المالك'),
+                          icon: Icon(Icons.account_balance_outlined),
+                        ),
+                        ButtonSegment(
+                          value: 'cash_drawer',
+                          label: Text('شراء نقدي من الدرج'),
+                          icon: Icon(Icons.point_of_sale_outlined),
+                        ),
+                        ButtonSegment(
+                          value: 'supplier_credit',
+                          label: Text('شراء آجل (دين للمورد)'),
+                          icon: Icon(Icons.receipt_long_outlined),
+                        ),
+                      ],
+                      selected: {_fundingSource},
+                      onSelectionChanged: (newSet) {
+                        setState(() => _fundingSource = newSet.first);
+                      },
                     ),
 
                     if (_errorMessage != null) ...[

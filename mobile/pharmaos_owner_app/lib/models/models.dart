@@ -78,19 +78,33 @@ class CloudSale {
   });
 
   factory CloudSale.fromJson(Map<String, dynamic> json) {
+    int parsedCount = (json['items_count'] as num?)?.toInt() ?? 0;
+    final embedded = json['cloud_sale_items'];
+    if (parsedCount == 0 && embedded is List && embedded.isNotEmpty) {
+      final first = embedded.first;
+      if (first is Map && first['count'] != null) {
+        parsedCount = (first['count'] as num?)?.toInt() ?? 0;
+      } else {
+        parsedCount = embedded.length;
+      }
+    }
     return CloudSale(
       id: json['id']?.toString() ?? '',
       pharmacyId: (json['pharmacy_id'] as num?)?.toInt() ?? 2,
       branchId: (json['branch_id'] as num?)?.toInt() ?? 2,
       invoiceNumber: json['invoice_number']?.toString() ?? '-',
-      totalAmount: (json['total_amount'] as num?)?.toDouble() ?? 0.0,
-      discount: (json['discount'] as num?)?.toDouble() ?? 0.0,
+      totalAmount: (json['net_amount'] as num?)?.toDouble() ??
+          (json['total_amount'] as num?)?.toDouble() ??
+          0.0,
+      discount: (json['discount_amount'] as num?)?.toDouble() ??
+          (json['discount'] as num?)?.toDouble() ??
+          0.0,
       netAmount: (json['net_amount'] as num?)?.toDouble() ??
           ((json['total_amount'] as num?)?.toDouble() ?? 0.0),
       paymentMethod: json['payment_method']?.toString() ?? 'نقدي',
       cashierName: json['cashier_name']?.toString() ?? 'الكاشير',
       customerName: json['customer_name']?.toString() ?? 'عميل نقدي',
-      itemsCount: (json['items_count'] as num?)?.toInt() ?? 0,
+      itemsCount: parsedCount > 0 ? parsedCount : 1,
       status: json['status']?.toString() ?? 'completed',
       deviceId: json['device_id']?.toString() ?? 'POS-01',
       createdAt:
@@ -131,7 +145,7 @@ class CloudSaleItem {
       medicineName: json['medicine_name']?.toString() ?? 'صنف',
       barcode: json['barcode']?.toString() ?? '',
       quantity: (json['quantity'] as num?)?.toInt() ?? 1,
-      unit: json['unit']?.toString() ?? 'حبة',
+      unit: (json['unit_name'] ?? json['unit'] ?? 'حبة').toString(),
       unitPrice: (json['unit_price'] as num?)?.toDouble() ?? 0.0,
       totalPrice: (json['total_price'] as num?)?.toDouble() ?? 0.0,
     );
@@ -380,6 +394,34 @@ class CloudMedicine {
       reserveField2: json['reserve_field2']?.toString(),
       reserveField3: json['reserve_field3']?.toString(),
     );
+  }
+
+  /// تنسيق الكمية بالباكت والشريط والحبة تماماً مثل النظام المكتبي بدون إظهار إجمالي الحبات الخام
+  static String formatPackStripPill({
+    required int totalPills,
+    required int qtyPerPack,
+    required int qtyPerStrip,
+    String unitLabel = 'حبة',
+  }) {
+    if (totalPills <= 0) return '0 $unitLabel';
+    final sPerPack = qtyPerPack > 0 ? qtyPerPack : 1;
+    final pPerStrip = qtyPerStrip > 0 ? qtyPerStrip : 1;
+    final pillsPerPack = sPerPack * pPerStrip;
+
+    if (pillsPerPack <= 1) {
+      return '$totalPills $unitLabel';
+    }
+
+    final packs = totalPills ~/ pillsPerPack;
+    int rem = totalPills % pillsPerPack;
+    final strips = pPerStrip > 1 ? (rem ~/ pPerStrip) : 0;
+    final pills = pPerStrip > 1 ? (rem % pPerStrip) : rem;
+
+    final parts = <String>[];
+    if (packs > 0) parts.add('$packs باكت');
+    if (strips > 0) parts.add('$strips شريط');
+    if (pills > 0) parts.add('$pills حبة');
+    return parts.isEmpty ? '0 حبة' : parts.join(' و ');
   }
 }
 

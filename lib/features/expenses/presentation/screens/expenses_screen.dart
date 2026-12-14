@@ -14,6 +14,7 @@ import '../providers/expenses_provider.dart';
 import '../../../workers/presentation/providers/workers_provider.dart';
 import '../../../wallets/presentation/providers/wallets_provider.dart';
 import '../../../auth/presentation/providers/auth_provider.dart';
+import '../../../../core/services/onyx_treasury_guard.dart';
 
 class ExpensesScreen extends ConsumerStatefulWidget {
   const ExpensesScreen({super.key});
@@ -512,16 +513,36 @@ class _ExpensesScreenState extends ConsumerState<ExpensesScreen> {
                   onPressed: isSaving
                       ? null
                       : () async {
-                          final amt = double.tryParse(amountController.text) ?? 0;
+                          var amt = double.tryParse(amountController.text) ?? 0;
                           if (amt <= 0) {
                             setDialogState(() => amountError = 'يرجى إدخال مبلغ صحيح');
                             return;
                           }
-                          setDialogState(() => isSaving = true);
 
                           final finalCategory = selectedCategory == 'أخرى (مصروف مخصص)' && customCategoryController.text.trim().isNotEmpty
                               ? customCategoryController.text.trim()
                               : selectedCategory;
+
+                          final currentUserId = ref.read(authNotifierProvider).user?.id;
+                          if (paymentMethod == 'نقدي') {
+                            final resolution = await OnyxTreasuryGuard.guardCashOutflow(
+                              context,
+                              requestedCash: amt,
+                              operationTitle: 'صرف مصروف نقدي ($finalCategory)',
+                              partyName: 'المستفيد',
+                              canDeferRemainderAsDebt: false,
+                              canConvertFullToCredit: false,
+                              allowAdjustToAvailable: true,
+                              userId: currentUserId,
+                            );
+                            if (!resolution.approved || resolution.finalPaidAmount <= 0) {
+                              return;
+                            }
+                            amt = resolution.finalPaidAmount;
+                            amountController.text = amt.toStringAsFixed(0);
+                          }
+
+                          setDialogState(() => isSaving = true);
 
                           int? finalWorkerId;
                           String? finalCustomWorkerName;
@@ -531,8 +552,6 @@ class _ExpensesScreenState extends ConsumerState<ExpensesScreen> {
                           } else if (beneficiaryType == 'custom' && customBeneficiaryController.text.trim().isNotEmpty) {
                             finalCustomWorkerName = customBeneficiaryController.text.trim();
                           }
-
-                          final currentUserId = ref.read(authNotifierProvider).user?.id;
 
                           final ok = await ref.read(expensesNotifierProvider.notifier).add(
                                 category: finalCategory,

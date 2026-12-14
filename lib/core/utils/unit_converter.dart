@@ -475,6 +475,34 @@ class UnitConverter {
       cartonSell: (cartonSellingPrice != null && cartonSellingPrice > 0) ? cartonSellingPrice : null,
     );
   }
+
+  /// وصف نصي واضح وموحد لتعبئة الدواء (باكت / شريط / حبة)
+  static String describePacking({
+    required int medicineType,
+    int? qtyPerCarton,
+    int? qtyPerPack,
+    int? qtyPerStrip,
+  }) {
+    final qCarton = (qtyPerCarton != null && qtyPerCarton > 0) ? qtyPerCarton : 0;
+    final qPack = (qtyPerPack != null && qtyPerPack > 0) ? qtyPerPack : 1;
+    final qStrip = (qtyPerStrip != null && qtyPerStrip > 0) ? qtyPerStrip : 1;
+
+    if (medicineType == 2) {
+      final cartonPart = qCarton > 0 ? '$qCarton باكت/كرتون • ' : '';
+      return 'التعبئة: $cartonPart$qPack إبرة/باكت';
+    }
+    if (medicineType == 3) {
+      return qCarton > 0 ? 'التعبئة: $qCarton علبة/كرتون' : 'التعبئة: علبة مفردة';
+    }
+    if (medicineType == 4) {
+      return qCarton > 0 ? 'التعبئة: $qCarton حبة/كرتون' : 'التعبئة: وحدة مفردة';
+    }
+    if (medicineType == 1) {
+      final cartonPart = qCarton > 0 ? '$qCarton باكت/كرتون • ' : '';
+      return 'التعبئة: $cartonPart$qPack شريط/باكت • $qStrip حبة/شريط';
+    }
+    return qPack > 1 ? 'التعبئة: $qPack وحدة/باكت' : 'التعبئة: وحدة مفردة';
+  }
 }
 
 /// تمثيل موحد ومحسوب بدقة لأسعار وتعبئة الدواء بمختلف وحداته

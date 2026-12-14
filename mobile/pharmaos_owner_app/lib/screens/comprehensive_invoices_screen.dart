@@ -1,4 +1,5 @@
 // شاشة الفواتير والمالية الشاملة (المبيعات، المشتريات، المرتجعات، المصاريف، إغلاق اليوميات)
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart' hide TextDirection;
 import '../models/models.dart';
@@ -25,6 +26,7 @@ class _ComprehensiveInvoicesScreenState
   final _fmt = NumberFormat('#,##0.##', 'en');
 
   bool _loading = true;
+  Timer? _liveRefreshTimer;
   List<CloudSale> _sales = [];
   List<CloudPurchase> _purchases = [];
   List<CloudReturn> _returns = [];
@@ -36,17 +38,22 @@ class _ComprehensiveInvoicesScreenState
     super.initState();
     _tabController = TabController(length: 5, vsync: this);
     _loadAll();
+    _liveRefreshTimer = Timer.periodic(
+      const Duration(seconds: 12),
+      (_) => _loadAll(silent: true),
+    );
   }
 
   @override
   void dispose() {
+    _liveRefreshTimer?.cancel();
     _tabController.dispose();
     _searchCtrl.dispose();
     super.dispose();
   }
 
-  Future<void> _loadAll() async {
-    if (mounted) setState(() => _loading = true);
+  Future<void> _loadAll({bool silent = false}) async {
+    if (!silent && mounted) setState(() => _loading = true);
     try {
       final results = await Future.wait([
         OwnerApiService.fetchSales(widget.config, limit: 250),

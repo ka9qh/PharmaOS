@@ -110,6 +110,12 @@ class GeneralLedgerRepositoryImpl implements GeneralLedgerRepository {
 
     await _ensureAccount(code: '2101', name: 'الموردين (الذمم الدائنة)', type: 'Liability', parentId: currentLiabilitiesId);
 
+    // حقوق الملكية وجاري المالك (Equity)
+    final equityId = await _ensureAccount(
+      code: '3', name: 'حقوق الملكية', type: 'Equity', isHeader: true,
+    );
+    await _ensureAccount(code: '3101', name: 'جاري المالك / تمويل المدير', type: 'Equity', parentId: equityId);
+
     // الإيرادات (Revenues)
     final revenuesId = await _ensureAccount(
       code: '4', name: 'الإيرادات', type: 'Revenue', isHeader: true,
@@ -117,6 +123,7 @@ class GeneralLedgerRepositoryImpl implements GeneralLedgerRepository {
     
     await _ensureAccount(code: '4101', name: 'إيرادات المبيعات', type: 'Revenue', parentId: revenuesId);
     await _ensureAccount(code: '4102', name: 'مردودات المبيعات', type: 'Revenue', parentId: revenuesId);
+    await _ensureAccount(code: '4103', name: 'إيرادات فائض التسويات الجردية', type: 'Revenue', parentId: revenuesId);
 
     // المصروفات (Expenses)
     final expensesId = await _ensureAccount(

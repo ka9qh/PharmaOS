@@ -72,6 +72,8 @@ class InventoryRepositoryImpl implements InventoryRepository {
     DateTime? expiryDate,
     required int quantity,
     required double purchasePrice,
+    String fundingSource = 'owner_capital',
+    double? paidAmount,
   }) {
     return dataSource.receiveStock(
       medicineId: medicineId,
@@ -79,6 +81,8 @@ class InventoryRepositoryImpl implements InventoryRepository {
       expiryDate: expiryDate,
       quantity: quantity,
       purchasePrice: purchasePrice,
+      fundingSource: fundingSource,
+      paidAmount: paidAmount,
     );
   }
 

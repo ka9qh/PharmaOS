@@ -76,7 +76,7 @@ class CloudSyncService {
   /// جدولة مزامنة تلقائية غير معيقة بعد أي عملية (بيع، شراء، مرتجع، مصروف، وصفة، وردية، مخزون)
   static void scheduleSync({
     String reason = 'data_change',
-    Duration delay = const Duration(milliseconds: 900),
+    Duration delay = const Duration(milliseconds: 400),
   }) {
     if (!sl.isRegistered<AppDatabase>()) return;
     unawaited(_markPendingDirty(true));

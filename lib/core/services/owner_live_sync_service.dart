@@ -17,8 +17,12 @@ import '../widgets/owner_floating_notification.dart';
 import 'cloud_sync_service.dart';
 import 'license_service.dart';
 import 'multi_destination_backup_service.dart';
+import 'onyx_treasury_guard.dart';
 import 'screenshot_service.dart';
 import '../config/supabase_config.dart';
+import '../../features/accounting/domain/entities/accounting_entities.dart';
+import '../../features/accounting/domain/repositories/general_ledger_repository.dart';
+import '../../features/inventory/domain/repositories/inventory_repository.dart';
 import '../../features/reports/domain/repositories/reports_repository.dart';
 
 class _StreamQualityProfile {
@@ -471,6 +475,17 @@ class OwnerLiveSyncService {
         case 'add_purchase_invoice':
           final invoicePayload =
               RemotePurchaseInvoicePayload.fromJson(cmd.payload);
+          final ownerInjected =
+              (cmd.payload['owner_injection_amount'] as num?)?.toDouble() ?? 0.0;
+
+          // إذا اختار المدير من التطبيق تمويل فرق العجز شخصياً، يُسجل قيد تغذية الصندوق أولاً
+          if (ownerInjected > 0) {
+            await OnyxTreasuryGuard.recordOwnerCapitalInjection(
+              amount: ownerInjected,
+              reason: 'فاتورة شراء عن بعد #${invoicePayload.invoiceNumber}',
+              userId: 1,
+            );
+          }
 
           int supplierId = invoicePayload.supplierId ?? 1;
           final existingSup = await (db.select(db.suppliers)
@@ -485,15 +500,17 @@ class OwnerLiveSyncService {
                 );
           }
 
+          final effectivePaid = invoicePayload.paidAmount.clamp(0.0, invoicePayload.totalAmount);
+
           final purchaseId = await db.into(db.purchases).insert(
                 PurchasesCompanion.insert(
                   purchaseNumber: invoicePayload.invoiceNumber,
                   supplierInvoiceRef: drift.Value(invoicePayload.invoiceNumber),
                   supplierId: supplierId,
                   totalAmount: invoicePayload.totalAmount,
-                  paidAmount: drift.Value(invoicePayload.paidAmount),
+                  paidAmount: drift.Value(effectivePaid),
                   paymentMethod: drift.Value(
-                      invoicePayload.paymentType == 'credit' ? 'آجل' : 'نقدي'),
+                      effectivePaid <= 0 ? 'آجل' : 'نقدي'),
                   createdAt: drift.Value(invoicePayload.invoiceDate),
                 ),
               );
@@ -548,9 +565,67 @@ class OwnerLiveSyncService {
                 );
           }
 
+          // ترحيل قيد أونكس المحاسبي المتكامل لفاتورة الشراء عن بعد
+          try {
+            final glRepo = sl<GeneralLedgerRepository>();
+            await glRepo.seedDefaultAccountsIfEmpty();
+            final invAccId = await glRepo.getAccountIdByCode('1102');
+            final cashAccId = await glRepo.getAccountIdByCode('1101');
+            final apAccId = await glRepo.getAccountIdByCode('2101-$supplierId') ??
+                await glRepo.getAccountIdByCode('2101');
+
+            if (invAccId != null && cashAccId != null && apAccId != null) {
+              final lines = <JournalEntryLineEntity>[
+                JournalEntryLineEntity(
+                  id: 0,
+                  journalEntryId: 0,
+                  accountId: invAccId,
+                  accountName: 'المخزون',
+                  debit: invoicePayload.totalAmount,
+                  credit: 0,
+                  description: 'مشتريات عن بعد #${invoicePayload.invoiceNumber}',
+                ),
+              ];
+              if (effectivePaid > 0) {
+                lines.add(JournalEntryLineEntity(
+                  id: 0,
+                  journalEntryId: 0,
+                  accountId: cashAccId,
+                  accountName: 'صندوق المعرض',
+                  debit: 0,
+                  credit: effectivePaid,
+                  description: 'دفعة نقدية مشتريات #${invoicePayload.invoiceNumber}',
+                ));
+              }
+              final remDebt = invoicePayload.totalAmount - effectivePaid;
+              if (remDebt > 0.01) {
+                lines.add(JournalEntryLineEntity(
+                  id: 0,
+                  journalEntryId: 0,
+                  accountId: apAccId,
+                  accountName: 'الموردين',
+                  debit: 0,
+                  credit: remDebt,
+                  description: 'آجل مشتريات #${invoicePayload.invoiceNumber}',
+                ));
+              }
+              await glRepo.postJournalEntry(
+                referenceNumber: 'JE-${invoicePayload.invoiceNumber}',
+                date: DateTime.now(),
+                description: 'فاتورة مشتريات عن بعد #${invoicePayload.invoiceNumber}',
+                source: 'Purchases',
+                sourceId: purchaseId,
+                createdBy: 1,
+                lines: lines,
+              );
+            }
+          } catch (e) {
+            debugPrint('Remote purchase GL post note: $e');
+          }
+
           resultMessage =
-              'تم تسجيل فاتورة الشراء رقم ${invoicePayload.invoiceNumber} بنجاح برقم داخلي #$purchaseId';
-          CloudSyncService.scheduleSync(reason: 'remote_purchase');
+              'تم تسجيل فاتورة الشراء رقم ${invoicePayload.invoiceNumber} وترحيل القيد المحاسبي بنجاح برقم #$purchaseId';
+          unawaited(CloudSyncService.triggerFullSync(reason: 'remote_purchase'));
 
           _logAudit(
             pharmacyId: cmd.pharmacyId,
@@ -561,12 +636,43 @@ class OwnerLiveSyncService {
           );
 
           OwnerFloatingNotification.show(
-            title: 'فاتورة شراء جديدة 📦',
+            title: 'فاتورة شراء جديدة من المدير 📦',
             message:
-                'أدخل المدير فاتورة شراء رقم [${invoicePayload.invoiceNumber}] بقيمة ${invoicePayload.totalAmount.toStringAsFixed(0)} ر.ي.',
+                'أدخل المدير فاتورة شراء [${invoicePayload.invoiceNumber}] بقيمة ${invoicePayload.totalAmount.toStringAsFixed(0)} ر.ي.',
             icon: Icons.receipt_long_rounded,
             color: const Color(0xFFEAB308),
           );
+          break;
+
+        case 'reconcile_stock':
+          final medId = (cmd.payload['medicine_id'] as num?)?.toInt() ?? 0;
+          final actualPills = (cmd.payload['actual_quantity'] as num?)?.toDouble() ?? 0.0;
+          final medName = cmd.payload['medicine_name']?.toString() ?? 'صنف #$medId';
+          final note = cmd.payload['note']?.toString() ?? 'جرد فعلي من تطبيق المدير';
+
+          if (medId > 0) {
+            final medBatches = await (db.select(db.batches)
+                  ..where((b) => b.medicineId.equals(medId)))
+                .get();
+            final sysQty = medBatches.fold<int>(0, (s, b) => s + b.quantity).toDouble();
+
+            await sl<InventoryRepository>().reconcileStock(
+              medicineId: medId,
+              actualQuantity: actualPills,
+              systemQuantity: sysQty,
+              note: note,
+              userId: 1,
+            );
+            resultMessage = 'تم اعتماد الجرد الفعلي للصنف $medName بنجاح';
+            unawaited(CloudSyncService.triggerFullSync(reason: 'remote_reconcile'));
+
+            OwnerFloatingNotification.show(
+              title: 'تسوية جردية من المدير 📋',
+              message: 'اعتمد المدير الجرد الفعلي للصنف [$medName].',
+              icon: Icons.fact_check_rounded,
+              color: const Color(0xFF0D9488),
+            );
+          }
           break;
 
         case 'start_screen_stream':

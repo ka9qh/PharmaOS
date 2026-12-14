@@ -6,6 +6,8 @@ import '../../../cash_register/presentation/providers/cash_register_provider.dar
 import '../../../medicines/presentation/providers/medicines_provider.dart';
 import '../../../medicines/domain/entities/medicines_entity.dart';
 import '../../../../core/widgets/multi_unit_quantity_widget.dart';
+import '../../../../core/services/onyx_treasury_guard.dart';
+import '../../../auth/presentation/providers/auth_provider.dart';
 
 class ReturnFormScreen extends ConsumerStatefulWidget {
   final bool isSaleReturn;
@@ -81,6 +83,24 @@ class _ReturnFormScreenState extends ConsumerState<ReturnFormScreen> {
     final unitPrice = widget.isSaleReturn ? widget.saleItem!.baseUnitRefundPrice : widget.purchaseItem!.unitCost;
     final refundAmount = unitPrice * baseQty;
 
+    if (widget.isSaleReturn && _settlementMethod == 'refund' && _paymentMethod == 'نقدي' && refundAmount > 0) {
+      final userId = ref.read(authNotifierProvider).user?.id ?? 1;
+      final canDeductDebt = widget.saleItem!.salePaymentMethod == 'آجل';
+      final resolution = await OnyxTreasuryGuard.guardCashOutflow(
+        context,
+        requestedCash: refundAmount,
+        operationTitle: 'استرجاع نقدي لعميل (${widget.saleItem!.medicineName})',
+        partyName: 'حساب العميل',
+        canDeferRemainderAsDebt: false,
+        canConvertFullToCredit: canDeductDebt,
+        userId: userId,
+      );
+      if (!resolution.approved || !mounted) return;
+      if (resolution.finalPaidAmount <= 0 && canDeductDebt) {
+        setState(() => _settlementMethod = 'deduction');
+      }
+    }
+
     bool ok = false;
     if (widget.isSaleReturn) {
       ok = await ref.read(returnsNotifierProvider.notifier).submitCustomerReturn(
@@ -144,6 +164,7 @@ class _ReturnFormScreenState extends ConsumerState<ReturnFormScreen> {
               
               if (_medicineEntity != null)
                 MultiUnitQuantityWidget(
+                  medicineType: _medicineEntity!.medicineType,
                   qtyPerCarton: _medicineEntity!.qtyPerCarton,
                   qtyPerPack: _medicineEntity!.qtyPerPack,
                   qtyPerStrip: _medicineEntity!.qtyPerStrip,

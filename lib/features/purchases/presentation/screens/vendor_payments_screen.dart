@@ -9,6 +9,8 @@ import '../providers/vendor_payments_provider.dart';
 import '../../../invoices/domain/entities/invoice_entity.dart';
 import '../../../invoices/presentation/screens/invoice_details_screen.dart';
 import '../../../suppliers/presentation/providers/suppliers_provider.dart';
+import '../../../auth/presentation/providers/auth_provider.dart';
+import '../../../../core/services/onyx_treasury_guard.dart';
 
 class VendorPaymentsScreen extends ConsumerStatefulWidget {
   final int? supplierId;
@@ -452,12 +454,33 @@ class _NewPaymentDialogState extends ConsumerState<_NewPaymentDialog> {
                 ? null
                 : () async {
                     if (_selectedInvoice == null) return;
-                    final amount = double.tryParse(_amountController.text.trim());
+                    var amount = double.tryParse(_amountController.text.trim());
                     if (amount == null || amount <= 0) {
                       ScaffoldMessenger.of(context).showSnackBar(
                         const SnackBar(content: Text('يرجى إدخال مبلغ صحيح'), backgroundColor: Colors.red),
                       );
                       return;
+                    }
+                    if (amount > _selectedInvoice!.remainingAmount) {
+                      amount = _selectedInvoice!.remainingAmount;
+                    }
+
+                    if (_paymentMethod == 'نقدي') {
+                      final currentUserId = ref.read(authNotifierProvider).user?.id;
+                      final resolution = await OnyxTreasuryGuard.guardCashOutflow(
+                        context,
+                        requestedCash: amount,
+                        operationTitle: 'سداد فاتورة مورد #${_selectedInvoice!.invoiceNumber}',
+                        partyName: _selectedInvoice!.partyName,
+                        canDeferRemainderAsDebt: true,
+                        canConvertFullToCredit: false,
+                        userId: currentUserId,
+                      );
+                      if (!resolution.approved || resolution.finalPaidAmount <= 0) {
+                        return;
+                      }
+                      amount = resolution.finalPaidAmount;
+                      _amountController.text = amount.toStringAsFixed(0);
                     }
 
                     setState(() => _isSaving = true);
@@ -468,14 +491,13 @@ class _NewPaymentDialogState extends ConsumerState<_NewPaymentDialog> {
                           notes: _notesController.text.trim().isEmpty ? null : _notesController.text.trim(),
                         );
 
-                    if (mounted) {
-                      setState(() => _isSaving = false);
-                      if (success) {
-                        Navigator.pop(context);
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          const SnackBar(content: Text('تم تسجيل دفعة السداد بنجاح ✓'), backgroundColor: Colors.green),
-                        );
-                      }
+                    if (!mounted || !context.mounted) return;
+                    setState(() => _isSaving = false);
+                    if (success) {
+                      Navigator.pop(context);
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(content: Text('تم تسجيل دفعة السداد بنجاح ✓'), backgroundColor: Colors.green),
+                      );
                     }
                   },
             child: _isSaving
