@@ -2,15 +2,16 @@
 // يظهر تلقائياً عند أول تفعيل للنظام ليُدخل الصيدلي كافة البيانات الحقيقية خطوة بخطوة:
 // 1. بيانات الصيدلية الرسمية
 // 2. رصيد درج الصيدلية الافتتاحي والالتزامات السابقة (قيد أونكس رسمي)
-// 3. شركات الأدوية المتعامل معها (من الدليل الحقيقي + إضافة)
-// 4. الموردون والموزعون المتعامل معهم (من الدليل الحقيقي + إضافة)
+// 3. شركات الأدوية المتعامل معها (جدول كامل لـ 856 شركة + اختيار + تعديل + إضافة)
+// 4. الموردون والموزعون المتعامل معهم (جدول كامل لـ 275 مورد + اختيار + تعديل + إضافة)
 // 5. هيكلية الأجهزة والفروع والنسخ السحابي
 // 6. قراءة فواتير الشراء بالذكاء الاصطناعي (اختياري)
-// 7. الجرد الأولي للمخزون بالباكت/الشريط/الحبة وربط باركود الشركة
+// 7. الجرد الأولي للمخزون (جدول كامل لـ 33,558 دواء + اختيار بالباكت/الشريط/الحبة + تعديل + باركود)
 // 8. ملخص التهيئة والانطلاق — مع زر "تخطي" مستقل لكل واجهة.
 
 import 'dart:convert';
 import 'dart:io';
+import 'package:drift/drift.dart' as drift;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -18,6 +19,7 @@ import 'package:go_router/go_router.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:intl/intl.dart' hide TextDirection;
 
+import '../../../../core/database/app_database.dart';
 import '../../../../core/di/service_locator.dart';
 import '../../../../core/services/cloud_backup_service.dart';
 import '../../../../core/services/cloud_sync_service.dart';
@@ -33,6 +35,7 @@ import '../../../companies/domain/repositories/companies_repository.dart';
 import '../../../inventory/domain/repositories/inventory_repository.dart';
 import '../../../medicines/domain/entities/medicines_entity.dart';
 import '../../../medicines/domain/repositories/medicines_repository.dart';
+import '../../../medicines/presentation/screens/medicine_form_screen.dart';
 import '../../../settings/domain/repositories/settings_repository.dart';
 import '../../../suppliers/domain/entities/suppliers_entity.dart';
 import '../../../suppliers/domain/repositories/suppliers_repository.dart';
@@ -45,6 +48,7 @@ class OnboardingWizardScreen extends ConsumerStatefulWidget {
 }
 
 class _OnboardingWizardScreenState extends ConsumerState<OnboardingWizardScreen> {
+  final _scrollController = ScrollController();
   int _currentStep = 0;
   final int _totalSteps = 8;
   bool _isFinishing = false;
@@ -66,20 +70,28 @@ class _OnboardingWizardScreenState extends ConsumerState<OnboardingWizardScreen>
   bool _openingCashRecorded = false;
   double _recordedOpeningCash = 0.0;
 
-  // ---------------- Step 3: Companies (Real DB) ----------------
+  // ---------------- Step 3: Companies (Real Full Paginated Table) ----------------
   List<CompanyEntity> _allCompanies = [];
   final Set<int> _selectedCompanyIds = {};
   final _companySearchCtrl = TextEditingController();
   final _newCompanyCtrl = TextEditingController();
   bool _loadingCompanies = false;
+  bool _showCompaniesTable = true;
+  bool _showSelectedCompaniesOnly = false;
+  int _companiesPage = 0;
+  static const int _companiesPageSize = 50;
 
-  // ---------------- Step 4: Suppliers (Real DB) ----------------
+  // ---------------- Step 4: Suppliers (Real Full Paginated Table) ----------------
   List<SupplierEntity> _allSuppliers = [];
   final Set<int> _selectedSupplierIds = {};
   final _supplierSearchCtrl = TextEditingController();
   final _newSupplierNameCtrl = TextEditingController();
   final _newSupplierPhoneCtrl = TextEditingController();
   bool _loadingSuppliers = false;
+  bool _showSuppliersTable = true;
+  bool _showSelectedSuppliersOnly = false;
+  int _suppliersPage = 0;
+  static const int _suppliersPageSize = 50;
 
   // ---------------- Step 5: Devices, Branches & Cloud ----------------
   TopologyMode _topologyMode = TopologyMode.singleDevice;
@@ -96,10 +108,14 @@ class _OnboardingWizardScreenState extends ConsumerState<OnboardingWizardScreen>
   String? _aiErrorMsg;
   List<Map<String, dynamic>> _extractedInvoiceItems = [];
 
-  // ---------------- Step 7: Real Initial Stock Audit (Pack/Strip/Pill + Barcode) ----------------
+  // ---------------- Step 7: Real Full Paginated Medicines Table + Pack/Strip/Pill Audit ----------------
   final _medSearchCtrl = TextEditingController();
-  List<MedicineEntity> _medSearchResults = [];
-  bool _searchingMeds = false;
+  List<MedicineEntity> _pagedMedicines = [];
+  int _totalMedicinesCount = 0;
+  int _medicinesPage = 0;
+  static const int _medicinesPageSize = 25;
+  bool _loadingMedicinesTable = false;
+  bool _showMedicinesTable = true;
   MedicineEntity? _selectedMedicine;
 
   final _stripsPerPackCtrl = TextEditingController(text: '2');
@@ -123,6 +139,7 @@ class _OnboardingWizardScreenState extends ConsumerState<OnboardingWizardScreen>
 
   @override
   void dispose() {
+    _scrollController.dispose();
     _pharmacyNameCtrl.dispose();
     _pharmacyPhoneCtrl.dispose();
     _currencyCtrl.dispose();
@@ -181,7 +198,10 @@ class _OnboardingWizardScreenState extends ConsumerState<OnboardingWizardScreen>
         _selectedSupplierIds.addAll(partneredSuppliers);
       });
 
-      _loadCompaniesAndSuppliers();
+      await Future.wait([
+        _loadCompaniesAndSuppliers(),
+        _loadMedicinesPage(resetPage: true),
+      ]);
     } catch (_) {}
   }
 
@@ -210,22 +230,233 @@ class _OnboardingWizardScreenState extends ConsumerState<OnboardingWizardScreen>
     }
   }
 
-  Future<void> _searchMedicines(String q) async {
-    final clean = q.trim();
-    if (clean.length < 2) {
-      setState(() => _medSearchResults = []);
-      return;
-    }
-    setState(() => _searchingMeds = true);
+  /// جلب صفحة سريعة ومباشرة من جدول الأدوية الكامل (33,558 دواء) مع البحث والترقيم
+  Future<void> _loadMedicinesPage({bool resetPage = false}) async {
+    if (resetPage) _medicinesPage = 0;
+    setState(() => _loadingMedicinesTable = true);
     try {
-      final list = await sl<MedicinesRepository>().getAll(searchQuery: clean);
+      final db = sl<AppDatabase>();
+      final q = _medSearchCtrl.text.trim();
+      final offset = _medicinesPage * _medicinesPageSize;
+
+      int totalCount = 0;
+      List<drift.QueryRow> rows = [];
+
+      if (q.isEmpty) {
+        final cntRow = await db
+            .customSelect('SELECT COUNT(*) AS c FROM medicines WHERE is_active = 1')
+            .getSingle();
+        totalCount = cntRow.read<int>('c');
+
+        rows = await db.customSelect(
+          'SELECT m.*, c.name AS company_name, s.name AS supplier_name, cat.name AS category_name '
+          'FROM medicines m '
+          'LEFT JOIN companies c ON m.company_id = c.id '
+          'LEFT JOIN suppliers s ON m.supplier_id = s.id '
+          'LEFT JOIN categories cat ON m.category_id = cat.id '
+          'WHERE m.is_active = 1 '
+          'ORDER BY m.name_ar ASC '
+          'LIMIT ? OFFSET ?',
+          variables: [
+            drift.Variable.withInt(_medicinesPageSize),
+            drift.Variable.withInt(offset),
+          ],
+        ).get();
+      } else {
+        final like = '%$q%';
+        final cntRow = await db.customSelect(
+          'SELECT COUNT(*) AS c FROM medicines m '
+          'WHERE m.is_active = 1 AND ('
+          'm.name_ar LIKE ? OR m.name_en LIKE ? OR m.name_scientific LIKE ? OR m.barcode LIKE ?)',
+          variables: [
+            drift.Variable.withString(like),
+            drift.Variable.withString(like),
+            drift.Variable.withString(like),
+            drift.Variable.withString(like),
+          ],
+        ).getSingle();
+        totalCount = cntRow.read<int>('c');
+
+        rows = await db.customSelect(
+          'SELECT m.*, c.name AS company_name, s.name AS supplier_name, cat.name AS category_name '
+          'FROM medicines m '
+          'LEFT JOIN companies c ON m.company_id = c.id '
+          'LEFT JOIN suppliers s ON m.supplier_id = s.id '
+          'LEFT JOIN categories cat ON m.category_id = cat.id '
+          'WHERE m.is_active = 1 AND ('
+          'm.name_ar LIKE ? OR m.name_en LIKE ? OR m.name_scientific LIKE ? OR m.barcode LIKE ?) '
+          'ORDER BY m.name_ar ASC '
+          'LIMIT ? OFFSET ?',
+          variables: [
+            drift.Variable.withString(like),
+            drift.Variable.withString(like),
+            drift.Variable.withString(like),
+            drift.Variable.withString(like),
+            drift.Variable.withInt(_medicinesPageSize),
+            drift.Variable.withInt(offset),
+          ],
+        ).get();
+      }
+
+      final mapped = rows
+          .map((r) => MedicineEntity(
+                id: r.read<int>('id'),
+                nameAr: r.read<String>('name_ar'),
+                nameEn: r.readNullable<String>('name_en'),
+                nameScientific: r.readNullable<String>('name_scientific'),
+                categoryId: r.readNullable<int>('category_id'),
+                categoryName: r.readNullable<String>('category_name'),
+                companyId: r.readNullable<int>('company_id'),
+                companyName: r.readNullable<String>('company_name'),
+                supplierId: r.readNullable<int>('supplier_id'),
+                supplierName: r.readNullable<String>('supplier_name'),
+                sku: r.readNullable<String>('sku') ?? '',
+                barcode: r.readNullable<String>('barcode') ?? '',
+                unit: r.readNullable<String>('unit') ?? 'باكت',
+                purchasePrice: (r.data['purchase_price'] as num?)?.toDouble() ?? 0.0,
+                sellingPrice: (r.data['selling_price'] as num?)?.toDouble() ?? 0.0,
+                qtyPerPack: r.readNullable<int>('qty_per_pack'),
+                qtyPerStrip: r.readNullable<int>('qty_per_strip'),
+                qtyPerCarton: r.readNullable<int>('qty_per_carton'),
+                packPurchasePrice: (r.data['pack_purchase_price'] as num?)?.toDouble(),
+                packSellingPrice: (r.data['pack_selling_price'] as num?)?.toDouble(),
+                stripPurchasePrice: (r.data['strip_purchase_price'] as num?)?.toDouble(),
+                stripSellingPrice: (r.data['strip_selling_price'] as num?)?.toDouble(),
+                cartonPurchasePrice: (r.data['carton_purchase_price'] as num?)?.toDouble(),
+                cartonSellingPrice: (r.data['carton_selling_price'] as num?)?.toDouble(),
+                reorderLevel: r.readNullable<int>('reorder_level') ?? 5,
+                isActive: (r.readNullable<int>('is_active') ?? 1) == 1,
+                reserveField1: r.readNullable<String>('reserve_field1'),
+                reserveField2: r.readNullable<String>('reserve_field2'),
+                reserveField3: r.readNullable<String>('reserve_field3'),
+                medicineType: r.readNullable<int>('medicine_type') ?? 1,
+              ))
+          .toList();
+
       if (!mounted) return;
       setState(() {
-        _medSearchResults = list.take(20).toList();
-        _searchingMeds = false;
+        _totalMedicinesCount = totalCount;
+        _pagedMedicines = mapped;
+        _loadingMedicinesTable = false;
       });
     } catch (_) {
-      if (mounted) setState(() => _searchingMeds = false);
+      if (mounted) setState(() => _loadingMedicinesTable = false);
+    }
+  }
+
+  Future<void> _editCompanyDialog(CompanyEntity company) async {
+    final nameCtrl = TextEditingController(text: company.name);
+    final saved = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => Directionality(
+        textDirection: TextDirection.rtl,
+        child: AlertDialog(
+          backgroundColor: const Color(0xFF1E293B),
+          title: const Text('تعديل بيانات الشركة', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
+          content: SizedBox(
+            width: 420,
+            child: TextField(
+              controller: nameCtrl,
+              autofocus: true,
+              style: const TextStyle(color: Colors.white),
+              decoration: _darkInput('اسم الشركة الجديد', Icons.business_rounded),
+            ),
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('إلغاء', style: TextStyle(color: Colors.grey))),
+            FilledButton.icon(
+              icon: const Icon(Icons.save_rounded),
+              label: const Text('حفظ التعديل'),
+              onPressed: () => Navigator.pop(ctx, true),
+            ),
+          ],
+        ),
+      ),
+    );
+    final newName = nameCtrl.text.trim();
+    nameCtrl.dispose();
+    if (saved == true && newName.isNotEmpty) {
+      try {
+        await sl<CompaniesRepository>().update(company.id, newName);
+        await _loadCompaniesAndSuppliers();
+        _showMsg('تم تعديل اسم الشركة بنجاح ✓');
+      } catch (e) {
+        _showMsg('تعذر تعديل الشركة: $e', isError: true);
+      }
+    }
+  }
+
+  Future<void> _editSupplierDialog(SupplierEntity supplier) async {
+    final nameCtrl = TextEditingController(text: supplier.name);
+    final phoneCtrl = TextEditingController(text: supplier.contactInfo ?? '');
+    final saved = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => Directionality(
+        textDirection: TextDirection.rtl,
+        child: AlertDialog(
+          backgroundColor: const Color(0xFF1E293B),
+          title: const Text('تعديل بيانات المورد / الوكيل', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
+          content: SizedBox(
+            width: 440,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                TextField(
+                  controller: nameCtrl,
+                  autofocus: true,
+                  style: const TextStyle(color: Colors.white),
+                  decoration: _darkInput('اسم المورد', Icons.local_shipping_rounded),
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: phoneCtrl,
+                  style: const TextStyle(color: Colors.white),
+                  decoration: _darkInput('رقم الهاتف / بيانات التواصل', Icons.phone_rounded),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('إلغاء', style: TextStyle(color: Colors.grey))),
+            FilledButton.icon(
+              icon: const Icon(Icons.save_rounded),
+              label: const Text('حفظ التعديل'),
+              onPressed: () => Navigator.pop(ctx, true),
+            ),
+          ],
+        ),
+      ),
+    );
+    final newName = nameCtrl.text.trim();
+    final newPhone = phoneCtrl.text.trim();
+    nameCtrl.dispose();
+    phoneCtrl.dispose();
+    if (saved == true && newName.isNotEmpty) {
+      try {
+        await sl<SuppliersRepository>().update(supplier.id, newName);
+        await sl<AppDatabase>().customStatement(
+          'UPDATE suppliers SET contact_info = ? WHERE id = ?',
+          [newPhone, supplier.id],
+        );
+        await _loadCompaniesAndSuppliers();
+        _showMsg('تم تعديل بيانات المورد بنجاح ✓');
+      } catch (e) {
+        _showMsg('تعذر تعديل المورد: $e', isError: true);
+      }
+    }
+  }
+
+  Future<void> _openMedicineEditor(MedicineEntity? med) async {
+    await Navigator.push(
+      context,
+      MaterialPageRoute(builder: (_) => MedicineFormScreen(existing: med)),
+    );
+    await _loadMedicinesPage();
+    if (med != null && _selectedMedicine?.id == med.id) {
+      final refreshed = await sl<MedicinesRepository>().getById(med.id);
+      if (refreshed != null && mounted) {
+        _selectMedicineForStock(refreshed);
+      }
     }
   }
 
@@ -247,7 +478,6 @@ class _OnboardingWizardScreenState extends ConsumerState<OnboardingWizardScreen>
     );
     setState(() {
       _selectedMedicine = med;
-      _medSearchResults = [];
       _stripsPerPackCtrl.text = pricing.qtyPerPack.toString();
       _pillsPerStripCtrl.text = pricing.qtyPerStrip.toString();
       _qtyPacksCtrl.text = '1';
@@ -258,12 +488,15 @@ class _OnboardingWizardScreenState extends ConsumerState<OnboardingWizardScreen>
       _barcodeCtrl.text = med.barcode.startsWith('CLR-') ? '' : med.barcode;
       _batchNoCtrl.clear();
     });
+    if (_scrollController.hasClients) {
+      _scrollController.animateTo(0, duration: const Duration(milliseconds: 280), curve: Curves.easeOut);
+    }
   }
 
   Future<void> _saveCurrentStockItemToDb() async {
     final med = _selectedMedicine;
     if (med == null) {
-      _showMsg('يرجى البحث واختيار الدواء أولاً', isError: true);
+      _showMsg('يرجى اختيار الدواء من الجدول أو البحث أولاً', isError: true);
       return;
     }
 
@@ -299,17 +532,17 @@ class _OnboardingWizardScreenState extends ConsumerState<OnboardingWizardScreen>
 
     setState(() => _savingStockItem = true);
     try {
-      // 1. إدراج الدفعة كرصيد افتتاحي بتمويل المالك (قيد أونكس: مدين 1102 المخزون / دائن 3101 رأس المال)
       await sl<InventoryRepository>().receiveStock(
         medicineId: med.id,
-        batchNumber: _batchNoCtrl.text.trim().isEmpty ? 'INIT-${DateTime.now().millisecondsSinceEpoch.toString().substring(8)}' : _batchNoCtrl.text.trim(),
+        batchNumber: _batchNoCtrl.text.trim().isEmpty
+            ? 'INIT-${DateTime.now().millisecondsSinceEpoch.toString().substring(8)}'
+            : _batchNoCtrl.text.trim(),
         expiryDate: _expiryDate,
         quantity: totalPills,
         purchasePrice: unitPurch,
         fundingSource: 'owner_capital',
       );
 
-      // 2. تحديث أسعار وتعبئة الدواء وباركود الشركة إن تم مسحه
       final newBarcode = _barcodeCtrl.text.trim();
       final updatedMed = MedicineEntity(
         id: med.id,
@@ -364,10 +597,10 @@ class _OnboardingWizardScreenState extends ConsumerState<OnboardingWizardScreen>
           'expiry': DateFormat('yyyy-MM-dd').format(_expiryDate),
         });
         _selectedMedicine = null;
-        _medSearchCtrl.clear();
         _barcodeCtrl.clear();
         _batchNoCtrl.clear();
       });
+      await _loadMedicinesPage();
       _showMsg('تم إدراج (${med.nameAr} - $formattedQty) في المخزون الفعلي بنجاح ✓');
     } catch (e) {
       if (mounted) {
@@ -379,7 +612,6 @@ class _OnboardingWizardScreenState extends ConsumerState<OnboardingWizardScreen>
 
   Future<void> _saveCurrentStepAndAdvance({bool isSkipping = false}) async {
     if (!isSkipping) {
-      // حفظ تلقائي لبيانات كل خطوة عند الضغط على "المتابعة والتالي"
       if (_currentStep == 0) {
         await _persistStep1Identity();
       } else if (_currentStep == 1) {
@@ -396,6 +628,7 @@ class _OnboardingWizardScreenState extends ConsumerState<OnboardingWizardScreen>
 
     if (_currentStep < _totalSteps - 1) {
       setState(() => _currentStep++);
+      if (_scrollController.hasClients) _scrollController.jumpTo(0);
     } else {
       await _finishOnboarding();
     }
@@ -485,6 +718,7 @@ class _OnboardingWizardScreenState extends ConsumerState<OnboardingWizardScreen>
   void _prevStep() {
     if (_currentStep > 0) {
       setState(() => _currentStep--);
+      if (_scrollController.hasClients) _scrollController.jumpTo(0);
     }
   }
 
@@ -509,10 +743,11 @@ class _OnboardingWizardScreenState extends ConsumerState<OnboardingWizardScreen>
             _buildHeader(),
             Expanded(
               child: SingleChildScrollView(
-                padding: const EdgeInsets.symmetric(horizontal: 32, vertical: 20),
+                controller: _scrollController,
+                padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 20),
                 child: Center(
                   child: ConstrainedBox(
-                    constraints: const BoxConstraints(maxWidth: 920),
+                    constraints: const BoxConstraints(maxWidth: 1180),
                     child: _buildCurrentStepContent(),
                   ),
                 ),
@@ -529,11 +764,11 @@ class _OnboardingWizardScreenState extends ConsumerState<OnboardingWizardScreen>
     final stepTitles = [
       'بيانات الصيدلية الرسمية',
       'رصيد درج الصيدلية والديون السابقة (أونكس)',
-      'شركات الأدوية المتعامل معها',
-      'الموردون والموزعون المتعامل معهم',
+      'جدول وقائمة شركات الأدوية المتعامل معها',
+      'جدول وقائمة الموردين والموزعين المتعامل معهم',
       'الأجهزة والفروع والنسخ السحابي',
       'قراءة فواتير الموردين بالذكاء الاصطناعي',
-      'الجرد الأولي للمخزون (باكت/شريط/حبة) والباركود',
+      'جدول الأدوية الشامل والجرد الأولي للمخزون (باكت/شريط/حبة)',
       'مراجعة واعتماد البيانات والانطلاق',
     ];
 
@@ -594,7 +829,7 @@ class _OnboardingWizardScreenState extends ConsumerState<OnboardingWizardScreen>
 
   Widget _buildStepInfoBanner({required String title, required String description, IconData? icon}) {
     return Container(
-      margin: const EdgeInsets.only(bottom: 20),
+      margin: const EdgeInsets.only(bottom: 18),
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
         color: Colors.cyanAccent.withValues(alpha: 0.08),
@@ -888,30 +1123,52 @@ class _OnboardingWizardScreenState extends ConsumerState<OnboardingWizardScreen>
   }
 
   // ==========================================
-  // Step 3: Real Companies from DB + Add New
+  // Step 3: Full Paginated Companies Table + Select + Edit + Add
   // ==========================================
   Widget _buildStep3Companies() {
     final q = _companySearchCtrl.text.trim().toLowerCase();
-    final filtered = q.isEmpty
-        ? _allCompanies.take(60).toList()
-        : _allCompanies.where((c) => c.name.toLowerCase().contains(q) || (c.nameEn?.toLowerCase().contains(q) ?? false)).take(60).toList();
+    final filteredAll = _allCompanies.where((c) {
+      if (_showSelectedCompaniesOnly && !_selectedCompanyIds.contains(c.id)) return false;
+      if (q.isEmpty) return true;
+      return c.name.toLowerCase().contains(q) ||
+          (c.nameEn?.toLowerCase().contains(q) ?? false) ||
+          (c.countryAr?.toLowerCase().contains(q) ?? false);
+    }).toList();
+
+    final totalPages = (filteredAll.length / _companiesPageSize).ceil().clamp(1, 9999);
+    final safePage = _companiesPage.clamp(0, totalPages - 1);
+    final startIdx = safePage * _companiesPageSize;
+    final pageItems = filteredAll.skip(startIdx).take(_companiesPageSize).toList();
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         _buildStepInfoBanner(
           title: 'شركات الأدوية المتعامل معها (${_selectedCompanyIds.length} شركة محددة من أصل ${_allCompanies.length})',
-          description: 'ابحث واختر شركات الأدوية التي تتعامل معها الصيدلية من الدليل الرسمي أو أضف شركة جديدة ليتم اعتمادها فوراً.',
+          description: 'اعرض جدول جميع الشركات، ابحث أو صفّح بين الصفحات، حدد الشركات المتعامل معها، وعدّل اسم أي شركة أو أضف شركة جديدة مباشرة.',
           icon: Icons.business_rounded,
         ),
+
+        // شريط الأدوات: زر عرض الجدول + بحث + إضافة شركة
         Row(
           children: [
+            FilledButton.icon(
+              style: FilledButton.styleFrom(
+                backgroundColor: _showCompaniesTable ? Colors.teal : Colors.cyanAccent,
+                foregroundColor: _showCompaniesTable ? Colors.white : Colors.black,
+                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 15),
+              ),
+              icon: Icon(_showCompaniesTable ? Icons.table_rows_rounded : Icons.list_alt_rounded),
+              label: Text(_showCompaniesTable ? 'جدول جميع الشركات (${_allCompanies.length})' : 'عرض قائمة وجدول جميع الشركات (${_allCompanies.length})'),
+              onPressed: () => setState(() => _showCompaniesTable = !_showCompaniesTable),
+            ),
+            const SizedBox(width: 10),
             Expanded(
               child: TextField(
                 controller: _companySearchCtrl,
                 style: const TextStyle(color: Colors.white),
-                onChanged: (_) => setState(() {}),
-                decoration: _darkInput('ابحث في دليل الشركات (${_allCompanies.length} شركة)...', Icons.search),
+                onChanged: (_) => setState(() => _companiesPage = 0),
+                decoration: _darkInput('ابحث بالاسم العربي أو الإنجليزي أو الدولة...', Icons.search),
               ),
             ),
             const SizedBox(width: 10),
@@ -919,7 +1176,7 @@ class _OnboardingWizardScreenState extends ConsumerState<OnboardingWizardScreen>
               child: TextField(
                 controller: _newCompanyCtrl,
                 style: const TextStyle(color: Colors.white),
-                decoration: _darkInput('أو أضف اسم شركة جديدة...', Icons.add_business_rounded),
+                decoration: _darkInput('إضافة شركة جديدة...', Icons.add_business_rounded),
               ),
             ),
             const SizedBox(width: 8),
@@ -927,7 +1184,7 @@ class _OnboardingWizardScreenState extends ConsumerState<OnboardingWizardScreen>
               style: ElevatedButton.styleFrom(
                 backgroundColor: Colors.cyanAccent,
                 foregroundColor: Colors.black,
-                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
+                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 15),
               ),
               icon: const Icon(Icons.add),
               label: const Text('إضافة'),
@@ -941,8 +1198,9 @@ class _OnboardingWizardScreenState extends ConsumerState<OnboardingWizardScreen>
                     _allCompanies.insert(0, created);
                     _selectedCompanyIds.add(created.id);
                     _newCompanyCtrl.clear();
+                    _companiesPage = 0;
                   });
-                  _showMsg('تمت إضافة الشركة ($val) واختيارها ✓');
+                  _showMsg('تمت إضافة الشركة ($val) وتحديدها ✓');
                 } catch (e) {
                   _showMsg('تعذر إضافة الشركة: $e', isError: true);
                 }
@@ -950,54 +1208,180 @@ class _OnboardingWizardScreenState extends ConsumerState<OnboardingWizardScreen>
             ),
           ],
         ),
-        const SizedBox(height: 16),
+        const SizedBox(height: 12),
+
+        // فلاتر سريعة
+        Row(
+          children: [
+            FilterChip(
+              label: Text('عرض المحددة فقط (${_selectedCompanyIds.length})', style: TextStyle(color: _showSelectedCompaniesOnly ? Colors.black : Colors.white, fontSize: 12)),
+              selected: _showSelectedCompaniesOnly,
+              selectedColor: Colors.cyanAccent,
+              backgroundColor: const Color(0xFF1E293B),
+              onSelected: (v) => setState(() {
+                _showSelectedCompaniesOnly = v;
+                _companiesPage = 0;
+              }),
+            ),
+            const SizedBox(width: 10),
+            OutlinedButton.icon(
+              style: OutlinedButton.styleFrom(foregroundColor: Colors.cyanAccent, side: const BorderSide(color: Colors.cyanAccent)),
+              icon: const Icon(Icons.select_all_rounded, size: 17),
+              label: const Text('تحديد شركات هذه الصفحة'),
+              onPressed: () => setState(() {
+                for (final c in pageItems) {
+                  _selectedCompanyIds.add(c.id);
+                }
+              }),
+            ),
+            const Spacer(),
+            Text(
+              'عرض ${filteredAll.isEmpty ? 0 : startIdx + 1} - ${(startIdx + pageItems.length)} من ${filteredAll.length} شركة',
+              style: const TextStyle(color: Colors.white70, fontSize: 12),
+            ),
+          ],
+        ),
+        const SizedBox(height: 10),
+
         if (_loadingCompanies)
           const Center(child: Padding(padding: EdgeInsets.all(24), child: CircularProgressIndicator()))
-        else
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: filtered.map((c) {
-              final isSelected = _selectedCompanyIds.contains(c.id);
-              return FilterChip(
-                selected: isSelected,
-                label: Text(c.name, style: TextStyle(color: isSelected ? Colors.black : Colors.white, fontSize: 12)),
-                selectedColor: Colors.cyanAccent,
-                backgroundColor: const Color(0xFF1E293B),
-                checkmarkColor: Colors.black,
-                onSelected: (sel) {
-                  setState(() {
-                    if (sel) {
-                      _selectedCompanyIds.add(c.id);
-                    } else {
-                      _selectedCompanyIds.remove(c.id);
-                    }
-                  });
-                },
-              );
-            }).toList(),
+        else if (_showCompaniesTable)
+          Container(
+            decoration: BoxDecoration(
+              color: const Color(0xFF1E293B),
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(color: Colors.white12),
+            ),
+            child: Column(
+              children: [
+                // ترويسة الجدول
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                  decoration: const BoxDecoration(
+                    color: Color(0xFF0F2942),
+                    borderRadius: BorderRadius.vertical(top: Radius.circular(14)),
+                  ),
+                  child: const Row(
+                    children: [
+                      SizedBox(width: 48, child: Text('اختيار', style: TextStyle(color: Colors.cyanAccent, fontWeight: FontWeight.bold, fontSize: 12))),
+                      Expanded(flex: 3, child: Text('اسم الشركة (عربي)', style: TextStyle(color: Colors.cyanAccent, fontWeight: FontWeight.bold, fontSize: 12))),
+                      Expanded(flex: 2, child: Text('الاسم بالإنجليزي', style: TextStyle(color: Colors.cyanAccent, fontWeight: FontWeight.bold, fontSize: 12))),
+                      Expanded(flex: 2, child: Text('الدولة', style: TextStyle(color: Colors.cyanAccent, fontWeight: FontWeight.bold, fontSize: 12))),
+                      SizedBox(width: 90, child: Text('تعديل', textAlign: TextAlign.center, style: TextStyle(color: Colors.cyanAccent, fontWeight: FontWeight.bold, fontSize: 12))),
+                    ],
+                  ),
+                ),
+                if (pageItems.isEmpty)
+                  const Padding(
+                    padding: EdgeInsets.all(24),
+                    child: Text('لا توجد شركات مطابقة للبحث.', style: TextStyle(color: Colors.grey)),
+                  )
+                else
+                  ListView.separated(
+                    shrinkWrap: true,
+                    physics: const NeverScrollableScrollPhysics(),
+                    itemCount: pageItems.length,
+                    separatorBuilder: (_, __) => const Divider(height: 1, color: Colors.white10),
+                    itemBuilder: (_, i) {
+                      final c = pageItems[i];
+                      final selected = _selectedCompanyIds.contains(c.id);
+                      return InkWell(
+                        onTap: () => setState(() {
+                          if (selected) {
+                            _selectedCompanyIds.remove(c.id);
+                          } else {
+                            _selectedCompanyIds.add(c.id);
+                          }
+                        }),
+                        child: Container(
+                          color: selected ? Colors.cyanAccent.withValues(alpha: 0.08) : Colors.transparent,
+                          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                          child: Row(
+                            children: [
+                              SizedBox(
+                                width: 48,
+                                child: Checkbox(
+                                  value: selected,
+                                  activeColor: Colors.cyanAccent,
+                                  checkColor: Colors.black,
+                                  onChanged: (v) => setState(() {
+                                    if (v == true) {
+                                      _selectedCompanyIds.add(c.id);
+                                    } else {
+                                      _selectedCompanyIds.remove(c.id);
+                                    }
+                                  }),
+                                ),
+                              ),
+                              Expanded(
+                                flex: 3,
+                                child: Text(c.name, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w600, fontSize: 13)),
+                              ),
+                              Expanded(
+                                flex: 2,
+                                child: Text(c.nameEn ?? '-', style: const TextStyle(color: Colors.white70, fontSize: 12)),
+                              ),
+                              Expanded(
+                                flex: 2,
+                                child: Text(c.countryAr ?? c.countryEn ?? '-', style: const TextStyle(color: Colors.grey, fontSize: 12)),
+                              ),
+                              SizedBox(
+                                width: 90,
+                                child: TextButton.icon(
+                                  style: TextButton.styleFrom(foregroundColor: Colors.amberAccent),
+                                  icon: const Icon(Icons.edit_rounded, size: 16),
+                                  label: const Text('تعديل', style: TextStyle(fontSize: 12)),
+                                  onPressed: () => _editCompanyDialog(c),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+                // شريط الترقيم
+                _buildPaginationBar(
+                  currentPage: safePage,
+                  totalPages: totalPages,
+                  onPrev: safePage > 0 ? () => setState(() => _companiesPage = safePage - 1) : null,
+                  onNext: safePage < totalPages - 1 ? () => setState(() => _companiesPage = safePage + 1) : null,
+                ),
+              ],
+            ),
           ),
       ],
     );
   }
 
   // ==========================================
-  // Step 4: Real Suppliers from DB + Add New
+  // Step 4: Full Paginated Suppliers Table + Select + Edit + Add
   // ==========================================
   Widget _buildStep4Suppliers() {
     final q = _supplierSearchCtrl.text.trim().toLowerCase();
-    final filtered = q.isEmpty
-        ? _allSuppliers.take(50).toList()
-        : _allSuppliers.where((s) => s.name.toLowerCase().contains(q) || (s.contactInfo?.toLowerCase().contains(q) ?? false)).take(50).toList();
+    final filteredAll = _allSuppliers.where((s) {
+      if (_showSelectedSuppliersOnly && !_selectedSupplierIds.contains(s.id)) return false;
+      if (q.isEmpty) return true;
+      return s.name.toLowerCase().contains(q) ||
+          (s.contactInfo?.toLowerCase().contains(q) ?? false) ||
+          (s.representedCompanies?.toLowerCase().contains(q) ?? false);
+    }).toList();
+
+    final totalPages = (filteredAll.length / _suppliersPageSize).ceil().clamp(1, 9999);
+    final safePage = _suppliersPage.clamp(0, totalPages - 1);
+    final startIdx = safePage * _suppliersPageSize;
+    final pageItems = filteredAll.skip(startIdx).take(_suppliersPageSize).toList();
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         _buildStepInfoBanner(
           title: 'الموردون والوكلاء المعتمدون (${_selectedSupplierIds.length} مورد محدد من أصل ${_allSuppliers.length})',
-          description: 'حدد الموردين والوكلاء الذين تشتري منهم الصيدلية أو أضف مورداً جديداً لربطه بفواتير الشراء وحسابات الديون.',
+          description: 'اعرض جدول جميع الموردين والوكلاء، حدد من تتعامل معهم، عدّل اسم أو هاتف أي مورد، أو أضف مورداً جديداً فوراً.',
           icon: Icons.local_shipping_rounded,
         ),
+
+        // إضافة مورد جديد
         Container(
           padding: const EdgeInsets.all(14),
           decoration: BoxDecoration(color: const Color(0xFF1E293B), borderRadius: BorderRadius.circular(14)),
@@ -1037,8 +1421,9 @@ class _OnboardingWizardScreenState extends ConsumerState<OnboardingWizardScreen>
                       _selectedSupplierIds.add(created.id);
                       _newSupplierNameCtrl.clear();
                       _newSupplierPhoneCtrl.clear();
+                      _suppliersPage = 0;
                     });
-                    _showMsg('تمت إضافة المورد ($name) واختياره ✓');
+                    _showMsg('تمت إضافة المورد ($name) وتحديده ✓');
                   } catch (e) {
                     _showMsg('تعذر إضافة المورد: $e', isError: true);
                   }
@@ -1048,47 +1433,148 @@ class _OnboardingWizardScreenState extends ConsumerState<OnboardingWizardScreen>
           ),
         ),
         const SizedBox(height: 12),
-        TextField(
-          controller: _supplierSearchCtrl,
-          style: const TextStyle(color: Colors.white),
-          onChanged: (_) => setState(() {}),
-          decoration: _darkInput('ابحث في دليل الموردين (${_allSuppliers.length} مورد)...', Icons.search),
+
+        // شريط الأدوات والبحث
+        Row(
+          children: [
+            FilledButton.icon(
+              style: FilledButton.styleFrom(
+                backgroundColor: _showSuppliersTable ? Colors.teal : Colors.cyanAccent,
+                foregroundColor: _showSuppliersTable ? Colors.white : Colors.black,
+                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+              ),
+              icon: Icon(_showSuppliersTable ? Icons.table_rows_rounded : Icons.list_alt_rounded),
+              label: Text(_showSuppliersTable ? 'جدول جميع الموردين (${_allSuppliers.length})' : 'عرض قائمة وجدول جميع الموردين (${_allSuppliers.length})'),
+              onPressed: () => setState(() => _showSuppliersTable = !_showSuppliersTable),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: TextField(
+                controller: _supplierSearchCtrl,
+                style: const TextStyle(color: Colors.white),
+                onChanged: (_) => setState(() => _suppliersPage = 0),
+                decoration: _darkInput('ابحث في دليل الموردين (${_allSuppliers.length} مورد)...', Icons.search),
+              ),
+            ),
+            const SizedBox(width: 10),
+            FilterChip(
+              label: Text('المحددون فقط (${_selectedSupplierIds.length})', style: TextStyle(color: _showSelectedSuppliersOnly ? Colors.black : Colors.white, fontSize: 12)),
+              selected: _showSelectedSuppliersOnly,
+              selectedColor: Colors.cyanAccent,
+              backgroundColor: const Color(0xFF1E293B),
+              onSelected: (v) => setState(() {
+                _showSelectedSuppliersOnly = v;
+                _suppliersPage = 0;
+              }),
+            ),
+          ],
         ),
-        const SizedBox(height: 12),
+        const SizedBox(height: 10),
+
         if (_loadingSuppliers)
           const Center(child: Padding(padding: EdgeInsets.all(24), child: CircularProgressIndicator()))
-        else
-          ListView.separated(
-            shrinkWrap: true,
-            physics: const NeverScrollableScrollPhysics(),
-            itemCount: filtered.length,
-            separatorBuilder: (_, __) => const SizedBox(height: 6),
-            itemBuilder: (ctx, i) {
-              final s = filtered[i];
-              final isSelected = _selectedSupplierIds.contains(s.id);
-              return CheckboxListTile(
-                value: isSelected,
-                dense: true,
-                title: Text(s.name, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 13)),
-                subtitle: Text(
-                  (s.contactInfo != null && s.contactInfo!.isNotEmpty) ? 'تواصل: ${s.contactInfo}' : 'مورد معتمد بالدليل',
-                  style: const TextStyle(color: Colors.grey, fontSize: 11),
+        else if (_showSuppliersTable)
+          Container(
+            decoration: BoxDecoration(
+              color: const Color(0xFF1E293B),
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(color: Colors.white12),
+            ),
+            child: Column(
+              children: [
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                  decoration: const BoxDecoration(
+                    color: Color(0xFF0F2942),
+                    borderRadius: BorderRadius.vertical(top: Radius.circular(14)),
+                  ),
+                  child: const Row(
+                    children: [
+                      SizedBox(width: 48, child: Text('اختيار', style: TextStyle(color: Colors.cyanAccent, fontWeight: FontWeight.bold, fontSize: 12))),
+                      Expanded(flex: 3, child: Text('اسم المورد / الوكيل', style: TextStyle(color: Colors.cyanAccent, fontWeight: FontWeight.bold, fontSize: 12))),
+                      Expanded(flex: 2, child: Text('رقم الهاتف / التواصل', style: TextStyle(color: Colors.cyanAccent, fontWeight: FontWeight.bold, fontSize: 12))),
+                      Expanded(flex: 2, child: Text('الوكالات والشركات', style: TextStyle(color: Colors.cyanAccent, fontWeight: FontWeight.bold, fontSize: 12))),
+                      SizedBox(width: 90, child: Text('تعديل', textAlign: TextAlign.center, style: TextStyle(color: Colors.cyanAccent, fontWeight: FontWeight.bold, fontSize: 12))),
+                    ],
+                  ),
                 ),
-                activeColor: Colors.cyanAccent,
-                checkColor: Colors.black,
-                tileColor: const Color(0xFF1E293B),
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                onChanged: (val) {
-                  setState(() {
-                    if (val == true) {
-                      _selectedSupplierIds.add(s.id);
-                    } else {
-                      _selectedSupplierIds.remove(s.id);
-                    }
-                  });
-                },
-              );
-            },
+                if (pageItems.isEmpty)
+                  const Padding(
+                    padding: EdgeInsets.all(24),
+                    child: Text('لا يوجد موردون مطابقون للبحث.', style: TextStyle(color: Colors.grey)),
+                  )
+                else
+                  ListView.separated(
+                    shrinkWrap: true,
+                    physics: const NeverScrollableScrollPhysics(),
+                    itemCount: pageItems.length,
+                    separatorBuilder: (_, __) => const Divider(height: 1, color: Colors.white10),
+                    itemBuilder: (_, i) {
+                      final s = pageItems[i];
+                      final selected = _selectedSupplierIds.contains(s.id);
+                      return InkWell(
+                        onTap: () => setState(() {
+                          if (selected) {
+                            _selectedSupplierIds.remove(s.id);
+                          } else {
+                            _selectedSupplierIds.add(s.id);
+                          }
+                        }),
+                        child: Container(
+                          color: selected ? Colors.cyanAccent.withValues(alpha: 0.08) : Colors.transparent,
+                          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                          child: Row(
+                            children: [
+                              SizedBox(
+                                width: 48,
+                                child: Checkbox(
+                                  value: selected,
+                                  activeColor: Colors.cyanAccent,
+                                  checkColor: Colors.black,
+                                  onChanged: (v) => setState(() {
+                                    if (v == true) {
+                                      _selectedSupplierIds.add(s.id);
+                                    } else {
+                                      _selectedSupplierIds.remove(s.id);
+                                    }
+                                  }),
+                                ),
+                              ),
+                              Expanded(
+                                flex: 3,
+                                child: Text(s.name, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w600, fontSize: 13)),
+                              ),
+                              Expanded(
+                                flex: 2,
+                                child: Text((s.contactInfo != null && s.contactInfo!.isNotEmpty) ? s.contactInfo! : '-', style: const TextStyle(color: Colors.white70, fontSize: 12)),
+                              ),
+                              Expanded(
+                                flex: 2,
+                                child: Text(s.representedCompanies ?? '-', maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: Colors.grey, fontSize: 12)),
+                              ),
+                              SizedBox(
+                                width: 90,
+                                child: TextButton.icon(
+                                  style: TextButton.styleFrom(foregroundColor: Colors.amberAccent),
+                                  icon: const Icon(Icons.edit_rounded, size: 16),
+                                  label: const Text('تعديل', style: TextStyle(fontSize: 12)),
+                                  onPressed: () => _editSupplierDialog(s),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+                _buildPaginationBar(
+                  currentPage: safePage,
+                  totalPages: totalPages,
+                  onPrev: safePage > 0 ? () => setState(() => _suppliersPage = safePage - 1) : null,
+                  onNext: safePage < totalPages - 1 ? () => setState(() => _suppliersPage = safePage + 1) : null,
+                ),
+              ],
+            ),
           ),
       ],
     );
@@ -1319,7 +1805,7 @@ class _OnboardingWizardScreenState extends ConsumerState<OnboardingWizardScreen>
   }
 
   // ==========================================
-  // Step 6: AI Invoice Ingestion (Optional, Zero Fake Fallback)
+  // Step 6: AI Invoice Ingestion
   // ==========================================
   Widget _buildStep6InvoicesAi() {
     return Column(
@@ -1327,7 +1813,7 @@ class _OnboardingWizardScreenState extends ConsumerState<OnboardingWizardScreen>
       children: [
         _buildStepInfoBanner(
           title: 'إدخال فواتير الموردين بالذكاء الاصطناعي (اختياري)',
-          description: 'يمكنك رفع صورة أي فاتورة ورقية لتحليل بنودها تلقائياً، أو تخطي هذه الخطوة والانتقال مباشرة للجرد اليدوي السريع.',
+          description: 'يمكنك رفع صورة أي فاتورة ورقية لتحليل بنودها تلقائياً، أو تخطي هذه الخطوة والانتقال مباشرة لجدول الأدوية والجرد.',
           icon: Icons.auto_awesome_rounded,
         ),
         InkWell(
@@ -1441,101 +1927,79 @@ class _OnboardingWizardScreenState extends ConsumerState<OnboardingWizardScreen>
         _isAnalyzingInvoice = false;
         _extractedInvoiceItems = items;
         if (items.isEmpty) {
-          _aiErrorMsg = 'لم يتم العثور على بنود واضحة في الصورة. يمكنك المتابعة للجرد اليدوي في الخطوة التالية.';
+          _aiErrorMsg = 'لم يتم العثور على بنود واضحة في الصورة. يمكنك المتابعة لجدول الأدوية في الخطوة التالية.';
         }
       });
     } catch (_) {
       if (!mounted) return;
       setState(() {
         _isAnalyzingInvoice = false;
-        _aiErrorMsg = 'تعذر الاتصال بخدمة التحليل الذكي حالياً (تأكد من الإنترنت ومفتاح AI في الإعدادات). يمكنك تخطي هذه الخطوة وإدخال الجرد في الخطوة التالية.';
+        _aiErrorMsg = 'تعذر الاتصال بخدمة التحليل الذكي حالياً. يمكنك تخطي هذه الخطوة وإدخال الجرد من جدول الأدوية في الخطوة التالية.';
       });
     }
   }
 
   // ==========================================
-  // Step 7: Real Initial Stock Audit (Pack / Strip / Pill + Barcode)
+  // Step 7: Full Paginated Medicines Table (33,558) + Select for Stock + Full Edit
   // ==========================================
   Widget _buildStep7InitialStock() {
+    final totalPages = (_totalMedicinesCount / _medicinesPageSize).ceil().clamp(1, 99999);
+    final safePage = _medicinesPage.clamp(0, totalPages - 1);
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         _buildStepInfoBanner(
-          title: 'الجرد الأولي لمخزون الصيدلية (باكت / شريط / حبة) وربط باركود الشركة',
-          description: 'ابحث في دليل الـ 33,558 دواء الحقيقي، وأدخل الكميات الموجودة على الرفوف مع تاريخ الصلاحية وسعر الشراء والبيع وباركود العلبة — يُحفظ كل صنف فوراً في قاعدة البيانات كرصيد افتتاحي بتمويل المالك (لا يُخصم من درج الكاشير).',
+          title: 'جدول جميع الأدوية ($_totalMedicinesCount دواء) والجرد الأولي بالباكت / الشريط / الحبة',
+          description: 'استعرض جدول الأدوية الكامل أو ابحث بالاسم أو الباركود، واختر أي دواء لإدراجه بالمخزون الفعلي أو اضغط "تعديل" لتعديل بياناته وأسعاره وتعبئته مباشرة.',
           icon: Icons.inventory_2_rounded,
         ),
-        Container(
-          padding: const EdgeInsets.all(16),
-          decoration: BoxDecoration(color: const Color(0xFF1E293B), borderRadius: BorderRadius.circular(14)),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const Text('1. ابحث واختر الدواء من دليل السوق:', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 13)),
-              const SizedBox(height: 8),
-              TextField(
-                controller: _medSearchCtrl,
-                style: const TextStyle(color: Colors.white),
-                onChanged: _searchMedicines,
-                decoration: _darkInput('اكتب اسم الدواء بالعربي أو الإنجليزي أو الباركود...', Icons.search),
-              ),
-              if (_searchingMeds)
-                const Padding(
-                  padding: EdgeInsets.symmetric(vertical: 8),
-                  child: LinearProgressIndicator(color: Colors.cyanAccent),
-                ),
-              if (_medSearchResults.isNotEmpty)
-                Container(
-                  margin: const EdgeInsets.only(top: 8),
-                  constraints: const BoxConstraints(maxHeight: 180),
-                  decoration: BoxDecoration(
-                    color: const Color(0xFF0F172A),
-                    borderRadius: BorderRadius.circular(10),
-                    border: Border.all(color: Colors.white12),
-                  ),
-                  child: ListView.separated(
-                    shrinkWrap: true,
-                    itemCount: _medSearchResults.length,
-                    separatorBuilder: (_, __) => const Divider(height: 1, color: Colors.white10),
-                    itemBuilder: (_, i) {
-                      final m = _medSearchResults[i];
-                      return ListTile(
-                        dense: true,
-                        title: Text(m.nameAr, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 12.5)),
-                        subtitle: Text('${m.nameEn ?? ''} • ${m.nameScientific ?? ''}', style: const TextStyle(color: Colors.grey, fontSize: 11)),
-                        trailing: FilledButton.tonal(
-                          onPressed: () => _selectMedicineForStock(m),
-                          child: const Text('اختيار'),
-                        ),
-                      );
-                    },
-                  ),
-                ),
-              if (_selectedMedicine != null) ...[
-                const SizedBox(height: 14),
-                Container(
-                  padding: const EdgeInsets.all(12),
-                  decoration: BoxDecoration(
-                    color: Colors.cyanAccent.withValues(alpha: 0.1),
-                    borderRadius: BorderRadius.circular(10),
-                    border: Border.all(color: Colors.cyanAccent.withValues(alpha: 0.4)),
-                  ),
-                  child: Row(
-                    children: [
-                      const Icon(Icons.medication_rounded, color: Colors.cyanAccent),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: Text(
-                          '${_selectedMedicine!.nameAr} (${_selectedMedicine!.nameEn ?? ''})',
-                          style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
-                        ),
+
+        // بطاقة إدخال الكمية للدواء المختار حالياً
+        if (_selectedMedicine != null) ...[
+          Container(
+            margin: const EdgeInsets.only(bottom: 16),
+            padding: const EdgeInsets.all(16),
+            decoration: BoxDecoration(
+              color: const Color(0xFF102A43),
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(color: Colors.cyanAccent, width: 1.4),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    const Icon(Icons.medication_rounded, color: Colors.cyanAccent, size: 24),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            _selectedMedicine!.nameAr,
+                            style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 15),
+                          ),
+                          Text(
+                            '${_selectedMedicine!.nameEn ?? ''} • ${_selectedMedicine!.companyName ?? ''} • ${UnitConverter.describePacking(medicineType: _selectedMedicine!.medicineType, qtyPerCarton: _selectedMedicine!.qtyPerCarton, qtyPerPack: _selectedMedicine!.qtyPerPack, qtyPerStrip: _selectedMedicine!.qtyPerStrip)}',
+                            style: const TextStyle(color: Colors.cyanAccent, fontSize: 11.5),
+                          ),
+                        ],
                       ),
-                      TextButton(
-                        onPressed: () => setState(() => _selectedMedicine = null),
-                        child: const Text('تغيير', style: TextStyle(color: Colors.amberAccent)),
-                      ),
-                    ],
-                  ),
+                    ),
+                    OutlinedButton.icon(
+                      style: OutlinedButton.styleFrom(foregroundColor: Colors.amberAccent, side: const BorderSide(color: Colors.amberAccent)),
+                      icon: const Icon(Icons.edit_rounded, size: 16),
+                      label: const Text('تعديل بطاقة الدواء'),
+                      onPressed: () => _openMedicineEditor(_selectedMedicine),
+                    ),
+                    const SizedBox(width: 8),
+                    IconButton(
+                      tooltip: 'إغلاق البطاقة',
+                      icon: const Icon(Icons.close, color: Colors.white70),
+                      onPressed: () => setState(() => _selectedMedicine = null),
+                    ),
+                  ],
                 ),
                 const SizedBox(height: 12),
                 Row(
@@ -1643,21 +2107,238 @@ class _OnboardingWizardScreenState extends ConsumerState<OnboardingWizardScreen>
                   alignment: Alignment.centerLeft,
                   child: ElevatedButton.icon(
                     style: ElevatedButton.styleFrom(
-                      backgroundColor: Colors.cyanAccent,
+                      backgroundColor: Colors.greenAccent,
                       foregroundColor: Colors.black,
-                      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
+                      padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 14),
                     ),
                     icon: _savingStockItem
                         ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.black))
                         : const Icon(Icons.add_task_rounded),
-                    label: const Text('حفظ وإدراج بالمخزون الفعلي', style: TextStyle(fontWeight: FontWeight.bold)),
+                    label: const Text('حفظ وإدراج بالمخزون الفعلي الآن', style: TextStyle(fontWeight: FontWeight.bold)),
                     onPressed: _savingStockItem ? null : _saveCurrentStockItemToDb,
                   ),
                 ),
               ],
-            ],
+            ),
           ),
+        ],
+
+        // شريط الأدوات: زر عرض جدول الأدوية + بحث + إضافة دواء جديد
+        Row(
+          children: [
+            FilledButton.icon(
+              style: FilledButton.styleFrom(
+                backgroundColor: _showMedicinesTable ? Colors.teal : Colors.cyanAccent,
+                foregroundColor: _showMedicinesTable ? Colors.white : Colors.black,
+                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 15),
+              ),
+              icon: Icon(_showMedicinesTable ? Icons.table_rows_rounded : Icons.list_alt_rounded),
+              label: Text(_showMedicinesTable ? 'جدول جميع الأدوية ($_totalMedicinesCount)' : 'عرض قائمة وجدول جميع الأدوية ($_totalMedicinesCount)'),
+              onPressed: () {
+                setState(() => _showMedicinesTable = !_showMedicinesTable);
+                if (_showMedicinesTable && _pagedMedicines.isEmpty) {
+                  _loadMedicinesPage(resetPage: true);
+                }
+              },
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: TextField(
+                controller: _medSearchCtrl,
+                style: const TextStyle(color: Colors.white),
+                onChanged: (_) => _loadMedicinesPage(resetPage: true),
+                decoration: _darkInput('ابحث في جدول الأدوية بالاسم العربي أو الإنجليزي أو العلمي أو الباركود...', Icons.search),
+              ),
+            ),
+            const SizedBox(width: 10),
+            ElevatedButton.icon(
+              style: ElevatedButton.styleFrom(
+                backgroundColor: Colors.cyanAccent,
+                foregroundColor: Colors.black,
+                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 15),
+              ),
+              icon: const Icon(Icons.add_rounded),
+              label: const Text('إضافة دواء جديد', style: TextStyle(fontWeight: FontWeight.bold)),
+              onPressed: () => _openMedicineEditor(null),
+            ),
+          ],
         ),
+        const SizedBox(height: 12),
+
+        // جدول جميع الأدوية المرقّم
+        if (_showMedicinesTable)
+          Container(
+            decoration: BoxDecoration(
+              color: const Color(0xFF1E293B),
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(color: Colors.white12),
+            ),
+            child: Column(
+              children: [
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                  decoration: const BoxDecoration(
+                    color: Color(0xFF0F2942),
+                    borderRadius: BorderRadius.vertical(top: Radius.circular(14)),
+                  ),
+                  child: const Row(
+                    children: [
+                      Expanded(flex: 3, child: Text('اسم الدواء (التجاري والعلمي)', style: TextStyle(color: Colors.cyanAccent, fontWeight: FontWeight.bold, fontSize: 12))),
+                      Expanded(flex: 2, child: Text('الشركة المصنعة', style: TextStyle(color: Colors.cyanAccent, fontWeight: FontWeight.bold, fontSize: 12))),
+                      Expanded(flex: 2, child: Text('التعبئة', style: TextStyle(color: Colors.cyanAccent, fontWeight: FontWeight.bold, fontSize: 12))),
+                      Expanded(flex: 1, child: Text('بيع الباكت', textAlign: TextAlign.center, style: TextStyle(color: Colors.cyanAccent, fontWeight: FontWeight.bold, fontSize: 12))),
+                      Expanded(flex: 1, child: Text('الباركود', textAlign: TextAlign.center, style: TextStyle(color: Colors.cyanAccent, fontWeight: FontWeight.bold, fontSize: 12))),
+                      SizedBox(width: 185, child: Text('إجراءات (اختيار / تعديل)', textAlign: TextAlign.center, style: TextStyle(color: Colors.cyanAccent, fontWeight: FontWeight.bold, fontSize: 12))),
+                    ],
+                  ),
+                ),
+                if (_loadingMedicinesTable)
+                  const Padding(
+                    padding: EdgeInsets.all(24),
+                    child: Center(child: CircularProgressIndicator(color: Colors.cyanAccent)),
+                  )
+                else if (_pagedMedicines.isEmpty)
+                  const Padding(
+                    padding: EdgeInsets.all(24),
+                    child: Text('لا توجد أدوية مطابقة للبحث.', style: TextStyle(color: Colors.grey)),
+                  )
+                else
+                  ListView.separated(
+                    shrinkWrap: true,
+                    physics: const NeverScrollableScrollPhysics(),
+                    itemCount: _pagedMedicines.length,
+                    separatorBuilder: (_, __) => const Divider(height: 1, color: Colors.white10),
+                    itemBuilder: (_, i) {
+                      final m = _pagedMedicines[i];
+                      final pricing = UnitConverter.resolvePricing(
+                        medicineType: m.medicineType,
+                        unit: m.unit,
+                        purchasePrice: m.purchasePrice,
+                        sellingPrice: m.sellingPrice,
+                        qtyPerCarton: m.qtyPerCarton,
+                        qtyPerPack: m.qtyPerPack,
+                        qtyPerStrip: m.qtyPerStrip,
+                        cartonPurchasePrice: m.cartonPurchasePrice,
+                        cartonSellingPrice: m.cartonSellingPrice,
+                        packPurchasePrice: m.packPurchasePrice,
+                        packSellingPrice: m.packSellingPrice,
+                        stripPurchasePrice: m.stripPurchasePrice,
+                        stripSellingPrice: m.stripSellingPrice,
+                      );
+                      final isChosen = _selectedMedicine?.id == m.id;
+                      final displayBarcode = (m.barcode.isEmpty || m.barcode.startsWith('CLR-')) ? '—' : m.barcode;
+
+                      return Container(
+                        color: isChosen ? Colors.cyanAccent.withValues(alpha: 0.1) : Colors.transparent,
+                        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                        child: Row(
+                          children: [
+                            Expanded(
+                              flex: 3,
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(m.nameAr, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 12.5)),
+                                  if ((m.nameEn ?? '').isNotEmpty || (m.nameScientific ?? '').isNotEmpty)
+                                    Text(
+                                      '${m.nameEn ?? ''}${(m.nameScientific ?? '').isNotEmpty ? ' • ${m.nameScientific}' : ''}',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(color: Colors.grey, fontSize: 11),
+                                    ),
+                                ],
+                              ),
+                            ),
+                            Expanded(
+                              flex: 2,
+                              child: Text(m.companyName ?? '-', maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: Colors.white70, fontSize: 12)),
+                            ),
+                            Expanded(
+                              flex: 2,
+                              child: Text(
+                                UnitConverter.describePacking(
+                                  medicineType: m.medicineType,
+                                  qtyPerCarton: m.qtyPerCarton,
+                                  qtyPerPack: m.qtyPerPack,
+                                  qtyPerStrip: m.qtyPerStrip,
+                                ).replaceFirst('التعبئة: ', ''),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(color: Colors.white70, fontSize: 11.5),
+                              ),
+                            ),
+                            Expanded(
+                              flex: 1,
+                              child: Text(
+                                UnitConverter.formatPrice(pricing.packSell ?? pricing.unitSell),
+                                textAlign: TextAlign.center,
+                                style: const TextStyle(color: Colors.greenAccent, fontWeight: FontWeight.bold, fontSize: 12),
+                              ),
+                            ),
+                            Expanded(
+                              flex: 1,
+                              child: Text(
+                                displayBarcode,
+                                textAlign: TextAlign.center,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(color: Colors.amberAccent, fontSize: 11, fontFamily: 'monospace'),
+                              ),
+                            ),
+                            SizedBox(
+                              width: 185,
+                              child: Row(
+                                mainAxisAlignment: MainAxisAlignment.center,
+                                children: [
+                                  FilledButton.tonal(
+                                    style: FilledButton.styleFrom(
+                                      backgroundColor: Colors.cyanAccent.withValues(alpha: 0.2),
+                                      foregroundColor: Colors.cyanAccent,
+                                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                                      minimumSize: Size.zero,
+                                    ),
+                                    onPressed: () => _selectMedicineForStock(m),
+                                    child: const Text('اختيار للجرد', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.bold)),
+                                  ),
+                                  const SizedBox(width: 6),
+                                  TextButton.icon(
+                                    style: TextButton.styleFrom(
+                                      foregroundColor: Colors.amberAccent,
+                                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+                                      minimumSize: Size.zero,
+                                    ),
+                                    icon: const Icon(Icons.edit_rounded, size: 15),
+                                    label: const Text('تعديل', style: TextStyle(fontSize: 11.5)),
+                                    onPressed: () => _openMedicineEditor(m),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ],
+                        ),
+                      );
+                    },
+                  ),
+                _buildPaginationBar(
+                  currentPage: safePage,
+                  totalPages: totalPages,
+                  onPrev: safePage > 0
+                      ? () {
+                          _medicinesPage = safePage - 1;
+                          _loadMedicinesPage();
+                        }
+                      : null,
+                  onNext: safePage < totalPages - 1
+                      ? () {
+                          _medicinesPage = safePage + 1;
+                          _loadMedicinesPage();
+                        }
+                      : null,
+                ),
+              ],
+            ),
+          ),
+
         const SizedBox(height: 16),
         if (_savedStockItems.isNotEmpty) ...[
           Text('الأصناف المُدرجة فعلياً في المخزون (${_savedStockItems.length} صنف):', style: const TextStyle(color: Colors.greenAccent, fontWeight: FontWeight.bold, fontSize: 13.5)),
@@ -1689,6 +2370,42 @@ class _OnboardingWizardScreenState extends ConsumerState<OnboardingWizardScreen>
           ),
         ],
       ],
+    );
+  }
+
+  Widget _buildPaginationBar({
+    required int currentPage,
+    required int totalPages,
+    required VoidCallback? onPrev,
+    required VoidCallback? onNext,
+  }) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+      decoration: const BoxDecoration(
+        color: Color(0xFF162133),
+        borderRadius: BorderRadius.vertical(bottom: Radius.circular(14)),
+      ),
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        children: [
+          OutlinedButton.icon(
+            style: OutlinedButton.styleFrom(foregroundColor: Colors.white70, side: const BorderSide(color: Colors.white24)),
+            icon: const Icon(Icons.chevron_right_rounded, size: 18),
+            label: const Text('الصفحة السابقة'),
+            onPressed: onPrev,
+          ),
+          Text(
+            'صفحة ${currentPage + 1} من $totalPages',
+            style: const TextStyle(color: Colors.cyanAccent, fontWeight: FontWeight.bold, fontSize: 12.5),
+          ),
+          OutlinedButton.icon(
+            style: OutlinedButton.styleFrom(foregroundColor: Colors.white70, side: const BorderSide(color: Colors.white24)),
+            icon: const Icon(Icons.chevron_left_rounded, size: 18),
+            label: const Text('الصفحة التالية'),
+            onPressed: onNext,
+          ),
+        ],
+      ),
     );
   }
 
@@ -1816,7 +2533,6 @@ class _OnboardingWizardScreenState extends ConsumerState<OnboardingWizardScreen>
           else
             const SizedBox(width: 90),
 
-          // زر تخطي ظاهر في جميع الواجهات (1 حتى 7)
           if (!isLastStep)
             TextButton.icon(
               style: TextButton.styleFrom(foregroundColor: Colors.amberAccent),
