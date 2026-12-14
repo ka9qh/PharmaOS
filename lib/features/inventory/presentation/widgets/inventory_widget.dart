@@ -169,7 +169,7 @@ class StockCard extends StatelessWidget {
                           border: Border.all(color: stock.isLow ? Colors.red.shade200 : Colors.blue.shade200),
                         ),
                         child: Text(
-                          'الكمية الحالية: $detailedQty (${stock.totalQuantity})',
+                          'الكمية الحالية: $detailedQty',
                           style: TextStyle(
                             fontSize: 12,
                             fontWeight: FontWeight.bold,

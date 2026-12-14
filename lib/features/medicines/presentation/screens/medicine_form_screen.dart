@@ -1334,24 +1334,15 @@ class _MedicineFormScreenState extends ConsumerState<MedicineFormScreen> {
                           color: Colors.blue.shade50,
                           borderRadius: BorderRadius.circular(8),
                         ),
-                        child: Row(
-                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                          children: [
-                            Text(
-                              'الرصيد الفعلي المعروض بالمخزون: ${UnitConverter.formatQuantity(
-                                totalPills: _userEditedStockQty ? _computedStockTotal : widget.stockContext!.totalQuantity,
-                                qtyPerCarton: _qtyPerCartonOrNull(),
-                                qtyPerPack: _qtyPerPack(),
-                                qtyPerStrip: _qtyPerStrip(),
-                                medicineType: _medicineType,
-                              )}',
-                              style: TextStyle(fontWeight: FontWeight.bold, color: Colors.blue.shade900),
-                            ),
-                            Text(
-                              'الإجمالي: ${_userEditedStockQty ? _computedStockTotal : widget.stockContext!.totalQuantity} ${_unitController.text}',
-                              style: TextStyle(fontWeight: FontWeight.bold, color: Colors.indigo.shade800),
-                            ),
-                          ],
+                        child: Text(
+                          'الرصيد الفعلي المعروض بالمخزون: ${UnitConverter.formatQuantity(
+                            totalPills: _userEditedStockQty ? _computedStockTotal : widget.stockContext!.totalQuantity,
+                            qtyPerCarton: _qtyPerCartonOrNull(),
+                            qtyPerPack: _qtyPerPack(),
+                            qtyPerStrip: _qtyPerStrip(),
+                            medicineType: _medicineType,
+                          )}',
+                          style: TextStyle(fontWeight: FontWeight.bold, color: Colors.blue.shade900),
                         ),
                       ),
                       const SizedBox(height: 14),

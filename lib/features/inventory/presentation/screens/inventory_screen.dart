@@ -560,7 +560,7 @@ class _InventoryScreenState extends ConsumerState<InventoryScreen> {
                                   borderRadius: BorderRadius.circular(6),
                                 ),
                                 child: Text(
-                                  '$detailedQty (${stock.totalQuantity})',
+                                  detailedQty,
                                   style: TextStyle(
                                     fontWeight: FontWeight.bold,
                                     fontSize: 12,
