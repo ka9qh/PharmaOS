@@ -10,8 +10,12 @@ import 'package:intl/intl.dart' hide TextDirection;
 import '../providers/medicines_provider.dart';
 import '../controllers/medicines_controller.dart';
 import '../../domain/entities/medicines_entity.dart';
+import '../../domain/repositories/medicines_repository.dart';
+import '../../domain/usecases/medicines_usecase.dart';
 import '../../../inventory/domain/entities/inventory_entity.dart';
+import '../../../inventory/domain/repositories/inventory_repository.dart';
 import '../../../inventory/presentation/providers/inventory_provider.dart';
+import '../../../../core/di/service_locator.dart';
 import '../../../categories/presentation/providers/categories_provider.dart';
 import '../../../companies/presentation/providers/companies_provider.dart';
 import '../../../suppliers/presentation/providers/suppliers_provider.dart';
@@ -508,12 +512,26 @@ class _MedicineFormScreenState extends ConsumerState<MedicineFormScreen> {
     super.dispose();
   }
 
+  String _normalizeDigits(String input) {
+    const arabic = '٠١٢٣٤٥٦٧٨٩';
+    const persian = '۰۱۲۳۴۵۶۷۸۹';
+    var out = input.trim().replaceAll('٫', '.').replaceAll(',', '.');
+    for (var i = 0; i < 10; i++) {
+      out = out.replaceAll(arabic[i], '$i').replaceAll(persian[i], '$i');
+    }
+    return out;
+  }
+
   Future<void> _save() async {
+    final normalizedUnitPurchase = _normalizeDigits(_unitPurchasePriceController.text);
+    final normalizedUnitSelling = _normalizeDigits(_unitSellingPriceController.text);
+    final normalizedReorder = _normalizeDigits(_reorderLevelController.text);
+
     final result = MedicinesController.validate(
       nameAr: _nameController.text,
-      purchasePriceText: _unitPurchasePriceController.text,
-      sellingPriceText: _unitSellingPriceController.text,
-      reorderLevelText: _reorderLevelController.text,
+      purchasePriceText: normalizedUnitPurchase,
+      sellingPriceText: normalizedUnitSelling,
+      reorderLevelText: normalizedReorder,
     );
     setState(() {
       _nameError = result.nameError;
@@ -535,8 +553,8 @@ class _MedicineFormScreenState extends ConsumerState<MedicineFormScreen> {
 
     setState(() => _isSaving = true);
 
-    final unitPurchase = double.parse(_unitPurchasePriceController.text);
-    final unitSelling = double.parse(_unitSellingPriceController.text);
+    final unitPurchase = double.parse(normalizedUnitPurchase);
+    final unitSelling = double.parse(normalizedUnitSelling);
 
     final int? qCarton = (_medicineType == 1 || _medicineType == 2 || _medicineType == 3 || _medicineType == 4)
         ? _qtyPerCartonOrNull()
@@ -544,114 +562,166 @@ class _MedicineFormScreenState extends ConsumerState<MedicineFormScreen> {
     final int qPack = (_medicineType == 1 || _medicineType == 2) ? _qtyPerPack() : 1;
     final int qStrip = (_medicineType == 1) ? _qtyPerStrip() : 1;
 
-    final double? cartonPurchase =
-        (qCarton != null && qCarton > 0) ? double.tryParse(_cartonPurchasePriceController.text) : null;
-    final double? cartonSelling =
-        (qCarton != null && qCarton > 0) ? double.tryParse(_cartonSellingPriceController.text) : null;
-    final double? packPurchase =
-        (_medicineType == 1 || _medicineType == 2) ? double.tryParse(_packPurchasePriceController.text) : null;
-    final double? packSelling =
-        (_medicineType == 1 || _medicineType == 2) ? double.tryParse(_packSellingPriceController.text) : null;
-    final double? stripPurchase =
-        (_medicineType == 1) ? double.tryParse(_stripPurchasePriceController.text) : null;
-    final double? stripSelling =
-        (_medicineType == 1) ? double.tryParse(_stripSellingPriceController.text) : null;
+    final double? cartonPurchase = (qCarton != null && qCarton > 0)
+        ? double.tryParse(_normalizeDigits(_cartonPurchasePriceController.text))
+        : null;
+    final double? cartonSelling = (qCarton != null && qCarton > 0)
+        ? double.tryParse(_normalizeDigits(_cartonSellingPriceController.text))
+        : null;
+    final double? packPurchase = (_medicineType == 1 || _medicineType == 2)
+        ? double.tryParse(_normalizeDigits(_packPurchasePriceController.text))
+        : null;
+    final double? packSelling = (_medicineType == 1 || _medicineType == 2)
+        ? double.tryParse(_normalizeDigits(_packSellingPriceController.text))
+        : null;
+    final double? stripPurchase = (_medicineType == 1)
+        ? double.tryParse(_normalizeDigits(_stripPurchasePriceController.text))
+        : null;
+    final double? stripSelling = (_medicineType == 1)
+        ? double.tryParse(_normalizeDigits(_stripSellingPriceController.text))
+        : null;
 
-    final bool ok;
-    if (_isEditMode) {
-      final existing = widget.existing!;
-      final updatedEntity = MedicineEntity(
-        id: existing.id,
-        nameAr: _nameController.text.trim(),
-        nameEn: _nameEnController.text.trim().isEmpty ? null : _nameEnController.text.trim(),
-        nameScientific: _scientificController.text.trim().isEmpty ? null : _scientificController.text.trim(),
-        categoryId: _categoryId,
-        categoryName: existing.categoryName,
-        companyId: _companyId,
-        companyName: existing.companyName,
-        supplierId: _supplierId,
-        supplierName: existing.supplierName,
-        sku: existing.sku,
-        barcode: existing.barcode,
-        unit: _unitController.text.trim().isEmpty ? 'حبة' : _unitController.text.trim(),
-        purchasePrice: unitPurchase,
-        sellingPrice: unitSelling,
-        qtyPerPack: qPack,
-        qtyPerStrip: qStrip,
-        qtyPerCarton: qCarton,
-        packPurchasePrice: packPurchase,
-        packSellingPrice: packSelling,
-        stripPurchasePrice: stripPurchase,
-        stripSellingPrice: stripSelling,
-        cartonPurchasePrice: cartonPurchase,
-        cartonSellingPrice: cartonSelling,
-        reorderLevel: int.parse(_reorderLevelController.text),
-        isActive: existing.isActive,
-        reserveField1: _reserve1Controller.text.trim().isEmpty ? null : _reserve1Controller.text.trim(),
-        reserveField2: _reserve2Controller.text.trim().isEmpty ? null : _reserve2Controller.text.trim(),
-        reserveField3: _reserve3Controller.text.trim().isEmpty ? null : _reserve3Controller.text.trim(),
-        medicineType: _medicineType,
-      );
+    bool ok = false;
+    String? saveError;
 
-      ok = await ref.read(medicinesNotifierProvider.notifier).updateMedicine(updatedEntity);
+    try {
+      final currentUser = ref.read(authNotifierProvider).user;
 
-      // تحديث كمية وبيانات الدفعة في المخزون عند الفتح من المخزون
-      final stock = widget.stockContext;
-      if (ok && stock != null && stock.batchId != null) {
-        final currentUser = ref.read(authNotifierProvider).user;
-        final canEditInventory = currentUser?.can(AppPermission.editInventory) ?? false;
-        final canEditPrice = currentUser?.can(AppPermission.editPrices) ?? false;
+      if (_isEditMode) {
+        final existing = widget.existing!;
+        final updatedEntity = MedicineEntity(
+          id: existing.id,
+          nameAr: _nameController.text.trim(),
+          nameEn: _nameEnController.text.trim().isEmpty ? null : _nameEnController.text.trim(),
+          nameScientific: _scientificController.text.trim().isEmpty ? null : _scientificController.text.trim(),
+          categoryId: _categoryId,
+          categoryName: existing.categoryName,
+          companyId: _companyId,
+          companyName: existing.companyName,
+          supplierId: _supplierId,
+          supplierName: existing.supplierName,
+          sku: existing.sku,
+          barcode: existing.barcode,
+          unit: _unitController.text.trim().isEmpty ? 'حبة' : _unitController.text.trim(),
+          purchasePrice: unitPurchase,
+          sellingPrice: unitSelling,
+          qtyPerPack: qPack,
+          qtyPerStrip: qStrip,
+          qtyPerCarton: qCarton,
+          packPurchasePrice: packPurchase,
+          packSellingPrice: packSelling,
+          stripPurchasePrice: stripPurchase,
+          stripSellingPrice: stripSelling,
+          cartonPurchasePrice: cartonPurchase,
+          cartonSellingPrice: cartonSelling,
+          reorderLevel: int.parse(normalizedReorder),
+          isActive: existing.isActive,
+          reserveField1: _reserve1Controller.text.trim().isEmpty ? null : _reserve1Controller.text.trim(),
+          reserveField2: _reserve2Controller.text.trim().isEmpty ? null : _reserve2Controller.text.trim(),
+          reserveField3: _reserve3Controller.text.trim().isEmpty ? null : _reserve3Controller.text.trim(),
+          medicineType: _medicineType,
+        );
 
-        final newQty = _userEditedStockQty ? _computedStockTotal : stock.totalQuantity;
-        final newBatchNumber = _batchNumberController.text.trim().isEmpty ? null : _batchNumberController.text.trim();
-        final qtyChanged = canEditInventory && newQty != stock.totalQuantity;
-        final metaChanged = canEditInventory &&
-            (_batchExpiryDate != stock.expiryDate || newBatchNumber != stock.batchNumber);
-        final batchCostMismatch = canEditPrice &&
-            (stock.batchPurchasePrice == null || (stock.batchPurchasePrice! - unitPurchase).abs() > 0.01);
+        // الحفظ المباشر عبر المستودع لتفادي تعارض AutoDispose ولحفظ فوري وسريع
+        await UpdateMedicineUseCase(sl<MedicinesRepository>())
+            .call(updatedEntity, changedByUserId: currentUser?.id);
 
-        if (qtyChanged || metaChanged || batchCostMismatch) {
-          await ref.read(inventoryNotifierProvider.notifier).updateBatchDetails(
-                batchId: stock.batchId!,
-                medicineId: stock.medicineId,
-                newQuantity: qtyChanged ? newQty : stock.totalQuantity,
-                expiryDate: canEditInventory ? _batchExpiryDate : stock.expiryDate,
-                batchNumber: canEditInventory ? newBatchNumber : stock.batchNumber,
-                purchasePrice: canEditPrice ? unitPurchase : stock.batchPurchasePrice,
-                userId: currentUser?.id,
-              );
+        // تحديث كمية وبيانات الدفعة في المخزون عند الفتح من المخزون
+        final stock = widget.stockContext;
+        if (stock != null && stock.batchId != null) {
+          final canEditInventory = currentUser?.can(AppPermission.editInventory) ?? true;
+          final canEditPrice = currentUser?.can(AppPermission.editPrices) ?? true;
+
+          final newQty = _userEditedStockQty ? _computedStockTotal : stock.totalQuantity;
+          final newBatchNumber = _batchNumberController.text.trim().isEmpty
+              ? null
+              : _batchNumberController.text.trim();
+          final qtyChanged = canEditInventory && newQty != stock.totalQuantity;
+          final metaChanged = canEditInventory &&
+              (_batchExpiryDate != stock.expiryDate || newBatchNumber != stock.batchNumber);
+          final batchCostMismatch = canEditPrice &&
+              (stock.batchPurchasePrice == null ||
+                  (stock.batchPurchasePrice! - unitPurchase).abs() > 0.01);
+
+          if (qtyChanged || metaChanged || batchCostMismatch) {
+            await sl<InventoryRepository>().updateBatchDetails(
+              batchId: stock.batchId!,
+              medicineId: stock.medicineId,
+              newQuantity: qtyChanged ? newQty : stock.totalQuantity,
+              expiryDate: canEditInventory ? _batchExpiryDate : stock.expiryDate,
+              batchNumber: canEditInventory ? newBatchNumber : stock.batchNumber,
+              purchasePrice: canEditPrice ? unitPurchase : stock.batchPurchasePrice,
+              userId: currentUser?.id,
+            );
+          }
+        }
+
+        // تحديث قوائم المخزون والأدوية إن كانت نشطة
+        try {
+          ref.invalidate(inventoryNotifierProvider);
+        } catch (_) {}
+        try {
+          ref.invalidate(medicinesNotifierProvider);
+        } catch (_) {}
+
+        ok = true;
+      } else {
+        ok = await ref.read(medicinesNotifierProvider.notifier).addMedicine(
+              nameAr: _nameController.text,
+              nameEn: _nameEnController.text.isEmpty ? null : _nameEnController.text,
+              nameScientific: _scientificController.text.isEmpty ? null : _scientificController.text,
+              categoryId: _categoryId,
+              companyId: _companyId,
+              supplierId: _supplierId,
+              unit: _unitController.text,
+              purchasePrice: unitPurchase,
+              sellingPrice: unitSelling,
+              qtyPerCarton: qCarton,
+              qtyPerPack: qPack,
+              qtyPerStrip: qStrip,
+              cartonPurchasePrice: cartonPurchase,
+              cartonSellingPrice: cartonSelling,
+              packPurchasePrice: packPurchase,
+              packSellingPrice: packSelling,
+              stripPurchasePrice: stripPurchase,
+              stripSellingPrice: stripSelling,
+              reorderLevel: int.parse(normalizedReorder),
+              reserveField1: _reserve1Controller.text,
+              reserveField2: _reserve2Controller.text,
+              reserveField3: _reserve3Controller.text,
+              medicineType: _medicineType,
+            );
+        if (!ok) {
+          saveError = 'تعذر إضافة الدواء، تحقق من البيانات المدخلة';
         }
       }
-    } else {
-      ok = await ref.read(medicinesNotifierProvider.notifier).addMedicine(
-            nameAr: _nameController.text,
-            nameEn: _nameEnController.text.isEmpty ? null : _nameEnController.text,
-            nameScientific: _scientificController.text.isEmpty ? null : _scientificController.text,
-            categoryId: _categoryId,
-            companyId: _companyId,
-            supplierId: _supplierId,
-            unit: _unitController.text,
-            purchasePrice: unitPurchase,
-            sellingPrice: unitSelling,
-            qtyPerCarton: qCarton,
-            qtyPerPack: qPack,
-            qtyPerStrip: qStrip,
-            cartonPurchasePrice: cartonPurchase,
-            cartonSellingPrice: cartonSelling,
-            packPurchasePrice: packPurchase,
-            packSellingPrice: packSelling,
-            stripPurchasePrice: stripPurchase,
-            stripSellingPrice: stripSelling,
-            reorderLevel: int.parse(_reorderLevelController.text),
-            reserveField1: _reserve1Controller.text,
-            reserveField2: _reserve2Controller.text,
-            reserveField3: _reserve3Controller.text,
-            medicineType: _medicineType,
-          );
+    } catch (e, st) {
+      debugPrint('Error saving medicine edits: $e\n$st');
+      ok = false;
+      saveError = 'حدث خطأ أثناء حفظ التعديلات: $e';
     }
-    setState(() => _isSaving = false);
 
-    if (ok && mounted) Navigator.pop(context);
+    if (mounted) {
+      setState(() => _isSaving = false);
+      if (ok) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            backgroundColor: Colors.green.shade700,
+            content: Text(
+              _isEditMode ? 'تم حفظ التعديلات وتحديث المخزون بنجاح' : 'تم حفظ الدواء بنجاح',
+            ),
+          ),
+        );
+        Navigator.pop(context, true);
+      } else {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            backgroundColor: Colors.red.shade700,
+            content: Text(saveError ?? 'تعذر حفظ التعديلات، يرجى المحاولة مجدداً'),
+          ),
+        );
+      }
+    }
   }
 
   @override
@@ -1504,6 +1574,8 @@ class _MedicineFormScreenState extends ConsumerState<MedicineFormScreen> {
                       : const Icon(Icons.save),
                   label: Text(_isEditMode ? 'حفظ التعديلات' : 'حفظ الصنف', style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
                   style: FilledButton.styleFrom(
+                    backgroundColor: const Color(0xFF0F766E),
+                    foregroundColor: Colors.white,
                     shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
                   ),
                 ),

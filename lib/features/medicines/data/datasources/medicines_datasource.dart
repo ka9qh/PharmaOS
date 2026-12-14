@@ -79,9 +79,36 @@ class MedicinesDataSourceImpl implements MedicinesDataSource {
     return (_db.select(_db.medicines)..where((m) => m.id.equals(id))).getSingleOrNull();
   }
 
+  /// إعادة بناء فهرس البحث FTS5 تلقائياً في حال حدوث عدم تزامن (SQLITE_CORRUPT_VTAB)
+  Future<void> _rebuildFtsIndexSafely() async {
+    try {
+      await _db.customStatement("INSERT INTO medicines_fts(medicines_fts) VALUES('rebuild')");
+    } catch (_) {
+      // تجاهل إذا لم يكن جدول FTS5 موجوداً
+    }
+  }
+
+  bool _isFtsCorruptionError(Object error) {
+    final msg = error.toString().toLowerCase();
+    return msg.contains('malformed') ||
+        msg.contains('medicines_fts') ||
+        msg.contains('corrupt') ||
+        msg.contains('vtab');
+  }
+
   @override
   Future<MedicineRow> create(MedicinesCompanion companion) async {
-    final id = await _db.into(_db.medicines).insert(companion);
+    int id;
+    try {
+      id = await _db.into(_db.medicines).insert(companion);
+    } catch (e) {
+      if (_isFtsCorruptionError(e)) {
+        await _rebuildFtsIndexSafely();
+        id = await _db.into(_db.medicines).insert(companion);
+      } else {
+        rethrow;
+      }
+    }
     CloudSyncService.scheduleSync(reason: 'medicine_create_$id');
     return (_db.select(_db.medicines)..where((m) => m.id.equals(id)))
         .getSingle();
@@ -89,59 +116,92 @@ class MedicinesDataSourceImpl implements MedicinesDataSource {
 
   @override
   Future<void> update(int id, MedicinesCompanion companion) async {
-    await (_db.update(_db.medicines)..where((m) => m.id.equals(id)))
-        .write(companion);
+    try {
+      await (_db.update(_db.medicines)..where((m) => m.id.equals(id)))
+          .write(companion);
+    } catch (e) {
+      if (_isFtsCorruptionError(e)) {
+        await _rebuildFtsIndexSafely();
+        await (_db.update(_db.medicines)..where((m) => m.id.equals(id)))
+            .write(companion);
+      } else {
+        rethrow;
+      }
+    }
     CloudSyncService.scheduleSync(reason: 'medicine_update_$id');
   }
 
   @override
   Future<void> updateBarcode(int medicineId, String newBarcode, {bool forceOverride = false}) async {
-    final trimmed = newBarcode.trim();
-    await _db.transaction(() async {
-      if (trimmed.isEmpty) {
-        final cleared = 'CLR-$medicineId-${DateTime.now().microsecondsSinceEpoch}';
-        await (_db.update(_db.medicines)..where((m) => m.id.equals(medicineId)))
-            .write(MedicinesCompanion(
-              barcode: Value(cleared),
-              updatedAt: Value(DateTime.now()),
-            ));
-        return;
-      }
-
-      // التحقق من وجود الباركود في أي صنف آخر (بما في ذلك المؤرشف لتفادي خطأ UNIQUE)
-      final conflicts = await (_db.select(_db.medicines)
-            ..where((m) => m.barcode.equals(trimmed) & m.id.equals(medicineId).not()))
-          .get();
-
-      if (conflicts.isNotEmpty) {
-        final activeConflicts = conflicts.where((c) => c.isActive).toList();
-        if (!forceOverride && activeConflicts.isNotEmpty) {
-          throw Exception('الباركود مربوط بالفعل بصنف آخر');
-        }
-        // تفريغ الباركود بقيم فريدة آمنة لا تتعارض مع قيد UNIQUE
-        for (final other in conflicts) {
-          final fallbackCode = 'CLR-${other.id}-${DateTime.now().microsecondsSinceEpoch}';
-          await (_db.update(_db.medicines)..where((m) => m.id.equals(other.id)))
+    Future<void> doUpdate() async {
+      final trimmed = newBarcode.trim();
+      await _db.transaction(() async {
+        if (trimmed.isEmpty) {
+          final cleared = 'CLR-$medicineId-${DateTime.now().microsecondsSinceEpoch}';
+          await (_db.update(_db.medicines)..where((m) => m.id.equals(medicineId)))
               .write(MedicinesCompanion(
-                barcode: Value(fallbackCode),
+                barcode: Value(cleared),
                 updatedAt: Value(DateTime.now()),
               ));
+          return;
         }
-      }
 
-      await (_db.update(_db.medicines)..where((m) => m.id.equals(medicineId)))
-          .write(MedicinesCompanion(
-            barcode: Value(trimmed),
-            updatedAt: Value(DateTime.now()),
-          ));
-    });
+        // التحقق من وجود الباركود في أي صنف آخر (بما في ذلك المؤرشف لتفادي خطأ UNIQUE)
+        final conflicts = await (_db.select(_db.medicines)
+              ..where((m) => m.barcode.equals(trimmed) & m.id.equals(medicineId).not()))
+            .get();
+
+        if (conflicts.isNotEmpty) {
+          final activeConflicts = conflicts.where((c) => c.isActive).toList();
+          if (!forceOverride && activeConflicts.isNotEmpty) {
+            throw Exception('الباركود مربوط بالفعل بصنف آخر');
+          }
+          // تفريغ الباركود بقيم فريدة آمنة لا تتعارض مع قيد UNIQUE
+          for (final other in conflicts) {
+            final fallbackCode = 'CLR-${other.id}-${DateTime.now().microsecondsSinceEpoch}';
+            await (_db.update(_db.medicines)..where((m) => m.id.equals(other.id)))
+                .write(MedicinesCompanion(
+                  barcode: Value(fallbackCode),
+                  updatedAt: Value(DateTime.now()),
+                ));
+          }
+        }
+
+        await (_db.update(_db.medicines)..where((m) => m.id.equals(medicineId)))
+            .write(MedicinesCompanion(
+              barcode: Value(trimmed),
+              updatedAt: Value(DateTime.now()),
+            ));
+      });
+    }
+
+    try {
+      await doUpdate();
+    } catch (e) {
+      if (_isFtsCorruptionError(e)) {
+        await _rebuildFtsIndexSafely();
+        await doUpdate();
+      } else {
+        rethrow;
+      }
+    }
     CloudSyncService.scheduleSync(reason: 'medicine_barcode_$medicineId');
   }
 
   @override
   Future<void> archive(int id) async {
-    await (_db.update(_db.medicines)..where((m) => m.id.equals(id)))
-        .write(const MedicinesCompanion(isActive: Value(false)));
+    try {
+      await (_db.update(_db.medicines)..where((m) => m.id.equals(id)))
+          .write(const MedicinesCompanion(isActive: Value(false)));
+    } catch (e) {
+      if (_isFtsCorruptionError(e)) {
+        await _rebuildFtsIndexSafely();
+        await (_db.update(_db.medicines)..where((m) => m.id.equals(id)))
+            .write(const MedicinesCompanion(isActive: Value(false)));
+      } else {
+        rethrow;
+      }
+    }
     CloudSyncService.scheduleSync(reason: 'medicine_archive_$id');
   }
 

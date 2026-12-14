@@ -125,10 +125,15 @@ class MedicinesNotifier extends AutoDisposeNotifier<MedicinesState> {
       final currentUserId = ref.read(authNotifierProvider).user?.id;
       await UpdateMedicineUseCase(sl<MedicinesRepository>())
           .call(medicine, changedByUserId: currentUserId);
-      await loadAll();
+      try {
+        await loadAll();
+      } catch (_) {}
       return true;
-    } catch (e) {
-      state = state.copyWith(errorMessage: 'تعذر حفظ التعديلات، تحقق من البيانات المدخلة');
+    } catch (e, st) {
+      debugPrint('Error in MedicinesNotifier.updateMedicine: $e\n$st');
+      try {
+        state = state.copyWith(errorMessage: 'تعذر حفظ التعديلات: $e');
+      } catch (_) {}
       return false;
     }
   }
