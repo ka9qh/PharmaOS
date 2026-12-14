@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:go_router/go_router.dart';
 import '../../../../core/di/service_locator.dart';
 import '../../../../core/services/license_service.dart';
@@ -18,6 +19,41 @@ class _ActivationScreenState extends State<ActivationScreen> {
   bool _isLoading = false;
   String _errorMsg = '';
   bool _isMultiBranch = false;
+  String? _deviceCode;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadDeviceCode();
+  }
+
+  @override
+  void dispose() {
+    _licenseCtrl.dispose();
+    _branchCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _loadDeviceCode() async {
+    try {
+      final code = await LicenseService.getDeviceCode();
+      if (mounted) setState(() => _deviceCode = code);
+    } catch (_) {
+      if (mounted) setState(() => _deviceCode = 'تعذر قراءة رمز الجهاز');
+    }
+  }
+
+  void _copyDeviceCode() {
+    final code = _deviceCode;
+    if (code == null || code.isEmpty) return;
+    Clipboard.setData(ClipboardData(text: code));
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        content: Text('تم نسخ رمز الجهاز ✓ أرسله للمطور لاستلام رمز التفعيل'),
+        backgroundColor: Colors.green,
+      ),
+    );
+  }
 
   Future<void> _activate() async {
     final license = _licenseCtrl.text.trim();
@@ -27,7 +63,7 @@ class _ActivationScreenState extends State<ActivationScreen> {
       setState(() => _errorMsg = 'الرجاء إدخال رمز التفعيل الخاص بالصيدلية');
       return;
     }
-    
+
     if (_isMultiBranch && branch.isEmpty) {
       setState(() => _errorMsg = 'الرجاء إدخال رمز تفعيل الفرع');
       return;
@@ -38,14 +74,14 @@ class _ActivationScreenState extends State<ActivationScreen> {
       _errorMsg = '';
     });
 
-    final success = await LicenseService.activateLicense(
+    final result = await LicenseService.activateLicense(
       licenseKey: license,
       branchActivationKey: _isMultiBranch ? branch : null,
     );
 
     if (!mounted) return;
 
-    if (success) {
+    if (result.ok) {
       // مزامنة اسم الصيدلية المفعل في إعدادات الفواتير المحلية
       try {
         final cfg = await LicenseService.getTenantConfig();
@@ -56,107 +92,180 @@ class _ActivationScreenState extends State<ActivationScreen> {
         );
       } catch (_) {}
       if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(result.message), backgroundColor: Colors.green),
+      );
       context.go('/login');
     } else {
       setState(() {
         _isLoading = false;
-        _errorMsg = 'رمز التفعيل غير صحيح، أو الحساب موقوف، يرجى مراجعة الدعم الفني.';
+        _errorMsg = result.message;
       });
     }
   }
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      backgroundColor: AppColors.background,
-      body: Center(
-        child: Container(
-          width: 500,
-          padding: const EdgeInsets.all(40),
-          decoration: BoxDecoration(
-            color: Colors.white,
-            borderRadius: BorderRadius.circular(16),
-            boxShadow: [
-              BoxShadow(
-                color: Colors.black.withOpacity(0.05),
-                blurRadius: 20,
-                offset: const Offset(0, 10),
-              ),
-            ],
-          ),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              const Icon(Icons.security, size: 60, color: AppColors.primary),
-              const SizedBox(height: 20),
-              const Text(
-                'تفعيل النظام',
-                textAlign: TextAlign.center,
-                style: TextStyle(
-                  fontSize: 24,
-                  fontWeight: FontWeight.bold,
-                  color: AppColors.textPrimary,
-                ),
-              ),
-              const SizedBox(height: 10),
-              const Text(
-                'الرجاء إدخال رمز التفعيل الخاص بك للبدء باستخدام النظام',
-                textAlign: TextAlign.center,
-                style: TextStyle(color: AppColors.textSecondary),
-              ),
-              const SizedBox(height: 30),
-              TextField(
-                controller: _licenseCtrl,
-                decoration: const InputDecoration(
-                  labelText: 'رمز تفعيل الصيدلية',
-                  border: OutlineInputBorder(),
-                  prefixIcon: Icon(Icons.vpn_key),
-                ),
-              ),
-              const SizedBox(height: 15),
-              Row(
-                children: [
-                  Checkbox(
-                    value: _isMultiBranch,
-                    onChanged: (val) {
-                      setState(() => _isMultiBranch = val ?? false);
-                    },
+    return Directionality(
+      textDirection: TextDirection.rtl,
+      child: Scaffold(
+        backgroundColor: AppColors.background,
+        body: Center(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.symmetric(vertical: 24),
+            child: Container(
+              width: 520,
+              padding: const EdgeInsets.all(36),
+              decoration: BoxDecoration(
+                color: Colors.white,
+                borderRadius: BorderRadius.circular(16),
+                boxShadow: [
+                  BoxShadow(
+                    color: Colors.black.withValues(alpha: 0.05),
+                    blurRadius: 20,
+                    offset: const Offset(0, 10),
                   ),
-                  const Text('تفعيل كفرع تابع (Multi-Branch)'),
                 ],
               ),
-              if (_isMultiBranch) ...[
-                const SizedBox(height: 15),
-                TextField(
-                  controller: _branchCtrl,
-                  decoration: const InputDecoration(
-                    labelText: 'رمز تفعيل الفرع',
-                    border: OutlineInputBorder(),
-                    prefixIcon: Icon(Icons.store),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  const Icon(Icons.security, size: 56, color: AppColors.primary),
+                  const SizedBox(height: 16),
+                  const Text(
+                    'تفعيل النظام',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      fontSize: 24,
+                      fontWeight: FontWeight.bold,
+                      color: AppColors.textPrimary,
+                    ),
                   ),
-                ),
-              ],
-              if (_errorMsg.isNotEmpty) ...[
-                const SizedBox(height: 20),
-                Text(
-                  _errorMsg,
-                  textAlign: TextAlign.center,
-                  style: const TextStyle(color: Colors.red, fontWeight: FontWeight.bold),
-                ),
-              ],
-              const SizedBox(height: 30),
-              ElevatedButton(
-                onPressed: _isLoading ? null : _activate,
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: AppColors.primary,
-                  padding: const EdgeInsets.symmetric(vertical: 16),
-                ),
-                child: _isLoading
-                    ? const CircularProgressIndicator(color: Colors.white)
-                    : const Text('تفعيل وتأكيد', style: TextStyle(fontSize: 16, color: Colors.white)),
+                  const SizedBox(height: 8),
+                  const Text(
+                    'أرسل رمز الجهاز للمطور، ثم أدخل رمز التفعيل الذي تستلمه',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(color: AppColors.textSecondary),
+                  ),
+                  const SizedBox(height: 24),
+
+                  // الخطوة 1: رمز الجهاز
+                  const Text(
+                    '1. رمز هذا الجهاز',
+                    style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+                  ),
+                  const SizedBox(height: 8),
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                    decoration: BoxDecoration(
+                      color: Colors.blue.shade50,
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(color: Colors.blue.shade200),
+                    ),
+                    child: Row(
+                      children: [
+                        const Icon(Icons.computer, color: AppColors.primary, size: 20),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: _deviceCode == null
+                              ? const Padding(
+                                  padding: EdgeInsets.symmetric(vertical: 10),
+                                  child: LinearProgressIndicator(),
+                                )
+                              : Directionality(
+                                  textDirection: TextDirection.ltr,
+                                  child: SelectableText(
+                                    _deviceCode!,
+                                    style: const TextStyle(
+                                      fontFamily: 'monospace',
+                                      fontWeight: FontWeight.bold,
+                                      fontSize: 13,
+                                      color: Color(0xFF0D47A1),
+                                    ),
+                                  ),
+                                ),
+                        ),
+                        TextButton.icon(
+                          onPressed: _deviceCode == null ? null : _copyDeviceCode,
+                          icon: const Icon(Icons.copy, size: 18),
+                          label: const Text('نسخ'),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 22),
+
+                  // الخطوة 2: رمز التفعيل
+                  const Text(
+                    '2. رمز التفعيل المستلم من المطور',
+                    style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+                  ),
+                  const SizedBox(height: 8),
+                  TextField(
+                    controller: _licenseCtrl,
+                    textDirection: TextDirection.ltr,
+                    decoration: const InputDecoration(
+                      labelText: 'رمز تفعيل الصيدلية',
+                      border: OutlineInputBorder(),
+                      prefixIcon: Icon(Icons.vpn_key),
+                    ),
+                    onSubmitted: (_) => _isLoading ? null : _activate(),
+                  ),
+                  const SizedBox(height: 10),
+                  Row(
+                    children: [
+                      Checkbox(
+                        value: _isMultiBranch,
+                        onChanged: (val) => setState(() => _isMultiBranch = val ?? false),
+                      ),
+                      const Text('تفعيل كفرع تابع (Multi-Branch)'),
+                    ],
+                  ),
+                  if (_isMultiBranch) ...[
+                    const SizedBox(height: 10),
+                    TextField(
+                      controller: _branchCtrl,
+                      textDirection: TextDirection.ltr,
+                      decoration: const InputDecoration(
+                        labelText: 'رمز تفعيل الفرع',
+                        border: OutlineInputBorder(),
+                        prefixIcon: Icon(Icons.store),
+                      ),
+                    ),
+                  ],
+                  if (_errorMsg.isNotEmpty) ...[
+                    const SizedBox(height: 16),
+                    Text(
+                      _errorMsg,
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(color: Colors.red, fontWeight: FontWeight.bold),
+                    ),
+                  ],
+                  const SizedBox(height: 24),
+                  ElevatedButton(
+                    onPressed: _isLoading ? null : _activate,
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: AppColors.primary,
+                      padding: const EdgeInsets.symmetric(vertical: 16),
+                    ),
+                    child: _isLoading
+                        ? const SizedBox(
+                            width: 22,
+                            height: 22,
+                            child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2.4),
+                          )
+                        : const Text('تفعيل وتأكيد', style: TextStyle(fontSize: 16, color: Colors.white)),
+                  ),
+                  const SizedBox(height: 16),
+                  const Text(
+                    'للدعم الفني والتفعيل: م/عباد السويدي  +967776065503',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(color: Colors.grey, fontSize: 12),
+                  ),
+                ],
               ),
-            ],
+            ),
           ),
         ),
       ),

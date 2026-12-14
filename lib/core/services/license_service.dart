@@ -6,6 +6,7 @@ import 'package:crypto/crypto.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:http/http.dart' as http;
 import '../models/tenant_config.dart';
+import '../licensing/hardware_id_generator.dart';
 import 'cloud_sync_service.dart';
 
 class LicenseService {
@@ -127,123 +128,155 @@ class LicenseService {
     }
   }
 
-  /// تفعيل رخصة تجارية جديدة (يتطلب اتصال بالانترنت للتحقق من Supabase)
-  static Future<bool> activateLicense({
+  /// هل بصمة الجهاز المسجلة فارغة أو قديمة (غير مرتبطة بجهاز فعلي بعد)؟
+  static bool _isUnboundFingerprint(dynamic fp) {
+    final s = (fp ?? '').toString().trim();
+    return s.isEmpty || s.toUpperCase().startsWith('POS-');
+  }
+
+  /// رمز الجهاز الرسمي الذي يرسله العميل للمطور لإصدار رمز التفعيل
+  static Future<String> getDeviceCode() => HardwareIdGenerator.getHardwareId();
+
+  /// تفعيل رخصة تجارية مع ربطها برمز هذا الجهاز (يتطلب اتصال بالانترنت للتحقق من Supabase)
+  /// - أول جهاز يُفعَّل بالرمز يرتبط به نهائياً (أو الجهاز الذي سجّل المطور رمزه مسبقاً).
+  /// - أي جهاز آخر يُرفض إلا إذا فوّضه المطور كجهاز كاشير إضافي من لوحة التحكم.
+  static Future<({bool ok, String message})> activateLicense({
     required String licenseKey,
     String? branchActivationKey,
   }) async {
-    final cleanKey = licenseKey.trim().toUpperCase();
-    if (cleanKey.isEmpty) return false;
+    final cleanKey = licenseKey.trim();
+    if (cleanKey.isEmpty) {
+      return (ok: false, message: 'الرجاء إدخال رمز التفعيل الخاص بالصيدلية');
+    }
 
     try {
       final url = await CloudSyncService.getSupabaseUrl();
       final key = await CloudSyncService.getSupabaseAnonKey();
-      
-      // 1. استنتاج نوع الترخيص من كود التفعيل
-      String lType = 'single';
-      if (cleanKey.contains('MULTI') || cleanKey.contains('BRANCH')) {
-        lType = 'multi_branch';
-      } else if (cleanKey.contains('SINGLE')) {
-        lType = 'single';
+      final headers = {
+        'apikey': key,
+        'Authorization': 'Bearer $key',
+        'x-license-key': cleanKey,
+      };
+      final writeHeaders = {...headers, 'Content-Type': 'application/json'};
+
+      // 1. التحقق من الصيدلية في Supabase
+      final res = await http.get(
+        Uri.parse('$url/rest/v1/pharmacies?license_key=eq.${Uri.encodeComponent(cleanKey)}&select=id,name,is_active,license_type&limit=1'),
+        headers: headers,
+      ).timeout(const Duration(seconds: 15));
+
+      if (res.statusCode != 200) {
+        return (ok: false, message: 'تعذر الاتصال بخادم التراخيص (HTTP ${res.statusCode}). تأكد من الإنترنت وحاول مجدداً.');
+      }
+      final data = json.decode(res.body) as List;
+      if (data.isEmpty) {
+        return (ok: false, message: 'رمز التفعيل غير صحيح أو غير مسجل. تأكد من نسخه كاملاً.');
       }
 
-      // 2. التحقق من الصيدلية في Supabase
-      final res = await http.get(
-        Uri.parse('$url/rest/v1/pharmacies?license_key=eq.${Uri.encodeComponent(licenseKey.trim())}&select=id,name,is_active&limit=1'),
-        headers: {
-          'apikey': key,
-          'Authorization': 'Bearer $key',
-          'x-license-key': licenseKey.trim(),
-        },
-      ).timeout(const Duration(seconds: 10));
-      
-      if (res.statusCode != 200) return false;
-      final data = json.decode(res.body) as List;
-      if (data.isEmpty) return false; // الترخيص غير مسجل في السيرفر
-      
       final p = data.first;
-      if (p['is_active'] == false) return false; // الحساب موقوف
-      
+      if (p['is_active'] == false) {
+        return (ok: false, message: 'ترخيص هذه الصيدلية موقوف حالياً. يرجى التواصل مع الدعم الفني.');
+      }
+
       final String pId = p['id'].toString();
-      final String pName = p['name'] ?? 'صيدليتي';
-      
-      // 3. التحقق من كود الفرع إذا تم إدخال رمز تفعيل فرع
-      String? bId;
-      String? bName;
-      
-      if (branchActivationKey != null && branchActivationKey.trim().isNotEmpty) {
-        final bKey = branchActivationKey.trim();
-        final bRes = await http.get(
-          Uri.parse('$url/rest/v1/branches?branch_activation_key=eq.${Uri.encodeComponent(bKey)}&pharmacy_id=eq.$pId&select=id,name,is_active&limit=1'),
-          headers: {
-            'apikey': key,
-            'Authorization': 'Bearer $key',
-            'x-license-key': licenseKey.trim(),
-          },
-        ).timeout(const Duration(seconds: 25));
-        
-        if (bRes.statusCode == 200) {
-          final bData = json.decode(bRes.body) as List;
-          if (bData.isNotEmpty && bData.first['is_active'] != false) {
-            bId = bData.first['id'].toString();
-            bName = bData.first['name'];
-          }
+      final String pName = (p['name'] ?? 'صيدليتي').toString();
+      final upperKey = cleanKey.toUpperCase();
+      String lType = (p['license_type'] ?? '').toString();
+      if (lType != 'multi_branch' && lType != 'single') {
+        lType = (upperKey.contains('MULTI') || upperKey.contains('BRANCH')) ? 'multi_branch' : 'single';
+      }
+
+      final deviceCode = await getDeviceCode();
+
+      // 2. جلب الفروع الخاصة بهذه الصيدلية فقط
+      final bRes = await http.get(
+        Uri.parse('$url/rest/v1/branches?pharmacy_id=eq.$pId&is_active=eq.true&select=id,name,branch_activation_key,device_fingerprint,branch_device_fingerprint&order=id.asc'),
+        headers: headers,
+      ).timeout(const Duration(seconds: 15));
+      final List branches = bRes.statusCode == 200 ? (json.decode(bRes.body) as List) : [];
+      final realBranches = branches.where((b) {
+        final k = (b['branch_activation_key'] ?? '').toString().toUpperCase();
+        return !k.startsWith('OWNER-');
+      }).toList();
+
+      String boundFp(dynamic b) {
+        final bfp = b['branch_device_fingerprint'];
+        if (!_isUnboundFingerprint(bfp)) return bfp.toString().trim();
+        final dfp = b['device_fingerprint'];
+        if (!_isUnboundFingerprint(dfp)) return dfp.toString().trim();
+        return '';
+      }
+
+      // 3. تحديد الفرع المستهدف
+      Map<String, dynamic>? target;
+      final branchKey = branchActivationKey?.trim() ?? '';
+      if (branchKey.isNotEmpty) {
+        if (lType != 'multi_branch') {
+          return (ok: false, message: 'هذا الترخيص فردي ولا يسمح بتفعيل فروع. استخدم رمز الصيدلية فقط بدون رمز فرع.');
+        }
+        final match = realBranches.where((b) =>
+            (b['branch_activation_key'] ?? '').toString().trim().toUpperCase() == branchKey.toUpperCase());
+        if (match.isEmpty) {
+          return (ok: false, message: 'رمز تفعيل الفرع غير صحيح أو لا يتبع هذه الصيدلية.');
+        }
+        target = Map<String, dynamic>.from(match.first);
+      } else {
+        // إعادة التفعيل على نفس الجهاز (مثلاً بعد فرمتة الويندوز) ← نفس الفرع المرتبط به سابقاً
+        final sameDevice = realBranches.where((b) => boundFp(b) == deviceCode);
+        if (sameDevice.isNotEmpty) {
+          target = Map<String, dynamic>.from(sameDevice.first);
+        } else if (realBranches.isNotEmpty) {
+          target = Map<String, dynamic>.from(realBranches.first);
         }
       }
 
-      // إذا لم يُحدد رمز فرع فرعي، نجلب الفرع الرئيسي المرتبط بهذه الصيدلية من السيرفر
-      if (bId == null) {
-        try {
-          final mainBRes = await http.get(
-            Uri.parse('$url/rest/v1/branches?pharmacy_id=eq.$pId&is_active=eq.true&order=id.asc&limit=1'),
-            headers: {
-              'apikey': key,
-              'Authorization': 'Bearer $key',
-              'x-license-key': licenseKey.trim(),
-            },
-          ).timeout(const Duration(seconds: 8));
-          if (mainBRes.statusCode == 200) {
-            final mainBList = json.decode(mainBRes.body) as List;
-            if (mainBList.isNotEmpty) {
-              bId = mainBList.first['id'].toString();
-              bName = mainBList.first['name']?.toString() ?? 'الفرع الرئيسي';
-            }
-          }
-        } catch (_) {}
+      if (target == null) {
+        return (ok: false, message: 'لا يوجد فرع رئيسي مسجل لهذه الصيدلية في السحابة. يرجى مراجعة المطور.');
       }
 
-      // 4. تحديث بصمة الجهاز في Supabase
-      final deviceId = _generateDeviceId();
-      try {
-        if (bId != null) {
+      final String bId = target['id'].toString();
+      final String bName = (target['name'] ?? 'الفرع الرئيسي').toString();
+      final currentBound = boundFp(target);
+      bool isExtraCashier = false;
+
+      // 4. التحقق من ربط رمز الجهاز
+      if (currentBound.isEmpty || currentBound == deviceCode) {
+        try {
           await http.patch(
             Uri.parse('$url/rest/v1/branches?id=eq.$bId'),
-            headers: {
-              'apikey': key,
-              'Authorization': 'Bearer $key',
-              'x-license-key': licenseKey.trim(),
-              'Content-Type': 'application/json',
-            },
+            headers: writeHeaders,
             body: json.encode({
-              if (branchActivationKey != null && branchActivationKey.trim().isNotEmpty)
-                'branch_device_fingerprint': deviceId
-              else
-                'device_fingerprint': deviceId,
+              'device_fingerprint': deviceCode,
+              if (branchKey.isNotEmpty) 'branch_device_fingerprint': deviceCode,
             }),
-          ).timeout(const Duration(seconds: 5));
+          ).timeout(const Duration(seconds: 8));
+        } catch (_) {}
+      } else {
+        // الفرع مرتبط بجهاز آخر ← هل فوّض المطور هذا الجهاز كجهاز كاشير إضافي؟
+        final dRes = await http.get(
+          Uri.parse('$url/rest/v1/cloud_devices?pharmacy_id=eq.$pId&hardware_fingerprint=eq.${Uri.encodeComponent(deviceCode)}&is_active=eq.true&select=id,branch_id&limit=1'),
+          headers: headers,
+        ).timeout(const Duration(seconds: 10));
+        final List dList = dRes.statusCode == 200 ? (json.decode(dRes.body) as List) : [];
+        if (dList.isEmpty) {
+          return (
+            ok: false,
+            message: 'رمز التفعيل هذا مفعّل مسبقاً على جهاز آخر.\nلإضافة هذا الجهاز ككاشير إضافي أرسل "رمز الجهاز" الظاهر أعلاه للمطور ليقوم بتفويضه.',
+          );
         }
-      } catch (_) {}
+        isExtraCashier = true;
+      }
 
       // 5. الحفظ محلياً
       final current = await getTenantConfig();
       final updated = current.copyWith(
         pharmacyId: pId,
         pharmacyName: pName,
-        licenseKey: licenseKey.trim(),
-        branchId: bId ?? '1',
-        branchName: bName ?? 'الفرع الرئيسي',
+        licenseKey: cleanKey,
+        branchId: bId,
+        branchName: bName,
         isActivated: true,
-        deviceId: deviceId,
+        deviceId: deviceCode,
         licenseType: lType,
         subscriptionType: 'lifetime',
         pausedByAdmin: false,
@@ -251,10 +284,14 @@ class LicenseService {
 
       await saveTenantConfig(updated);
       CloudSyncService.scheduleSync(reason: 'license_activated');
-      return true;
-      
+      return (
+        ok: true,
+        message: isExtraCashier
+            ? 'تم تفعيل الجهاز ككاشير إضافي في $pName بنجاح ✓'
+            : 'تم تفعيل $pName وربط الترخيص بهذا الجهاز بنجاح ✓',
+      );
     } catch (e) {
-      return false;
+      return (ok: false, message: 'تعذر الاتصال بخادم التراخيص. تأكد من اتصال الإنترنت وحاول مجدداً.');
     }
   }
 
