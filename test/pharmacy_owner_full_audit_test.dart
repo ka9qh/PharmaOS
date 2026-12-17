@@ -26,6 +26,8 @@ import 'package:pharmaos/features/sales/domain/entities/sales_entity.dart';
 import 'package:pharmaos/features/settings/data/datasources/settings_datasource.dart';
 import 'package:pharmaos/features/settings/data/repositories/settings_repository_impl.dart';
 import 'package:pharmaos/features/stocktake/data/stocktake_repository.dart';
+import 'package:pharmaos/features/suppliers/data/datasources/supplier_ledger_datasource.dart';
+import 'package:pharmaos/features/suppliers/data/datasources/suppliers_datasource.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
@@ -323,6 +325,93 @@ void main() {
       final shouldBeNull = await ShiftManagerService.getOrAutoResumeTodayShift();
       expect(shouldBeNull, isNull);
       expect(medId, greaterThan(0));
+    });
+
+    test('Grouped supplier statement summary, net balance accuracy & synchronized payment settlement receipt', () async {
+      await db.customStatement("INSERT INTO suppliers (name, contact_info) VALUES ('مؤسسة أبو أمين للأدوية', '777111222');");
+      final supId = (await db.customSelect("SELECT id FROM suppliers WHERE name = 'مؤسسة أبو أمين للأدوية';").getSingle()).read<int>('id');
+
+      // Import multi-line statement (charges 756,463 - prior credits 270,000 = 486,463 net!)
+      await openingRepo.addLegacyBalance(
+        partyType: 'supplier',
+        partyId: supId,
+        partyName: 'مؤسسة أبو أمين للأدوية',
+        invoiceNumber: '3100',
+        direction: 'credit_payable',
+        amount: 506463,
+        currencyCode: 'YER_OLD',
+        docDate: '2026-09-01',
+        docType: 'فاتورة مبيعات آجل',
+        notes: 'فاتورة 3100',
+      );
+      await openingRepo.addLegacyBalance(
+        partyType: 'supplier',
+        partyId: supId,
+        partyName: 'مؤسسة أبو أمين للأدوية',
+        invoiceNumber: '3469',
+        direction: 'credit_payable',
+        amount: 250000,
+        currencyCode: 'YER_OLD',
+        docDate: '2026-10-01',
+        docType: 'فاتورة مبيعات آجل',
+        notes: 'فاتورة 3469',
+      );
+      await openingRepo.addLegacyBalance(
+        partyType: 'supplier',
+        partyId: supId,
+        partyName: 'مؤسسة أبو أمين للأدوية',
+        invoiceNumber: '8479',
+        direction: 'debit_receivable',
+        amount: 270000,
+        currencyCode: 'YER_OLD',
+        docDate: '2026-11-01',
+        docType: 'سند قبض نقدي',
+        notes: 'دفعة من الحساب',
+      );
+
+      // 1. Grouped summary MUST show ONE supplier card with NET 486,463 (NOT 756,463!)
+      final summariesBefore = await openingRepo.getPartyDebtSummaries(partyType: 'supplier');
+      expect(summariesBefore.length, 1);
+      expect(summariesBefore.first.legacyLinesCount, 3);
+      expect(summariesBefore.first.remainingBalance, 486463.0);
+
+      // 2. Supplier Ledger & Pharmacy Debts MUST be 100% synced BEFORE settlement
+      final ledgerDs = SupplierLedgerDataSource(db);
+      final supsDs = SuppliersDataSourceImpl(db, glRepo);
+      final ledgerBefore = await ledgerDs.getSupplierLedger(supId);
+      expect(ledgerBefore.length, 3);
+      expect(ledgerBefore.last.balance, 486463.0);
+      final phDebtsBefore = await supsDs.getPharmacyDebts();
+      expect(phDebtsBefore.first['remainingDebt'], 486463.0);
+
+      // 3. Pay 86,463 via settlePartyDebt -> creates official voucher PAY-SUP-1 & reduces remaining to 400,000 everywhere!
+      final receipt = await openingRepo.settlePartyDebt(
+        partyType: 'supplier',
+        partyId: supId,
+        partyName: 'مؤسسة أبو أمين للأدوية',
+        amount: 86463,
+        paymentMethod: 'تمويل المدير',
+        referenceInvoiceNo: '3100',
+        notes: 'دفعة أولى من كشف الحساب',
+      );
+      expect(receipt.voucherNumber, startsWith('PAY-SUP-'));
+      expect(receipt.previousBalance, 486463.0);
+      expect(receipt.paidAmount, 86463.0);
+      expect(receipt.newRemainingBalance, 400000.0);
+
+      final summariesAfter = await openingRepo.getPartyDebtSummaries(partyType: 'supplier');
+      expect(summariesAfter.first.remainingBalance, 400000.0);
+      expect(summariesAfter.first.vouchersPaidTotal, 86463.0);
+
+      final fullStmt = await openingRepo.getFullPartyStatement(partyType: 'supplier', partyId: supId);
+      expect(fullStmt.any((l) => l.docNumber == receipt.voucherNumber && l.source == 'payment'), isTrue);
+      expect(fullStmt.last.runningBalance, 400000.0);
+
+      final ledgerAfter = await ledgerDs.getSupplierLedger(supId);
+      expect(ledgerAfter.last.balance, 400000.0);
+
+      final phDebtsAfter = await supsDs.getPharmacyDebts();
+      expect(phDebtsAfter.first['remainingDebt'], 400000.0);
     });
   });
 }

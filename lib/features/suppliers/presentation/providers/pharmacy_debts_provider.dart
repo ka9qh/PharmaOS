@@ -1,7 +1,7 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../../core/di/service_locator.dart';
-import '../../../../core/database/app_database.dart';
-import '../../domain/entities/suppliers_entity.dart';
+import '../../../../core/services/app_refresh_bus.dart';
+import '../../../opening_balances/data/opening_balances_repository.dart';
 import '../../domain/repositories/suppliers_repository.dart';
 import '../../domain/usecases/suppliers_usecase.dart';
 
@@ -54,40 +54,35 @@ class PharmacyDebtsNotifier extends StateNotifier<PharmacyDebtsState> {
   final ListSuppliersUseCase useCase;
 
   PharmacyDebtsNotifier(this.useCase) : super(const PharmacyDebtsState()) {
+    AppRefreshBus.version.addListener(_onBusRefresh);
     loadDebts();
+  }
+
+  void _onBusRefresh() {
+    if (mounted) loadDebts();
+  }
+
+  @override
+  void dispose() {
+    AppRefreshBus.version.removeListener(_onBusRefresh);
+    super.dispose();
   }
 
   Future<void> loadDebts() async {
     state = state.copyWith(isLoading: true, clearError: true);
     try {
-      final db = sl<AppDatabase>();
-      final suppliers = await useCase.call();
-      final purchases = await db.select(db.purchases).get();
-      final payments = await db.select(db.vendorPayments).get();
-
-      final List<SupplierDebt> debtsList = [];
-
-      for (var s in suppliers) {
-        final supplierPurchases = purchases.where((p) => p.supplierId == s.id);
-        final supplierPayments = payments.where((p) => p.supplierId == s.id);
-
-        final totalPurchases = supplierPurchases.fold<double>(0.0, (sum, p) => sum + p.totalAmount);
-        final paidOnPurchases = supplierPurchases.fold<double>(0.0, (sum, p) => sum + p.paidAmount);
-        final extraPaid = supplierPayments.fold<double>(0.0, (sum, p) => sum + p.amount);
-
-        final totalPaid = paidOnPurchases + extraPaid;
-        final remaining = (totalPurchases - totalPaid) > 0 ? (totalPurchases - totalPaid) : 0.0;
-
-        if (totalPurchases > 0 || remaining > 0) {
-          debtsList.add(SupplierDebt(
-            supplierId: s.id,
-            supplierName: s.name,
-            totalPurchases: totalPurchases,
-            totalPaid: totalPaid,
-            remainingDebt: remaining,
-          ));
-        }
-      }
+      // استخدام مصدر الحقيقة الموحد (فواتير مشتريات + ديون سابقة/كشوفات + مرتجعات - سندات تسديد)
+      final summaries = await sl<OpeningBalancesRepository>().getPartyDebtSummaries(partyType: 'supplier');
+      final debtsList = summaries
+          .where((s) => s.totalCharges > 0 || s.remainingBalance > 0.01)
+          .map((s) => SupplierDebt(
+                supplierId: s.partyId,
+                supplierName: s.partyName,
+                totalPurchases: s.totalCharges,
+                totalPaid: s.totalCreditsAndPayments,
+                remainingDebt: s.remainingBalance > 0 ? s.remainingBalance : 0.0,
+              ))
+          .toList();
 
       state = state.copyWith(isLoading: false, debts: debtsList);
     } catch (e) {

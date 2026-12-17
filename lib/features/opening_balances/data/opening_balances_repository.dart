@@ -120,6 +120,99 @@ class CapitalReconciliationSnapshot {
       (supplierPayablesTotal + customerCreditsTotal);
 }
 
+class PartyDebtSummaryEntity {
+  final String partyType; // 'supplier' | 'customer'
+  final int partyId;
+  final String partyName;
+  final String? phone;
+  final int legacyLinesCount;
+  final double legacyDebits; // مدين من كشف/أرصدة سابقة
+  final double legacyCredits; // دائن من كشف/أرصدة سابقة
+  final double invoicesTotal; // فواتير مشتريات (مورد) أو مبيعات آجل (عميل)
+  final double returnsTotal; // مرتجعات
+  final double vouchersPaidTotal; // سندات صرف للمورد أو سندات قبض من العميل
+  final double remainingBalance; // صافي الدين المتبقي الفعلي الآن (موجب = علينا للمورد أو لنا عند العميل)
+  final String? latestAttachmentPath;
+  final String lastDocDate;
+
+  const PartyDebtSummaryEntity({
+    required this.partyType,
+    required this.partyId,
+    required this.partyName,
+    this.phone,
+    required this.legacyLinesCount,
+    required this.legacyDebits,
+    required this.legacyCredits,
+    required this.invoicesTotal,
+    required this.returnsTotal,
+    required this.vouchersPaidTotal,
+    required this.remainingBalance,
+    this.latestAttachmentPath,
+    required this.lastDocDate,
+  });
+
+  double get totalCharges => partyType == 'supplier' ? (legacyCredits + invoicesTotal) : (legacyDebits + invoicesTotal);
+  double get totalCreditsAndPayments => partyType == 'supplier'
+      ? (legacyDebits + returnsTotal + vouchersPaidTotal)
+      : (legacyCredits + returnsTotal + vouchersPaidTotal);
+}
+
+class FullStatementLineEntity {
+  final String docDate;
+  final String docType;
+  final String docNumber;
+  final String referenceNo;
+  final String description;
+  final double debit;
+  final double credit;
+  final double runningBalance;
+  final String source; // 'legacy' | 'purchase' | 'sale' | 'payment' | 'return'
+  final String? attachmentImagePath;
+  final int? legacyId;
+
+  const FullStatementLineEntity({
+    required this.docDate,
+    required this.docType,
+    required this.docNumber,
+    required this.referenceNo,
+    required this.description,
+    required this.debit,
+    required this.credit,
+    required this.runningBalance,
+    required this.source,
+    this.attachmentImagePath,
+    this.legacyId,
+  });
+}
+
+class DebtSettlementReceipt {
+  final int paymentId;
+  final String voucherNumber;
+  final String partyType;
+  final int partyId;
+  final String partyName;
+  final double paidAmount;
+  final double previousBalance;
+  final double newRemainingBalance;
+  final String paymentMethod;
+  final DateTime date;
+  final String notes;
+
+  const DebtSettlementReceipt({
+    required this.paymentId,
+    required this.voucherNumber,
+    required this.partyType,
+    required this.partyId,
+    required this.partyName,
+    required this.paidAmount,
+    required this.previousBalance,
+    required this.newRemainingBalance,
+    required this.paymentMethod,
+    required this.date,
+    required this.notes,
+  });
+}
+
 class OpeningBalancesRepository {
   final AppDatabase _db;
   final GeneralLedgerRepository _glRepo;
@@ -273,9 +366,477 @@ class OpeningBalancesRepository {
     );
   }
 
+  Future<void> updateLegacyBalance({
+    required int id,
+    String? invoiceNumber,
+    required String direction,
+    required double amount,
+    required String currencyCode,
+    required String docDate,
+    String? docType,
+    String? referenceNo,
+    String? notes,
+  }) async {
+    final rate = await getRateForCurrency(currencyCode);
+    final baseAmount = double.parse((amount * rate).toStringAsFixed(2));
+    final cleanInv = (invoiceNumber != null && invoiceNumber.trim().isNotEmpty)
+        ? invoiceNumber.trim()
+        : null;
+    await _db.customStatement(
+      'UPDATE legacy_balances SET invoice_number = ?, direction = ?, amount = ?, currency_code = ?, '
+      'exchange_rate = ?, base_amount = ?, doc_date = ?, doc_type = COALESCE(?, doc_type), '
+      'reference_no = ?, notes = ? WHERE id = ?;',
+      [
+        cleanInv,
+        direction,
+        amount,
+        currencyCode,
+        rate,
+        baseAmount,
+        docDate,
+        docType,
+        referenceNo,
+        notes,
+        id,
+      ],
+    );
+    CloudSyncService.scheduleSync(reason: 'legacy_balance_updated_$id');
+    AppRefreshBus.notify('legacy_balance_updated_$id');
+  }
+
   Future<void> deleteLegacyBalance(int id) async {
     await _db.customStatement('DELETE FROM legacy_balances WHERE id = ?;', [id]);
     CloudSyncService.scheduleSync(reason: 'legacy_balance_deleted');
+    AppRefreshBus.notify('legacy_balance_deleted_$id');
+  }
+
+  /// كشف الحساب الشامل المتزامن لمورد أو عميل (يدمج الديون القديمة + الفواتير + المرتجعات + سندات التسديد)
+  Future<List<FullStatementLineEntity>> getFullPartyStatement({
+    required String partyType,
+    required int partyId,
+  }) async {
+    final raw = <({
+      DateTime sortAt,
+      String docDate,
+      String docType,
+      String docNumber,
+      String refNo,
+      String desc,
+      double debit,
+      double credit,
+      String source,
+      String? img,
+      int? legacyId,
+    })>[];
+
+    // 1. الأرصدة والديون القديمة وكشوفات الحساب المستوردة
+    final legRows = await getLegacyBalances(partyType: partyType, partyId: partyId);
+    for (final b in legRows) {
+      final isCredit = b.direction == 'credit_payable';
+      final dt = DateTime.tryParse(b.docDate) ?? b.createdAt;
+      // في كشف المورد: ما علينا للمورد = عمود الديون (credit للمورد)، وما لنا/دفعناه = تخفيض (debit للمورد)
+      // في كشف العميل: ما على العميل = مدين (debit)، وما دفعه = دائن (credit)
+      final double debitCol = partyType == 'supplier'
+          ? (isCredit ? 0.0 : b.baseAmount)
+          : (isCredit ? 0.0 : b.baseAmount);
+      final double creditCol = partyType == 'supplier'
+          ? (isCredit ? b.baseAmount : 0.0)
+          : (isCredit ? b.baseAmount : 0.0);
+      raw.add((
+        sortAt: dt,
+        docDate: b.docDate,
+        docType: b.docType == 'opening_balance' ? 'رصيد / فاتورة سابقة' : b.docType,
+        docNumber: b.invoiceNumber ?? '-',
+        refNo: b.referenceNo ?? '',
+        desc: (b.notes != null && b.notes!.trim().isNotEmpty) ? b.notes!.trim() : 'رصيد افتتاحي / كشف حساب سابق',
+        debit: debitCol,
+        credit: creditCol,
+        source: 'legacy',
+        img: b.attachmentImagePath,
+        legacyId: b.id,
+      ));
+    }
+
+    if (partyType == 'supplier') {
+      // 2. فواتير المشتريات
+      final purchases = await (_db.select(_db.purchases)..where((p) => p.supplierId.equals(partyId))).get();
+      final payments = await (_db.select(_db.vendorPayments)..where((v) => v.supplierId.equals(partyId))).get();
+
+      var remainingVp = payments.fold<double>(0.0, (s, v) => s + v.amount);
+      final sortedP = List<PurchaseRow>.of(purchases)..sort((a, b) => a.createdAt.compareTo(b.createdAt));
+
+      for (final p in sortedP) {
+        final dStr = '${p.createdAt.year}-${p.createdAt.month.toString().padLeft(2, '0')}-${p.createdAt.day.toString().padLeft(2, '0')}';
+        raw.add((
+          sortAt: p.createdAt,
+          docDate: dStr,
+          docType: 'فاتورة مشتريات',
+          docNumber: p.purchaseNumber,
+          refNo: p.supplierInvoiceRef ?? '',
+          desc: 'فاتورة مشتريات #${p.purchaseNumber}',
+          debit: 0.0,
+          credit: p.totalAmount,
+          source: 'purchase',
+          img: p.invoiceImagePath,
+          legacyId: null,
+        ));
+        if (p.paidAmount > 0) {
+          final vpAfter = payments
+              .where((v) => !v.createdAt.isBefore(p.createdAt))
+              .fold<double>(0.0, (s, v) => s + v.amount);
+          final absorbed = (remainingVp < vpAfter ? remainingVp : vpAfter).clamp(0.0, p.paidAmount);
+          final upfront = p.paidAmount - absorbed;
+          remainingVp -= absorbed;
+          if (upfront > 0.01) {
+            raw.add((
+              sortAt: p.createdAt.add(const Duration(seconds: 1)),
+              docDate: dStr,
+              docType: 'سداد فوري مع الفاتورة',
+              docNumber: 'PAY-${p.purchaseNumber}',
+              refNo: p.purchaseNumber,
+              desc: 'دفعة فورية وقت الشراء (${p.paymentMethod})',
+              debit: upfront,
+              credit: 0.0,
+              source: 'payment',
+              img: null,
+              legacyId: null,
+            ));
+          }
+        }
+      }
+
+      // 3. سندات صرف/تسديد الموردين
+      for (final v in payments) {
+        final dStr = '${v.createdAt.year}-${v.createdAt.month.toString().padLeft(2, '0')}-${v.createdAt.day.toString().padLeft(2, '0')}';
+        raw.add((
+          sortAt: v.createdAt,
+          docDate: dStr,
+          docType: 'سند صرف / تسديد',
+          docNumber: 'PAY-SUP-${v.id}',
+          refNo: v.paymentMethod,
+          desc: (v.notes != null && v.notes!.trim().isNotEmpty) ? v.notes!.trim() : 'تسديد دفعة للمورد (${v.paymentMethod})',
+          debit: v.amount,
+          credit: 0.0,
+          source: 'payment',
+          img: null,
+          legacyId: null,
+        ));
+      }
+
+      // 4. مرتجعات المشتريات
+      final prRows = await (_db.select(_db.purchaseReturns)..where((r) => r.supplierId.equals(partyId))).get();
+      for (final pr in prRows) {
+        final dStr = '${pr.createdAt.year}-${pr.createdAt.month.toString().padLeft(2, '0')}-${pr.createdAt.day.toString().padLeft(2, '0')}';
+        raw.add((
+          sortAt: pr.createdAt,
+          docDate: dStr,
+          docType: 'مرتجع مورد',
+          docNumber: pr.referenceNumber,
+          refNo: '',
+          desc: 'مرتجع مشتريات #${pr.referenceNumber}',
+          debit: pr.totalAmount,
+          credit: 0.0,
+          source: 'return',
+          img: null,
+          legacyId: null,
+        ));
+      }
+    } else {
+      // العميل: مبيعات آجل + سندات قبض
+      final sales = await (_db.select(_db.sales)
+            ..where((s) => s.customerId.equals(partyId) & s.status.equals('cancelled').not() & s.status.equals('void').not()))
+          .get();
+      for (final s in sales) {
+        final m = s.paymentMethod.trim().toLowerCase();
+        if (m == 'آجل' || m == 'debt' || m == 'credit') {
+          final dStr = '${s.createdAt.year}-${s.createdAt.month.toString().padLeft(2, '0')}-${s.createdAt.day.toString().padLeft(2, '0')}';
+          raw.add((
+            sortAt: s.createdAt,
+            docDate: dStr,
+            docType: 'فاتورة مبيعات آجل',
+            docNumber: s.invoiceNumber,
+            refNo: '',
+            desc: 'فاتورة مبيعات آجل #${s.invoiceNumber}',
+            debit: s.totalAmount,
+            credit: 0.0,
+            source: 'sale',
+            img: null,
+            legacyId: null,
+          ));
+        }
+      }
+
+      final custPays = await (_db.select(_db.customerPayments)..where((c) => c.customerId.equals(partyId))).get();
+      for (final cp in custPays) {
+        final dStr = '${cp.createdAt.year}-${cp.createdAt.month.toString().padLeft(2, '0')}-${cp.createdAt.day.toString().padLeft(2, '0')}';
+        raw.add((
+          sortAt: cp.createdAt,
+          docDate: dStr,
+          docType: 'سند قبض / تسديد',
+          docNumber: 'REC-CUS-${cp.id}',
+          refNo: cp.paymentMethod,
+          desc: (cp.notes != null && cp.notes!.trim().isNotEmpty) ? cp.notes!.trim() : 'تحصيل دفعة من العميل (${cp.paymentMethod})',
+          debit: 0.0,
+          credit: cp.amount,
+          source: 'payment',
+          img: null,
+          legacyId: null,
+        ));
+      }
+    }
+
+    raw.sort((a, b) => a.sortAt.compareTo(b.sortAt));
+
+    double running = 0.0;
+    return raw.map((e) {
+      if (partyType == 'supplier') {
+        // للمورد: دائن (علينا) يزيد الرصيد المستحق للمورد، ومدين (دفعاتنا/مرتجعاتنا) ينقصه
+        running += (e.credit - e.debit);
+      } else {
+        // للعميل: مدين (عليه) يزيد الرصيد المستحق لنا، ودائن (دفعاته) ينقصه
+        running += (e.debit - e.credit);
+      }
+      return FullStatementLineEntity(
+        docDate: e.docDate,
+        docType: e.docType,
+        docNumber: e.docNumber,
+        referenceNo: e.refNo,
+        description: e.desc,
+        debit: e.debit,
+        credit: e.credit,
+        runningBalance: double.parse(running.toStringAsFixed(2)),
+        source: e.source,
+        attachmentImagePath: e.img,
+        legacyId: e.legacyId,
+      );
+    }).toList();
+  }
+
+  /// جلب ملخصات مجمّعة لكشوفات الحساب حسب كل مورد أو عميل (بطاقة واحدة شاملة لكل جهة بدلاً من تشتت الأسطر)
+  Future<List<PartyDebtSummaryEntity>> getPartyDebtSummaries({
+    required String partyType,
+  }) async {
+    final allLegacy = await getLegacyBalances(partyType: partyType);
+    final partyIds = <int>{...allLegacy.map((e) => e.partyId)};
+
+    final Map<int, String> namesMap = {};
+    final Map<int, String?> phonesMap = {};
+
+    if (partyType == 'supplier') {
+      final sups = await _db.select(_db.suppliers).get();
+      for (final s in sups) {
+        namesMap[s.id] = s.name;
+        phonesMap[s.id] = s.contactInfo;
+      }
+      final purchases = await _db.select(_db.purchases).get();
+      for (final p in purchases) {
+        if (p.totalAmount - p.paidAmount > 0.01) partyIds.add(p.supplierId);
+      }
+    } else {
+      final custs = await _db.select(_db.customers).get();
+      for (final c in custs) {
+        namesMap[c.id] = c.name;
+        phonesMap[c.id] = c.phone;
+      }
+      final sales = await (_db.select(_db.sales)
+            ..where((s) => s.customerId.isNotNull() & s.status.equals('cancelled').not() & s.status.equals('void').not()))
+          .get();
+      for (final s in sales) {
+        final m = s.paymentMethod.trim().toLowerCase();
+        if (s.customerId != null && (m == 'آجل' || m == 'debt' || m == 'credit')) {
+          partyIds.add(s.customerId!);
+        }
+      }
+    }
+
+    final summaries = <PartyDebtSummaryEntity>[];
+    for (final pid in partyIds) {
+      final legForParty = allLegacy.where((e) => e.partyId == pid).toList();
+      final lines = await getFullPartyStatement(partyType: partyType, partyId: pid);
+      if (lines.isEmpty) continue;
+
+      final legDebits = legForParty.where((e) => e.direction == 'debit_receivable').fold<double>(0.0, (s, e) => s + e.baseAmount);
+      final legCredits = legForParty.where((e) => e.direction == 'credit_payable').fold<double>(0.0, (s, e) => s + e.baseAmount);
+      final invTotal = lines
+          .where((l) => l.source == 'purchase' || l.source == 'sale')
+          .fold<double>(0.0, (s, l) => s + (partyType == 'supplier' ? l.credit : l.debit));
+      final retTotal = lines
+          .where((l) => l.source == 'return')
+          .fold<double>(0.0, (s, l) => s + (partyType == 'supplier' ? l.debit : l.credit));
+      final payTotal = lines
+          .where((l) => l.source == 'payment')
+          .fold<double>(0.0, (s, l) => s + (partyType == 'supplier' ? l.debit : l.credit));
+
+      final remaining = lines.last.runningBalance;
+      final latestImg = legForParty
+          .where((e) => e.attachmentImagePath != null && e.attachmentImagePath!.isNotEmpty)
+          .firstOrNull
+          ?.attachmentImagePath;
+      final partyName = namesMap[pid] ?? (legForParty.isNotEmpty ? legForParty.first.partyName : '#$pid');
+
+      summaries.add(PartyDebtSummaryEntity(
+        partyType: partyType,
+        partyId: pid,
+        partyName: partyName,
+        phone: phonesMap[pid],
+        legacyLinesCount: legForParty.length,
+        legacyDebits: legDebits,
+        legacyCredits: legCredits,
+        invoicesTotal: invTotal,
+        returnsTotal: retTotal,
+        vouchersPaidTotal: payTotal,
+        remainingBalance: remaining,
+        latestAttachmentPath: latestImg,
+        lastDocDate: lines.last.docDate,
+      ));
+    }
+
+    summaries.sort((a, b) => b.remainingBalance.compareTo(a.remainingBalance));
+    return summaries;
+  }
+
+  /// تسديد دفعة لمورد أو تحصيل دفعة من عميل مع خصمها فوراً وإصدار سند/فاتورة تسديد متزامنة في كل الأقسام
+  Future<DebtSettlementReceipt> settlePartyDebt({
+    required String partyType, // 'supplier' | 'customer'
+    required int partyId,
+    required String partyName,
+    required double amount,
+    required String paymentMethod, // 'نقدي' | 'محفظة' | 'تمويل المدير'
+    String? referenceInvoiceNo,
+    String? notes,
+    int userId = 1,
+  }) async {
+    if (amount <= 0) {
+      throw Exception('يجب إدخال مبلغ تسديد أكبر من صفر');
+    }
+
+    final beforeLines = await getFullPartyStatement(partyType: partyType, partyId: partyId);
+    final previousBalance = beforeLines.isNotEmpty ? beforeLines.last.runningBalance : 0.0;
+    final now = DateTime.now();
+
+    final refLabel = (referenceInvoiceNo != null && referenceInvoiceNo.trim().isNotEmpty)
+        ? ' — عن الفاتورة/الكشف #$referenceInvoiceNo'
+        : ' — تسديد من كشف الحساب/الدين';
+    final extraNote = (notes != null && notes.trim().isNotEmpty) ? ' (${notes.trim()})' : '';
+
+    late final int payId;
+    late final String voucherNo;
+
+    if (partyType == 'supplier') {
+      payId = await _db.into(_db.vendorPayments).insert(
+            VendorPaymentsCompanion.insert(
+              supplierId: partyId,
+              amount: amount,
+              paymentMethod: drift.Value(paymentMethod),
+              notes: drift.Value('سند صرف تسديد دين$refLabel$extraNote'),
+              createdAt: drift.Value(now),
+            ),
+          );
+      voucherNo = 'PAY-SUP-$payId';
+
+      // تحديث وصف السند ليتضمن رقم السند الرسمي
+      await (_db.update(_db.vendorPayments)..where((v) => v.id.equals(payId))).write(
+        VendorPaymentsCompanion(
+          notes: drift.Value('سند صرف #$voucherNo$refLabel$extraNote'),
+        ),
+      );
+
+      // قيد الأستاذ العام المتوازن (مدين ذمم الموردين 2101 / دائن الصندوق 1101 أو المحفظة 1104 أو جاري المالك 3101)
+      try {
+        await _glRepo.seedDefaultAccountsIfEmpty();
+        final apAccId = await _glRepo.getAccountIdByCode('2101');
+        final creditCode = paymentMethod == 'تمويل المدير'
+            ? '3101'
+            : (paymentMethod == 'محفظة' ? '1104' : '1101');
+        final creditAccId = await _glRepo.getAccountIdByCode(creditCode) ??
+            await _glRepo.getAccountIdByCode('1101');
+        if (apAccId != null && creditAccId != null) {
+          await _glRepo.postJournalEntry(
+            referenceNumber: voucherNo,
+            date: now,
+            description: 'سند صرف #$voucherNo للمورد $partyName$refLabel',
+            source: 'VendorPayment',
+            sourceId: payId,
+            createdBy: userId,
+            lines: [
+              JournalEntryLineEntity(
+                id: 0, journalEntryId: 0, accountId: apAccId, accountName: 'ذمم الموردين',
+                debit: amount, credit: 0, description: 'تخفيض دين المورد $partyName',
+              ),
+              JournalEntryLineEntity(
+                id: 0, journalEntryId: 0, accountId: creditAccId, accountName: paymentMethod,
+                debit: 0, credit: amount, description: 'صرف عبر $paymentMethod',
+              ),
+            ],
+          );
+        }
+      } catch (_) {}
+    } else {
+      payId = await _db.into(_db.customerPayments).insert(
+            CustomerPaymentsCompanion.insert(
+              customerId: partyId,
+              amount: amount,
+              paymentMethod: drift.Value(paymentMethod),
+              notes: drift.Value('سند قبض تسديد دين$refLabel$extraNote'),
+              createdAt: drift.Value(now),
+            ),
+          );
+      voucherNo = 'REC-CUS-$payId';
+
+      await (_db.update(_db.customerPayments)..where((c) => c.id.equals(payId))).write(
+        CustomerPaymentsCompanion(
+          notes: drift.Value('سند قبض #$voucherNo$refLabel$extraNote'),
+        ),
+      );
+
+      try {
+        await _glRepo.seedDefaultAccountsIfEmpty();
+        final arAccId = await _glRepo.getAccountIdByCode('1103');
+        final debitCode = paymentMethod == 'محفظة' ? '1104' : '1101';
+        final debitAccId = await _glRepo.getAccountIdByCode(debitCode) ??
+            await _glRepo.getAccountIdByCode('1101');
+        if (arAccId != null && debitAccId != null) {
+          await _glRepo.postJournalEntry(
+            referenceNumber: voucherNo,
+            date: now,
+            description: 'سند قبض #$voucherNo من العميل $partyName$refLabel',
+            source: 'CustomerPayment',
+            sourceId: payId,
+            createdBy: userId,
+            lines: [
+              JournalEntryLineEntity(
+                id: 0, journalEntryId: 0, accountId: debitAccId, accountName: paymentMethod,
+                debit: amount, credit: 0, description: 'تحصيل $paymentMethod',
+              ),
+              JournalEntryLineEntity(
+                id: 0, journalEntryId: 0, accountId: arAccId, accountName: 'ذمم العملاء',
+                debit: 0, credit: amount, description: 'تخفيض دين العميل $partyName',
+              ),
+            ],
+          );
+        }
+      } catch (_) {}
+    }
+
+    final afterLines = await getFullPartyStatement(partyType: partyType, partyId: partyId);
+    final newBalance = afterLines.isNotEmpty ? afterLines.last.runningBalance : (previousBalance - amount);
+
+    CloudSyncService.scheduleSync(reason: 'debt_settlement_$voucherNo');
+    AppRefreshBus.notify('debt_settlement_$voucherNo');
+
+    return DebtSettlementReceipt(
+      paymentId: payId,
+      voucherNumber: voucherNo,
+      partyType: partyType,
+      partyId: partyId,
+      partyName: partyName,
+      paidAmount: amount,
+      previousBalance: previousBalance,
+      newRemainingBalance: newBalance,
+      paymentMethod: paymentMethod,
+      date: now,
+      notes: 'سند ${partyType == 'supplier' ? 'صرف' : 'قبض'} #$voucherNo$refLabel$extraNote',
+    );
   }
 
   // ==================== مطابقة الجرد والمديونية (ضمار المحل / رأس المال) ====================

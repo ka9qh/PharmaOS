@@ -10,6 +10,35 @@ class SupplierLedgerDataSource {
   Future<List<LedgerEntryEntity>> getSupplierLedger(int supplierId, {DateTime? startDate, DateTime? endDate}) async {
     final List<LedgerEntryEntity> entries = [];
 
+    // 0. الأرصدة الافتتاحية وكشوفات الحساب والديون السابقة (legacy_balances) للمورد
+    try {
+      final legRows = await _db.customSelect(
+        'SELECT * FROM legacy_balances WHERE party_type = \'supplier\' AND party_id = ? ORDER BY doc_date ASC, id ASC;',
+        variables: [Variable.withInt(supplierId)],
+      ).get();
+      for (final r in legRows) {
+        final docDateStr = r.read<String>('doc_date');
+        final dt = DateTime.tryParse(docDateStr) ??
+            DateTime.fromMillisecondsSinceEpoch(r.read<int>('created_at') * 1000);
+        if (startDate != null && dt.isBefore(startDate)) continue;
+        if (endDate != null && dt.isAfter(endDate)) continue;
+        final direction = r.read<String>('direction');
+        final baseAmt = (r.data['base_amount'] as num?)?.toDouble() ?? 0.0;
+        final invNo = r.readNullable<String>('invoice_number');
+        final notes = r.readNullable<String>('notes');
+        final docType = r.readNullable<String>('doc_type') ?? 'رصيد افتتاحي';
+        final isCreditPayable = direction == 'credit_payable';
+        entries.add(LedgerEntryEntity(
+          date: dt,
+          description: '${docType == 'opening_balance' ? 'رصيد / فاتورة سابقة' : docType}${notes != null && notes.isNotEmpty ? ' — $notes' : ''}',
+          referenceNumber: invNo != null && invNo.isNotEmpty ? invNo : 'LEG-${r.read<int>('id')}',
+          debit: isCreditPayable ? 0.0 : baseAmt,
+          credit: isCreditPayable ? baseAmt : 0.0,
+          balance: 0.0,
+        ));
+      }
+    } catch (_) {}
+
     // 1. فواتير المشتريات (دائن / له) + الدفعات الفورية عند الشراء فقط
     // (نطرح لاحقاً سندات vendorPayments المسجلة بعد الفواتير حتى لا يُخصم السداد مرتين)
     var purchasesQuery = _db.select(_db.purchases)

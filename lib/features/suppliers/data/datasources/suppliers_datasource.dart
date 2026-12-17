@@ -85,39 +85,68 @@ class SuppliersDataSourceImpl implements SuppliersDataSource {
 
   @override
   Future<List<Map<String, dynamic>>> getPharmacyDebts() async {
-    // Total owed per supplier from purchases
-    final purchasesQuery = _db.select(_db.purchases).join([
-      innerJoin(_db.suppliers, _db.suppliers.id.equalsExp(_db.purchases.supplierId)),
-    ]);
-    
     final debts = <int, Map<String, dynamic>>{};
-    
-    final rows = await purchasesQuery.get();
-    for (final row in rows) {
-      final p = row.readTable(_db.purchases);
-      final s = row.readTable(_db.suppliers);
-      
-      if (!debts.containsKey(s.id)) {
-        debts[s.id] = {
-          'supplierId': s.id,
-          'supplierName': s.name,
+
+    final allSuppliers = await _db.select(_db.suppliers).get();
+    final supNames = {for (final s in allSuppliers) s.id: s.name};
+
+    Map<String, dynamic> ensureEntry(int sid, String name) {
+      return debts.putIfAbsent(
+        sid,
+        () => {
+          'supplierId': sid,
+          'supplierName': name,
           'totalAmountOwed': 0.0,
           'totalAmountPaid': 0.0,
           'remainingDebt': 0.0,
-        };
+        },
+      );
+    }
+
+    // 1. فواتير المشتريات
+    final purchases = await _db.select(_db.purchases).get();
+    final payments = await _db.select(_db.vendorPayments).get();
+
+    for (final p in purchases) {
+      final entry = ensureEntry(p.supplierId, supNames[p.supplierId] ?? 'مورد #${p.supplierId}');
+      entry['totalAmountOwed'] = (entry['totalAmountOwed'] as double) + p.totalAmount;
+      entry['totalAmountPaid'] = (entry['totalAmountPaid'] as double) + p.paidAmount;
+    }
+
+    // 2. الديون القديمة وكشوفات الحساب المستوردة (legacy_balances)
+    try {
+      final legRows = await _db.customSelect(
+        'SELECT party_id, party_name, direction, base_amount FROM legacy_balances WHERE party_type = \'supplier\';',
+      ).get();
+      for (final r in legRows) {
+        final sid = r.read<int>('party_id');
+        final name = supNames[sid] ?? r.readNullable<String>('party_name') ?? 'مورد #$sid';
+        final entry = ensureEntry(sid, name);
+        final amt = (r.data['base_amount'] as num?)?.toDouble() ?? 0.0;
+        if (r.read<String>('direction') == 'credit_payable') {
+          entry['totalAmountOwed'] = (entry['totalAmountOwed'] as double) + amt;
+        } else {
+          entry['totalAmountPaid'] = (entry['totalAmountPaid'] as double) + amt;
+        }
       }
-      
-      debts[s.id]!['totalAmountOwed'] += p.totalAmount;
-      debts[s.id]!['totalAmountPaid'] += p.paidAmount;
+    } catch (_) {}
+
+    // 3. سندات التسديد المستقلة غير الموزعة على فواتير مشتريات
+    for (final sid in debts.keys.toList()) {
+      final supPurchases = purchases.where((p) => p.supplierId == sid).toList();
+      final supPayments = payments.where((v) => v.supplierId == sid).toList();
+      final paidOnPurchases = supPurchases.fold<double>(0.0, (s, p) => s + p.paidAmount);
+      final vpTotal = supPayments.fold<double>(0.0, (s, v) => s + v.amount);
+      final extraVp = (vpTotal - paidOnPurchases).clamp(0.0, double.infinity);
+      if (extraVp > 0) {
+        debts[sid]!['totalAmountPaid'] = (debts[sid]!['totalAmountPaid'] as double) + extraVp;
+      }
+      debts[sid]!['remainingDebt'] =
+          (debts[sid]!['totalAmountOwed'] as double) - (debts[sid]!['totalAmountPaid'] as double);
     }
-    
-    // Process remaining debt
-    for (final key in debts.keys) {
-      debts[key]!['remainingDebt'] = debts[key]!['totalAmountOwed'] - debts[key]!['totalAmountPaid'];
-    }
-    
-    // Only return suppliers where remainingDebt > 0
-    return debts.values.where((d) => d['remainingDebt'] > 0).toList();
+
+    // إرجاع الموردين الذين عليهم رصيد مستحق فعلي فقط
+    return debts.values.where((d) => (d['remainingDebt'] as double) > 0.01).toList();
   }
 
   @override

@@ -47,12 +47,23 @@ class _AiDocumentReviewScreenState extends ConsumerState<AiDocumentReviewScreen>
   List<AiExtractedStatementRow> _statementRows = [];
 
   final _partyNameCtrl = TextEditingController();
+  final _partyFocusNode = FocusNode();
   final _invNoCtrl = TextEditingController();
+  final _invNoFocusNode = FocusNode();
   final _docDateCtrl = TextEditingController(text: DateFormat('yyyy-MM-dd').format(DateTime.now()));
   final _manualAmountCtrl = TextEditingController();
+  bool _validationHighlight = false;
   String _currency = 'YER_OLD';
   String _targetRoute = 'purchase_invoice'; // purchase_invoice | supplier_debt | customer_debt | stocktake
   bool _importStatementDetailed = true;
+
+  double get _liveTotalDebit => _statementRows.fold(0.0, (s, r) => s + r.debit);
+  double get _liveTotalCredit => _statementRows.fold(0.0, (s, r) => s + r.credit);
+  double get _liveNetBalance => double.parse((_liveTotalDebit - _liveTotalCredit).abs().toStringAsFixed(2));
+  bool get _isLiveBalanced {
+    final rep = _result?.reportedFinalBalance ?? 0.0;
+    return rep == 0 || (_liveNetBalance - rep.abs()).abs() <= 5.0;
+  }
 
   List<SupplierEntity> _suppliers = [];
   List<CustomerEntity> _customers = [];
@@ -73,7 +84,9 @@ class _AiDocumentReviewScreenState extends ConsumerState<AiDocumentReviewScreen>
   void dispose() {
     _tabController.dispose();
     _partyNameCtrl.dispose();
+    _partyFocusNode.dispose();
     _invNoCtrl.dispose();
+    _invNoFocusNode.dispose();
     _docDateCtrl.dispose();
     _manualAmountCtrl.dispose();
     _archiveSearchCtrl.dispose();
@@ -265,7 +278,80 @@ class _AiDocumentReviewScreenState extends ConsumerState<AiDocumentReviewScreen>
 
   Future<void> _executeRouting() async {
     if (_pickedFiles.isEmpty && _result == null) return;
-    setState(() => _saving = true);
+
+    // تحقق إلزامي قبل الحفظ: اسم الشركة/المورد (أو العميل) ورقم الفاتورة/الكشف
+    final partyText = _partyNameCtrl.text.trim();
+    final invText = _invNoCtrl.text.trim();
+    final needsParty = _targetRoute != 'stocktake';
+    final needsInvoiceNo = _targetRoute != 'stocktake';
+
+    if (needsParty && partyText.isEmpty) {
+      setState(() => _validationHighlight = true);
+      _partyFocusNode.requestFocus();
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(_targetRoute == 'customer_debt'
+              ? '⚠️ لا يمكن الحفظ قبل كتابة أو اختيار اسم العميل.'
+              : '⚠️ لا يمكن الحفظ قبل كتابة أو اختيار اسم الشركة / المورد.'),
+          backgroundColor: Colors.red.shade700,
+        ),
+      );
+      return;
+    }
+
+    if (needsParty &&
+        _targetRoute != 'customer_debt' &&
+        _matchedSupplierId == null &&
+        (partyText == 'مؤسسة دوائية يمنية' || partyText == 'مورد' || partyText == 'غير محدد')) {
+      final proceed = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => Directionality(
+          textDirection: TextDirection.rtl,
+          child: AlertDialog(
+            title: const Text('تأكيد اسم الشركة / المورد'),
+            content: Text(
+              'اسم المورد الحالي «$partyText» يبدو عاماً ولم يتم ربطه بمورد مسجل.\nيرجى اختيار المورد/الشركة الحقيقية من القائمة أو تعديل الاسم قبل الحفظ.',
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx, false),
+                child: const Text('تعديل واختيار المورد'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(ctx, true),
+                child: const Text('الحفظ بهذا الاسم'),
+              ),
+            ],
+          ),
+        ),
+      );
+      if (proceed != true) {
+        if (mounted) {
+          setState(() => _validationHighlight = true);
+          _partyFocusNode.requestFocus();
+        }
+        return;
+      }
+    }
+
+    if (needsInvoiceNo && invText.isEmpty) {
+      if (!mounted) return;
+      setState(() => _validationHighlight = true);
+      _invNoFocusNode.requestFocus();
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: const Text('⚠️ لا يمكن الحفظ قبل كتابة رقم الفاتورة / رقم الكشف (لأنه غير ظاهر أو غير مقروء في الصورة).'),
+          backgroundColor: Colors.red.shade700,
+          duration: const Duration(seconds: 4),
+        ),
+      );
+      return;
+    }
+
+    setState(() {
+      _validationHighlight = false;
+      _saving = true;
+    });
 
     try {
       final scanner = sl<AiDocumentScannerService>();
@@ -396,11 +482,14 @@ class _AiDocumentReviewScreenState extends ConsumerState<AiDocumentReviewScreen>
             final isCreditPayable = row.debit >= row.credit;
             final amt = isCreditPayable ? row.debit : row.credit;
             if (amt <= 0) continue;
+            final effectiveInvNo = row.docNumber.trim().isNotEmpty
+                ? row.docNumber.trim()
+                : (_invNoCtrl.text.trim().isNotEmpty ? _invNoCtrl.text.trim() : null);
             final id = await openRepo.addLegacyBalance(
               partyType: 'supplier',
               partyId: supId,
               partyName: supName,
-              invoiceNumber: row.docNumber.isNotEmpty ? row.docNumber : null,
+              invoiceNumber: effectiveInvNo,
               direction: isCreditPayable ? 'credit_payable' : 'debit_receivable',
               amount: amt,
               currencyCode: row.currencyCode,
@@ -726,9 +815,21 @@ class _AiDocumentReviewScreenState extends ConsumerState<AiDocumentReviewScreen>
                                             width: 220,
                                             child: TextField(
                                               controller: _partyNameCtrl,
+                                              focusNode: _partyFocusNode,
+                                              onChanged: (_) {
+                                                if (_matchedSupplierId != null || _matchedCustomerId != null) {
+                                                  setState(() {
+                                                    _matchedSupplierId = null;
+                                                    _matchedCustomerId = null;
+                                                  });
+                                                }
+                                              },
                                               decoration: InputDecoration(
-                                                labelText: isCustomerRoute ? 'اسم العميل' : 'اسم المورد / الشركة',
+                                                labelText: isCustomerRoute ? 'اسم العميل *' : 'اسم المورد / الشركة *',
                                                 border: const OutlineInputBorder(),
+                                                enabledBorder: _validationHighlight && _partyNameCtrl.text.trim().isEmpty
+                                                    ? const OutlineInputBorder(borderSide: BorderSide(color: Colors.red, width: 1.8))
+                                                    : null,
                                                 isDense: true,
                                               ),
                                             ),
@@ -744,10 +845,22 @@ class _AiDocumentReviewScreenState extends ConsumerState<AiDocumentReviewScreen>
                                             onPressed: () => _createPartyInline(isCustomer: isCustomerRoute),
                                           ),
                                           SizedBox(
-                                            width: 120,
+                                            width: 145,
                                             child: TextField(
                                               controller: _invNoCtrl,
-                                              decoration: const InputDecoration(labelText: 'رقم الفاتورة', border: OutlineInputBorder(), isDense: true),
+                                              focusNode: _invNoFocusNode,
+                                              onChanged: (_) {
+                                                if (_validationHighlight) setState(() {});
+                                              },
+                                              decoration: InputDecoration(
+                                                labelText: 'رقم الفاتورة / الكشف *',
+                                                hintText: 'إلزامي قبل الحفظ',
+                                                border: const OutlineInputBorder(),
+                                                enabledBorder: _validationHighlight && _invNoCtrl.text.trim().isEmpty
+                                                    ? const OutlineInputBorder(borderSide: BorderSide(color: Colors.red, width: 1.8))
+                                                    : null,
+                                                isDense: true,
+                                              ),
                                             ),
                                           ),
                                           SizedBox(
@@ -829,21 +942,21 @@ class _AiDocumentReviewScreenState extends ConsumerState<AiDocumentReviewScreen>
                                           ),
                                         ],
                                       ),
-                                      if (_result != null && _statementRows.isNotEmpty) ...[
-                                        const SizedBox(height: 8),
-                                        Container(
-                                          padding: const EdgeInsets.all(8),
-                                          decoration: BoxDecoration(
-                                            color: _result!.isStatementBalanced ? Colors.green.shade50 : Colors.orange.shade50,
-                                            borderRadius: BorderRadius.circular(8),
-                                            border: Border.all(color: _result!.isStatementBalanced ? Colors.green.shade200 : Colors.orange.shade300),
+                                        if (_result != null && _statementRows.isNotEmpty) ...[
+                                          const SizedBox(height: 8),
+                                          Container(
+                                            padding: const EdgeInsets.all(8),
+                                            decoration: BoxDecoration(
+                                              color: _isLiveBalanced ? Colors.green.shade50 : Colors.orange.shade50,
+                                              borderRadius: BorderRadius.circular(8),
+                                              border: Border.all(color: _isLiveBalanced ? Colors.green.shade200 : Colors.orange.shade300),
+                                            ),
+                                            child: Text(
+                                              'فحص توازن الكشف (مباشر): إجمالي المدين (${_fmt.format(_liveTotalDebit)}) - إجمالي الدائن (${_fmt.format(_liveTotalCredit)}) = ${_fmt.format(_liveNetBalance)} | الرصيد بالكشف: ${_fmt.format(_result!.reportedFinalBalance)} ${_isLiveBalanced ? '✓ متوازن' : '⚠️ يمكنك التعديل أو إضافة سطر ناقص أدناه'}',
+                                              style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
+                                            ),
                                           ),
-                                          child: Text(
-                                            'فحص توازن الكشف: إجمالي المدين (${_fmt.format(_result!.computedTotalDebit)}) - إجمالي الدائن (${_fmt.format(_result!.computedTotalCredit)}) = ${_fmt.format(_result!.computedNetBalance)} | الرصيد بالكشف: ${_fmt.format(_result!.reportedFinalBalance)} ${_result!.isStatementBalanced ? '✓ متوازن' : '⚠️ يرجى مراجعة الأسطر المظللة'}',
-                                            style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
-                                          ),
-                                        ),
-                                      ],
+                                        ],
                                     ],
                                   ),
                                 ),
@@ -960,131 +1073,465 @@ class _AiDocumentReviewScreenState extends ConsumerState<AiDocumentReviewScreen>
     );
   }
 
-  Widget _buildPurchaseItemsTable() {
-    if (_purchaseItems.isEmpty) {
-      return const Padding(
-        padding: EdgeInsets.all(24),
-        child: Text('لا توجد أصناف تفصيلية مستخرجة. يمكنك حفظ المستند كدين مورد/عميل مع المبلغ الإجمالي أعلاه.'),
-      );
-    }
-    return SingleChildScrollView(
-      scrollDirection: Axis.horizontal,
-      child: DataTable(
-        headingRowColor: WidgetStateProperty.all(const Color(0xFFE2E8F0)),
-        columns: const [
-          DataColumn(label: Text('الصنف')),
-          DataColumn(label: Text('الكمية')),
-          DataColumn(label: Text('بونص')),
-          DataColumn(label: Text('الشراء')),
-          DataColumn(label: Text('ربح %')),
-          DataColumn(label: Text('البيع التلقائي')),
-          DataColumn(label: Text('الصلاحية')),
-          DataColumn(label: Text('حذف')),
-        ],
-        rows: List.generate(_purchaseItems.length, (i) {
-          final item = _purchaseItems[i];
-          return DataRow(cells: [
-            DataCell(SizedBox(
-              width: 170,
-              child: TextFormField(
-                initialValue: item.name,
-                decoration: const InputDecoration(isDense: true, border: InputBorder.none),
-                onChanged: (v) => item.name = v,
+  Future<void> _editOrAddStatementRowDialog({int? index}) async {
+    final existing = index != null ? _statementRows[index] : null;
+    DateTime pickedDate = DateTime.tryParse(existing?.docDate ?? '') ??
+        DateTime.tryParse(_docDateCtrl.text.trim()) ??
+        DateTime.now();
+    final typeCtrl = TextEditingController(text: existing?.docType ?? 'فاتورة مبيعات آجل');
+    final docNoCtrl = TextEditingController(text: existing?.docNumber ?? '');
+    final refCtrl = TextEditingController(text: existing?.referenceNo ?? '');
+    final descCtrl = TextEditingController(text: existing?.description ?? '');
+    final debitCtrl = TextEditingController(
+      text: existing != null && existing.debit > 0 ? existing.debit.toStringAsFixed(0) : '0',
+    );
+    final creditCtrl = TextEditingController(
+      text: existing != null && existing.credit > 0 ? existing.credit.toStringAsFixed(0) : '0',
+    );
+
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setD) => Directionality(
+          textDirection: TextDirection.rtl,
+          child: AlertDialog(
+            title: Text(index == null ? 'إضافة سطر ناقص في كشف الحساب' : 'تعديل سطر كشف الحساب #${index + 1}'),
+            content: SizedBox(
+              width: 480,
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Row(
+                      children: [
+                        Expanded(
+                          child: InkWell(
+                            onTap: () async {
+                              final d = await showDatePicker(
+                                context: ctx,
+                                initialDate: pickedDate,
+                                firstDate: DateTime(2015),
+                                lastDate: DateTime(2035),
+                              );
+                              if (d != null) setD(() => pickedDate = d);
+                            },
+                            child: InputDecorator(
+                              decoration: const InputDecoration(
+                                labelText: 'التاريخ (اختر)',
+                                border: OutlineInputBorder(),
+                                isDense: true,
+                                suffixIcon: Icon(Icons.calendar_month_rounded, size: 18, color: Colors.teal),
+                              ),
+                              child: Text(DateFormat('yyyy-MM-dd').format(pickedDate), style: const TextStyle(fontWeight: FontWeight.bold)),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: TextField(
+                            controller: typeCtrl,
+                            decoration: const InputDecoration(labelText: 'نوع المستند', border: OutlineInputBorder(), isDense: true),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 10),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: TextField(
+                            controller: docNoCtrl,
+                            decoration: const InputDecoration(labelText: 'رقم المستند / الفاتورة', border: OutlineInputBorder(), isDense: true),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: TextField(
+                            controller: refCtrl,
+                            decoration: const InputDecoration(labelText: 'رقم المرجع', border: OutlineInputBorder(), isDense: true),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 10),
+                    TextField(
+                      controller: descCtrl,
+                      maxLines: 2,
+                      decoration: const InputDecoration(labelText: 'البيان / التفاصيل', border: OutlineInputBorder(), isDense: true),
+                    ),
+                    const SizedBox(height: 10),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: TextField(
+                            controller: debitCtrl,
+                            keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                            decoration: const InputDecoration(
+                              labelText: 'مدين / علينا للمورد',
+                              border: OutlineInputBorder(),
+                              isDense: true,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: TextField(
+                            controller: creditCtrl,
+                            keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                            decoration: const InputDecoration(
+                              labelText: 'دائن / مسدّد أو مرتجع',
+                              border: OutlineInputBorder(),
+                              isDense: true,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
               ),
-            )),
-            DataCell(SizedBox(
-              width: 50,
-              child: TextFormField(
-                initialValue: '${item.qty}',
-                keyboardType: TextInputType.number,
-                decoration: const InputDecoration(isDense: true, border: InputBorder.none),
-                onChanged: (v) => setState(() => item.qty = int.tryParse(v) ?? 1),
+            ),
+            actions: [
+              TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('إلغاء')),
+              FilledButton.icon(
+                style: FilledButton.styleFrom(backgroundColor: const Color(0xFF059669)),
+                icon: const Icon(Icons.check, size: 18),
+                label: Text(index == null ? 'إضافة السطر' : 'حفظ التعديل'),
+                onPressed: () => Navigator.pop(ctx, true),
               ),
-            )),
-            DataCell(SizedBox(
-              width: 45,
-              child: TextFormField(
-                initialValue: '${item.bonusQty}',
-                keyboardType: TextInputType.number,
-                decoration: const InputDecoration(isDense: true, border: InputBorder.none),
-                onChanged: (v) => setState(() => item.bonusQty = int.tryParse(v) ?? 0),
-              ),
-            )),
-            DataCell(SizedBox(
-              width: 75,
-              child: TextFormField(
-                initialValue: item.unitCost.toStringAsFixed(0),
-                keyboardType: TextInputType.number,
-                decoration: const InputDecoration(isDense: true, border: InputBorder.none),
-                onChanged: (v) {
-                  setState(() {
-                    item.unitCost = double.tryParse(v) ?? 0;
-                    item.sellingPrice = SmartPricingEngine.calculateSellingPrice(cost: item.unitCost, marginPct: item.profitMarginPct);
-                  });
-                },
-              ),
-            )),
-            DataCell(SizedBox(
-              width: 55,
-              child: TextFormField(
-                initialValue: item.profitMarginPct.toStringAsFixed(0),
-                keyboardType: TextInputType.number,
-                decoration: const InputDecoration(isDense: true, border: InputBorder.none),
-                onChanged: (v) {
-                  setState(() {
-                    item.profitMarginPct = double.tryParse(v) ?? 20;
-                    item.sellingPrice = SmartPricingEngine.calculateSellingPrice(cost: item.unitCost, marginPct: item.profitMarginPct);
-                  });
-                },
-              ),
-            )),
-            DataCell(Text('${_fmt.format(item.sellingPrice)} ر.ي', style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.green))),
-            DataCell(Text(item.expiryDate.isNotEmpty ? item.expiryDate : '-')),
-            DataCell(IconButton(
-              icon: const Icon(Icons.delete_outline, color: Colors.red, size: 18),
-              onPressed: () => setState(() => _purchaseItems.removeAt(i)),
-            )),
-          ]);
-        }),
+            ],
+          ),
+        ),
       ),
+    );
+
+    if (ok == true) {
+      final newRow = AiExtractedStatementRow(
+        docDate: DateFormat('yyyy-MM-dd').format(pickedDate),
+        docType: typeCtrl.text.trim().isNotEmpty ? typeCtrl.text.trim() : 'حركة كشف',
+        docNumber: docNoCtrl.text.trim(),
+        description: descCtrl.text.trim(),
+        referenceNo: refCtrl.text.trim(),
+        debit: double.tryParse(debitCtrl.text.trim()) ?? 0.0,
+        credit: double.tryParse(creditCtrl.text.trim()) ?? 0.0,
+        currencyCode: existing?.currencyCode ?? _currency,
+        isBalancedWarning: false,
+      );
+      setState(() {
+        if (index == null) {
+          _statementRows.add(newRow);
+        } else {
+          _statementRows[index] = newRow;
+        }
+        _manualAmountCtrl.text = _liveNetBalance.toStringAsFixed(0);
+      });
+    }
+
+    typeCtrl.dispose();
+    docNoCtrl.dispose();
+    refCtrl.dispose();
+    descCtrl.dispose();
+    debitCtrl.dispose();
+    creditCtrl.dispose();
+  }
+
+  Future<void> _editOrAddPurchaseItemDialog({int? index}) async {
+    final existing = index != null ? _purchaseItems[index] : null;
+    final nameCtrl = TextEditingController(text: existing?.name ?? '');
+    final qtyCtrl = TextEditingController(text: '${existing?.qty ?? 1}');
+    final bonusCtrl = TextEditingController(text: '${existing?.bonusQty ?? 0}');
+    final costCtrl = TextEditingController(text: existing != null ? existing.unitCost.toStringAsFixed(2) : '0');
+    final discCtrl = TextEditingController(text: existing != null ? existing.discountPct.toStringAsFixed(1) : '0');
+    final marginCtrl = TextEditingController(text: existing != null ? existing.profitMarginPct.toStringAsFixed(1) : '20');
+    final batchCtrl = TextEditingController(text: existing?.batchNo ?? '');
+    DateTime expiryDate = DateTime.tryParse(existing?.expiryDate ?? '') ?? DateTime.now().add(const Duration(days: 365));
+
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setD) => Directionality(
+          textDirection: TextDirection.rtl,
+          child: AlertDialog(
+            title: Text(index == null ? 'إضافة صنف ناقص للفاتورة' : 'تعديل الصنف #${index + 1}'),
+            content: SizedBox(
+              width: 480,
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    TextField(
+                      controller: nameCtrl,
+                      decoration: const InputDecoration(labelText: 'اسم الدواء / الصنف *', border: OutlineInputBorder(), isDense: true),
+                    ),
+                    const SizedBox(height: 10),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: TextField(
+                            controller: qtyCtrl,
+                            keyboardType: TextInputType.number,
+                            decoration: const InputDecoration(labelText: 'الكمية', border: OutlineInputBorder(), isDense: true),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: TextField(
+                            controller: bonusCtrl,
+                            keyboardType: TextInputType.number,
+                            decoration: const InputDecoration(labelText: 'البونص (المجاني)', border: OutlineInputBorder(), isDense: true),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: TextField(
+                            controller: costCtrl,
+                            keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                            decoration: const InputDecoration(labelText: 'سعر الشراء', border: OutlineInputBorder(), isDense: true),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 10),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: TextField(
+                            controller: discCtrl,
+                            keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                            decoration: const InputDecoration(labelText: 'الخصم %', border: OutlineInputBorder(), isDense: true),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: TextField(
+                            controller: marginCtrl,
+                            keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                            decoration: const InputDecoration(labelText: 'نسبة الربح %', border: OutlineInputBorder(), isDense: true),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: TextField(
+                            controller: batchCtrl,
+                            decoration: const InputDecoration(labelText: 'رقم التشغيلة', border: OutlineInputBorder(), isDense: true),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 10),
+                    InkWell(
+                      onTap: () async {
+                        final d = await showDatePicker(
+                          context: ctx,
+                          initialDate: expiryDate,
+                          firstDate: DateTime(2020),
+                          lastDate: DateTime(2040),
+                        );
+                        if (d != null) setD(() => expiryDate = d);
+                      },
+                      child: InputDecorator(
+                        decoration: const InputDecoration(
+                          labelText: 'تاريخ الصلاحية (اختر)',
+                          border: OutlineInputBorder(),
+                          isDense: true,
+                          suffixIcon: Icon(Icons.calendar_month_rounded, color: Colors.teal),
+                        ),
+                        child: Text(DateFormat('yyyy-MM-dd').format(expiryDate), style: const TextStyle(fontWeight: FontWeight.bold)),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            actions: [
+              TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('إلغاء')),
+              FilledButton.icon(
+                style: FilledButton.styleFrom(backgroundColor: const Color(0xFF059669)),
+                icon: const Icon(Icons.check, size: 18),
+                label: Text(index == null ? 'إضافة الصنف' : 'حفظ التعديل'),
+                onPressed: () => Navigator.pop(ctx, true),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+
+    if (ok == true && nameCtrl.text.trim().isNotEmpty) {
+      final qty = (int.tryParse(qtyCtrl.text.trim()) ?? 1).clamp(1, 999999);
+      final bonus = (int.tryParse(bonusCtrl.text.trim()) ?? 0).clamp(0, 999999);
+      final cost = double.tryParse(costCtrl.text.trim()) ?? 0.0;
+      final disc = double.tryParse(discCtrl.text.trim()) ?? 0.0;
+      final margin = double.tryParse(marginCtrl.text.trim()) ?? 20.0;
+      final item = AiExtractedPurchaseItem(
+        name: nameCtrl.text.trim(),
+        qty: qty,
+        bonusQty: bonus,
+        unitCost: cost,
+        discountPct: disc,
+        profitMarginPct: margin,
+        sellingPrice: SmartPricingEngine.calculateSellingPrice(cost: cost, marginPct: margin),
+        expiryDate: DateFormat('yyyy-MM-dd').format(expiryDate),
+        batchNo: batchCtrl.text.trim(),
+        section: existing?.section ?? 'أدوية',
+      );
+      setState(() {
+        if (index == null) {
+          _purchaseItems.add(item);
+        } else {
+          _purchaseItems[index] = item;
+        }
+      });
+    }
+
+    nameCtrl.dispose();
+    qtyCtrl.dispose();
+    bonusCtrl.dispose();
+    costCtrl.dispose();
+    discCtrl.dispose();
+    marginCtrl.dispose();
+    batchCtrl.dispose();
+  }
+
+  Widget _buildPurchaseItemsTable() {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Padding(
+          padding: const EdgeInsets.only(bottom: 8),
+          child: Row(
+            children: [
+              Text('الأصناف المستخرجة (${_purchaseItems.length})', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
+              const Spacer(),
+              FilledButton.tonalIcon(
+                icon: const Icon(Icons.add_circle_outline, size: 17),
+                label: const Text('+ إضافة صنف ناقص'),
+                onPressed: () => _editOrAddPurchaseItemDialog(),
+              ),
+            ],
+          ),
+        ),
+        if (_purchaseItems.isEmpty)
+          const Padding(
+            padding: EdgeInsets.all(24),
+            child: Text('لا توجد أصناف تفصيلية مستخرجة. يمكنك إضافة صنف يدوياً أو حفظ المستند كدين مورد/عميل أعلاه.'),
+          )
+        else
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: DataTable(
+              headingRowColor: WidgetStateProperty.all(const Color(0xFFE2E8F0)),
+              columns: const [
+                DataColumn(label: Text('الصنف')),
+                DataColumn(label: Text('الكمية')),
+                DataColumn(label: Text('بونص')),
+                DataColumn(label: Text('الشراء')),
+                DataColumn(label: Text('ربح %')),
+                DataColumn(label: Text('البيع التلقائي')),
+                DataColumn(label: Text('الصلاحية')),
+                DataColumn(label: Text('تعديل / حذف')),
+              ],
+              rows: List.generate(_purchaseItems.length, (i) {
+                final item = _purchaseItems[i];
+                return DataRow(cells: [
+                  DataCell(SizedBox(width: 170, child: Text(item.name, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w600)))),
+                  DataCell(Text('${item.qty}')),
+                  DataCell(Text('${item.bonusQty}')),
+                  DataCell(Text(_fmt.format(item.unitCost))),
+                  DataCell(Text('${item.profitMarginPct.toStringAsFixed(0)}%')),
+                  DataCell(Text('${_fmt.format(item.sellingPrice)} ر.ي', style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.green))),
+                  DataCell(Text(item.expiryDate.isNotEmpty ? item.expiryDate : '-')),
+                  DataCell(Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      IconButton(
+                        tooltip: 'تعديل الصنف',
+                        icon: const Icon(Icons.edit_outlined, color: Color(0xFF0284C7), size: 18),
+                        onPressed: () => _editOrAddPurchaseItemDialog(index: i),
+                      ),
+                      IconButton(
+                        tooltip: 'حذف الصنف',
+                        icon: const Icon(Icons.delete_outline, color: Colors.red, size: 18),
+                        onPressed: () => setState(() => _purchaseItems.removeAt(i)),
+                      ),
+                    ],
+                  )),
+                ]);
+              }),
+            ),
+          ),
+      ],
     );
   }
 
   Widget _buildStatementTable() {
-    return SingleChildScrollView(
-      scrollDirection: Axis.horizontal,
-      child: DataTable(
-        headingRowColor: WidgetStateProperty.all(const Color(0xFFE2E8F0)),
-        columns: const [
-          DataColumn(label: Text('التاريخ')),
-          DataColumn(label: Text('نوع المستند')),
-          DataColumn(label: Text('الرقم')),
-          DataColumn(label: Text('البيان')),
-          DataColumn(label: Text('المرجع')),
-          DataColumn(label: Text('مدين')),
-          DataColumn(label: Text('دائن')),
-          DataColumn(label: Text('حذف')),
-        ],
-        rows: List.generate(_statementRows.length, (i) {
-          final r = _statementRows[i];
-          return DataRow(
-            color: r.isBalancedWarning ? WidgetStateProperty.all(Colors.orange.shade50) : null,
-            cells: [
-              DataCell(Text(r.docDate)),
-              DataCell(Text(r.docType)),
-              DataCell(Text(r.docNumber)),
-              DataCell(SizedBox(width: 180, child: Text(r.description, overflow: TextOverflow.ellipsis))),
-              DataCell(Text(r.referenceNo)),
-              DataCell(Text(_fmt.format(r.debit), style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.red))),
-              DataCell(Text(_fmt.format(r.credit), style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.green))),
-              DataCell(IconButton(
-                icon: const Icon(Icons.delete_outline, color: Colors.red, size: 18),
-                onPressed: () => setState(() => _statementRows.removeAt(i)),
-              )),
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Padding(
+          padding: const EdgeInsets.only(bottom: 8),
+          child: Row(
+            children: [
+              Text('سطور كشف الحساب المستخرجة (${_statementRows.length})', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
+              const Spacer(),
+              FilledButton.tonalIcon(
+                icon: const Icon(Icons.add_circle_outline, size: 17),
+                label: const Text('+ إضافة سطر ناقص'),
+                onPressed: () => _editOrAddStatementRowDialog(),
+              ),
             ],
-          );
-        }),
-      ),
+          ),
+        ),
+        SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          child: DataTable(
+            headingRowColor: WidgetStateProperty.all(const Color(0xFFE2E8F0)),
+            columns: const [
+              DataColumn(label: Text('التاريخ')),
+              DataColumn(label: Text('نوع المستند')),
+              DataColumn(label: Text('الرقم')),
+              DataColumn(label: Text('البيان')),
+              DataColumn(label: Text('المرجع')),
+              DataColumn(label: Text('مدين')),
+              DataColumn(label: Text('دائن')),
+              DataColumn(label: Text('تعديل / حذف')),
+            ],
+            rows: List.generate(_statementRows.length, (i) {
+              final r = _statementRows[i];
+              return DataRow(
+                color: r.isBalancedWarning ? WidgetStateProperty.all(Colors.orange.shade50) : null,
+                cells: [
+                  DataCell(Text(r.docDate)),
+                  DataCell(Text(r.docType)),
+                  DataCell(Text(r.docNumber)),
+                  DataCell(SizedBox(width: 170, child: Text(r.description, overflow: TextOverflow.ellipsis))),
+                  DataCell(Text(r.referenceNo)),
+                  DataCell(Text(_fmt.format(r.debit), style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.red))),
+                  DataCell(Text(_fmt.format(r.credit), style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.green))),
+                  DataCell(Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      IconButton(
+                        tooltip: 'تعديل السطر',
+                        icon: const Icon(Icons.edit_outlined, color: Color(0xFF0284C7), size: 18),
+                        onPressed: () => _editOrAddStatementRowDialog(index: i),
+                      ),
+                      IconButton(
+                        tooltip: 'حذف السطر',
+                        icon: const Icon(Icons.delete_outline, color: Colors.red, size: 18),
+                        onPressed: () => setState(() {
+                          _statementRows.removeAt(i);
+                          _manualAmountCtrl.text = _liveNetBalance.toStringAsFixed(0);
+                        }),
+                      ),
+                    ],
+                  )),
+                ],
+              );
+            }),
+          ),
+        ),
+      ],
     );
   }
 }
