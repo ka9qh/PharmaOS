@@ -39,8 +39,7 @@ class _StocktakeScreenState extends ConsumerState<StocktakeScreen> with SingleTi
   final _qtyPacksFocus = FocusNode();
   final _qtyStripsCtrl = TextEditingController(text: '0');
   final _qtyPillsCtrl = TextEditingController(text: '0');
-  final _expiryMmYyyyCtrl = TextEditingController();
-  final _expiryFocus = FocusNode();
+  DateTime _selectedExpiryDate = DateTime.now().add(const Duration(days: 365));
   final _batchCtrl = TextEditingController();
 
   // خانات الأسعار التلقائية للوحدات (باكت / شريط / حبة) + نسبة الربح %
@@ -89,30 +88,6 @@ class _StocktakeScreenState extends ConsumerState<StocktakeScreen> with SingleTi
     return 1;
   }
 
-  /// تحويل تاريخ MM/YYYY أو YYYY-MM-DD إلى YYYY-MM-DD معتمد
-  static String parseExpiryMmYyyy(String raw) {
-    final clean = raw.trim().replaceAll('-', '/');
-    final mmYyyy = RegExp(r'^(\d{1,2})/(\d{4})$').firstMatch(clean);
-    if (mmYyyy != null) {
-      final m = int.tryParse(mmYyyy.group(1)!) ?? 12;
-      final y = int.tryParse(mmYyyy.group(2)!) ?? DateTime.now().year + 1;
-      final clampedM = m.clamp(1, 12);
-      final lastDay = DateTime(y, clampedM + 1, 0).day;
-      return '${y.toString().padLeft(4, '0')}-${clampedM.toString().padLeft(2, '0')}-${lastDay.toString().padLeft(2, '0')}';
-    }
-    final mmYy = RegExp(r'^(\d{1,2})/(\d{2})$').firstMatch(clean);
-    if (mmYy != null) {
-      final m = (int.tryParse(mmYy.group(1)!) ?? 12).clamp(1, 12);
-      final y = 2000 + (int.tryParse(mmYy.group(2)!) ?? 28);
-      final lastDay = DateTime(y, m + 1, 0).day;
-      return '${y.toString().padLeft(4, '0')}-${m.toString().padLeft(2, '0')}-${lastDay.toString().padLeft(2, '0')}';
-    }
-    final parsed = DateTime.tryParse(raw.trim());
-    if (parsed != null) return DateFormat('yyyy-MM-dd').format(parsed);
-    final def = DateTime.now().add(const Duration(days: 365));
-    return DateFormat('yyyy-MM-dd').format(def);
-  }
-
   bool _handleGlobalKey(KeyEvent event) {
     if (!mounted || event is! KeyDownEvent) return false;
     final route = ModalRoute.of(context);
@@ -147,8 +122,7 @@ class _StocktakeScreenState extends ConsumerState<StocktakeScreen> with SingleTi
     super.initState();
     _tabController = TabController(length: 2, vsync: this);
     HardwareKeyboard.instance.addHandler(_handleGlobalKey);
-    final defExp = DateTime.now().add(const Duration(days: 365));
-    _expiryMmYyyyCtrl.text = '${defExp.month.toString().padLeft(2, '0')}/${defExp.year}';
+    _selectedExpiryDate = DateTime.now().add(const Duration(days: 365));
     SmartPricingEngine.getDefaultMarginPct().then((pct) {
       if (mounted) {
         setState(() {
@@ -171,8 +145,6 @@ class _StocktakeScreenState extends ConsumerState<StocktakeScreen> with SingleTi
     _qtyPacksFocus.dispose();
     _qtyStripsCtrl.dispose();
     _qtyPillsCtrl.dispose();
-    _expiryMmYyyyCtrl.dispose();
-    _expiryFocus.dispose();
     _batchCtrl.dispose();
     _packCostCtrl.dispose();
     _packCostFocus.dispose();
@@ -455,7 +427,36 @@ class _StocktakeScreenState extends ConsumerState<StocktakeScreen> with SingleTi
     stripCtrl.dispose();
   }
 
-  Future<void> _saveRapidItem() async {
+  Future<void> _pickExpiryDate() async {
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: _selectedExpiryDate,
+      firstDate: DateTime(2020),
+      lastDate: DateTime(2040),
+      helpText: 'اختر تاريخ انتهاء الصلاحية',
+      confirmText: 'تأكيد التاريخ',
+      cancelText: 'إلغاء',
+    );
+    if (picked != null && mounted) {
+      setState(() => _selectedExpiryDate = picked);
+    }
+  }
+
+  Future<void> _duplicateExistingRow(StocktakeItemEntity item) async {
+    final med = await sl<MedicinesRepository>().getById(item.medicineId);
+    if (med == null || !mounted) return;
+    _selectMedicineForStocktake(med);
+    if (item.categorySection != null && _sections.contains(item.categorySection)) {
+      setState(() => _section = item.categorySection!);
+    }
+    await _pickExpiryDate();
+    if (mounted) {
+      _qtyPacksFocus.requestFocus();
+      _qtyPacksCtrl.selection = TextSelection(baseOffset: 0, extentOffset: _qtyPacksCtrl.text.length);
+    }
+  }
+
+  Future<void> _saveRapidItem({bool duplicateForAnotherExpiry = false}) async {
     final session = _activeSession;
     final med = _selectedMed;
     if (session == null || session.status != 'draft' || med == null) return;
@@ -485,7 +486,7 @@ class _StocktakeScreenState extends ConsumerState<StocktakeScreen> with SingleTi
     final pillSell = double.tryParse(_pillSellCtrl.text.trim()) ??
         ((double.tryParse(_packSellCtrl.text.trim()) ?? 0.0) / _pillsPerPack);
     final margin = double.tryParse(_marginCtrl.text.trim()) ?? _defaultMarginPct;
-    final expIso = parseExpiryMmYyyy(_expiryMmYyyyCtrl.text);
+    final expIso = DateFormat('yyyy-MM-dd').format(_selectedExpiryDate);
 
     await sl<StocktakeRepository>().upsertStocktakeItem(
       sessionId: session.id,
@@ -502,6 +503,32 @@ class _StocktakeScreenState extends ConsumerState<StocktakeScreen> with SingleTi
     final updatedItems = await sl<StocktakeRepository>().getSessionItems(session.id);
     final updatedSessions = await sl<StocktakeRepository>().getSessions();
     if (!mounted) return;
+
+    if (duplicateForAnotherExpiry) {
+      setState(() {
+        _items = updatedItems;
+        _sessions = updatedSessions;
+        _activeSession = updatedSessions.where((s) => s.id == session.id).firstOrNull;
+        _qtyPacksCtrl.text = '1';
+        _qtyStripsCtrl.text = '0';
+        _qtyPillsCtrl.text = '0';
+        _batchCtrl.clear();
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('تم حفظ الدفعة ($expIso) ✓ اختر الآن تاريخ الصلاحية والكمية للدفعة الثانية لنفس الصنف'),
+          backgroundColor: Colors.teal,
+          duration: const Duration(seconds: 3),
+        ),
+      );
+      await _pickExpiryDate();
+      if (mounted) {
+        _qtyPacksFocus.requestFocus();
+        _qtyPacksCtrl.selection = TextSelection(baseOffset: 0, extentOffset: _qtyPacksCtrl.text.length);
+      }
+      return;
+    }
+
     setState(() {
       _items = updatedItems;
       _sessions = updatedSessions;
@@ -680,7 +707,12 @@ class _StocktakeScreenState extends ConsumerState<StocktakeScreen> with SingleTi
                 ),
               if (isDraft)
                 FilledButton.icon(
-                  style: FilledButton.styleFrom(backgroundColor: const Color(0xFF059669)),
+                  style: FilledButton.styleFrom(
+                    backgroundColor: const Color(0xFF059669),
+                    foregroundColor: Colors.white,
+                    disabledBackgroundColor: Colors.white12,
+                    disabledForegroundColor: Colors.white54,
+                  ),
                   icon: _approving
                       ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2))
                       : const Icon(Icons.verified_rounded, size: 18),
@@ -700,7 +732,7 @@ class _StocktakeScreenState extends ConsumerState<StocktakeScreen> with SingleTi
               color: Colors.white,
               borderRadius: BorderRadius.circular(14),
               border: Border.all(color: Colors.teal.shade200, width: 1.4),
-              boxShadow: [BoxShadow(color: Colors.black.withOpacity(0.04), blurRadius: 8)],
+              boxShadow: [BoxShadow(color: Colors.black.withValues(alpha: 0.04), blurRadius: 8)],
             ),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -728,21 +760,27 @@ class _StocktakeScreenState extends ConsumerState<StocktakeScreen> with SingleTi
                       ),
                     ),
                     SizedBox(
-                      width: 120,
+                      width: 165,
                       child: DropdownButtonFormField<String>(
                         value: _section,
+                        isExpanded: true,
                         isDense: true,
                         decoration: InputDecoration(
                           labelText: 'القسم',
                           border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
-                          contentPadding: const EdgeInsets.symmetric(horizontal: 8, vertical: 10),
+                          contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
                         ),
-                        items: _sections.map((s) => DropdownMenuItem(value: s, child: Text(s, style: const TextStyle(fontSize: 12)))).toList(),
+                        items: _sections
+                            .map((s) => DropdownMenuItem(
+                                  value: s,
+                                  child: Text(s, style: const TextStyle(fontSize: 12.5), overflow: TextOverflow.ellipsis, maxLines: 1),
+                                ))
+                            .toList(),
                         onChanged: (v) => setState(() => _section = v ?? 'أدوية'),
                       ),
                     ),
                     SizedBox(
-                      width: 68,
+                      width: 74,
                       child: TextField(
                         controller: _qtyPacksCtrl,
                         focusNode: _qtyPacksFocus,
@@ -750,13 +788,13 @@ class _StocktakeScreenState extends ConsumerState<StocktakeScreen> with SingleTi
                         textAlign: TextAlign.center,
                         decoration: InputDecoration(labelText: 'باكت', border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)), isDense: true),
                         onSubmitted: (_) {
-                          _expiryFocus.requestFocus();
-                          _expiryMmYyyyCtrl.selection = TextSelection(baseOffset: 0, extentOffset: _expiryMmYyyyCtrl.text.length);
+                          _packCostFocus.requestFocus();
+                          _packCostCtrl.selection = TextSelection(baseOffset: 0, extentOffset: _packCostCtrl.text.length);
                         },
                       ),
                     ),
                     SizedBox(
-                      width: 62,
+                      width: 70,
                       child: TextField(
                         controller: _qtyStripsCtrl,
                         keyboardType: TextInputType.number,
@@ -765,7 +803,7 @@ class _StocktakeScreenState extends ConsumerState<StocktakeScreen> with SingleTi
                       ),
                     ),
                     SizedBox(
-                      width: 62,
+                      width: 70,
                       child: TextField(
                         controller: _qtyPillsCtrl,
                         keyboardType: TextInputType.number,
@@ -774,29 +812,31 @@ class _StocktakeScreenState extends ConsumerState<StocktakeScreen> with SingleTi
                       ),
                     ),
                     SizedBox(
-                      width: 112,
-                      child: TextField(
-                        controller: _expiryMmYyyyCtrl,
-                        focusNode: _expiryFocus,
-                        textAlign: TextAlign.center,
-                        decoration: InputDecoration(
-                          labelText: 'الصلاحية MM/YYYY',
-                          hintText: '08/2028',
-                          border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
-                          isDense: true,
+                      width: 170,
+                      child: InkWell(
+                        borderRadius: BorderRadius.circular(10),
+                        onTap: _pickExpiryDate,
+                        child: InputDecorator(
+                          decoration: InputDecoration(
+                            labelText: 'تاريخ الصلاحية (اختر)',
+                            border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+                            isDense: true,
+                            contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+                            suffixIcon: const Icon(Icons.calendar_month_rounded, size: 19, color: Colors.teal),
+                          ),
+                          child: Text(
+                            DateFormat('yyyy-MM-dd').format(_selectedExpiryDate),
+                            style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+                          ),
                         ),
-                        onSubmitted: (_) {
-                          _packCostFocus.requestFocus();
-                          _packCostCtrl.selection = TextSelection(baseOffset: 0, extentOffset: _packCostCtrl.text.length);
-                        },
                       ),
                     ),
                     SizedBox(
-                      width: 96,
+                      width: 130,
                       child: TextField(
                         controller: _batchCtrl,
                         decoration: InputDecoration(
-                          labelText: 'التشغيلة (اختياري)',
+                          labelText: 'رقم التشغيلة',
                           border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
                           isDense: true,
                         ),
@@ -809,7 +849,17 @@ class _StocktakeScreenState extends ConsumerState<StocktakeScreen> with SingleTi
                       ),
                       icon: const Icon(Icons.check, size: 18),
                       label: const Text('حفظ الصنف (Enter)'),
-                      onPressed: _selectedMed == null ? null : _saveRapidItem,
+                      onPressed: _selectedMed == null ? null : () => _saveRapidItem(),
+                    ),
+                    FilledButton.tonalIcon(
+                      style: FilledButton.styleFrom(
+                        backgroundColor: Colors.teal.shade50,
+                        foregroundColor: Colors.teal.shade900,
+                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 13),
+                      ),
+                      icon: const Icon(Icons.copy_all_rounded, size: 18),
+                      label: const Text('حفظ وتكرار بتاريخ آخر'),
+                      onPressed: _selectedMed == null ? null : () => _saveRapidItem(duplicateForAnotherExpiry: true),
                     ),
                   ],
                 ),
@@ -1037,7 +1087,7 @@ class _StocktakeScreenState extends ConsumerState<StocktakeScreen> with SingleTi
                         DataColumn(label: Text('تكلفة الباكت/الحبة', style: TextStyle(fontWeight: FontWeight.bold))),
                         DataColumn(label: Text('بيع الباكت/الحبة', style: TextStyle(fontWeight: FontWeight.bold))),
                         DataColumn(label: Text('إجمالي التكلفة', style: TextStyle(fontWeight: FontWeight.bold))),
-                        DataColumn(label: Text('حذف', style: TextStyle(fontWeight: FontWeight.bold))),
+                        DataColumn(label: Text('إجراءات', style: TextStyle(fontWeight: FontWeight.bold))),
                       ],
                       rows: _items.map((item) {
                         final pillsPerPack = UnitConverter.toTotalPills(
@@ -1062,12 +1112,25 @@ class _StocktakeScreenState extends ConsumerState<StocktakeScreen> with SingleTi
                           DataCell(Text('${_fmt.format(item.lineTotal)} ر.ي', style: const TextStyle(fontWeight: FontWeight.bold))),
                           DataCell(
                             isDraft
-                                ? IconButton(
-                                    icon: const Icon(Icons.delete_outline, color: Colors.red, size: 18),
-                                    onPressed: () async {
-                                      await sl<StocktakeRepository>().deleteStocktakeItem(item.id, session.id);
-                                      await _loadData();
-                                    },
+                                ? Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Tooltip(
+                                        message: 'تكرار الصنف بكمية وتاريخ صلاحية آخر',
+                                        child: IconButton(
+                                          icon: const Icon(Icons.copy_all_rounded, color: Colors.teal, size: 18),
+                                          onPressed: () => _duplicateExistingRow(item),
+                                        ),
+                                      ),
+                                      IconButton(
+                                        tooltip: 'حذف السطر',
+                                        icon: const Icon(Icons.delete_outline, color: Colors.red, size: 18),
+                                        onPressed: () async {
+                                          await sl<StocktakeRepository>().deleteStocktakeItem(item.id, session.id);
+                                          await _loadData();
+                                        },
+                                      ),
+                                    ],
                                   )
                                 : const Icon(Icons.lock_outline, size: 16, color: Colors.grey),
                           ),

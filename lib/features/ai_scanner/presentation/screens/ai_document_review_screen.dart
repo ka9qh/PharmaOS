@@ -751,10 +751,28 @@ class _AiDocumentReviewScreenState extends ConsumerState<AiDocumentReviewScreen>
                                             ),
                                           ),
                                           SizedBox(
-                                            width: 115,
+                                            width: 155,
                                             child: TextField(
                                               controller: _docDateCtrl,
-                                              decoration: const InputDecoration(labelText: 'التاريخ', border: OutlineInputBorder(), isDense: true),
+                                              readOnly: true,
+                                              onTap: () async {
+                                                final cur = DateTime.tryParse(_docDateCtrl.text.trim()) ?? DateTime.now();
+                                                final picked = await showDatePicker(
+                                                  context: context,
+                                                  initialDate: cur,
+                                                  firstDate: DateTime(2015),
+                                                  lastDate: DateTime(2035),
+                                                );
+                                                if (picked != null) {
+                                                  setState(() => _docDateCtrl.text = DateFormat('yyyy-MM-dd').format(picked));
+                                                }
+                                              },
+                                              decoration: const InputDecoration(
+                                                labelText: 'التاريخ (اختر)',
+                                                border: OutlineInputBorder(),
+                                                isDense: true,
+                                                suffixIcon: Icon(Icons.calendar_month_rounded, size: 18, color: Colors.teal),
+                                              ),
                                             ),
                                           ),
                                           if (_targetRoute == 'supplier_debt' || _targetRoute == 'customer_debt')

@@ -231,8 +231,18 @@ class _LegacyBalancesScreenState extends ConsumerState<LegacyBalancesScreen> wit
                     if (isCustomer)
                       DropdownButtonFormField<int>(
                         value: selectedPartyId,
-                        decoration: const InputDecoration(labelText: 'اختر العميل', border: OutlineInputBorder()),
-                        items: _customers.map((c) => DropdownMenuItem(value: c.id, child: Text(c.name))).toList(),
+                        isExpanded: true,
+                        decoration: const InputDecoration(
+                          labelText: 'اختر العميل',
+                          border: OutlineInputBorder(),
+                          contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+                        ),
+                        items: _customers
+                            .map((c) => DropdownMenuItem(
+                                  value: c.id,
+                                  child: Text(c.name, overflow: TextOverflow.ellipsis, maxLines: 1),
+                                ))
+                            .toList(),
                         onChanged: (v) {
                           final c = _customers.where((e) => e.id == v).firstOrNull;
                           setD(() {
@@ -244,8 +254,18 @@ class _LegacyBalancesScreenState extends ConsumerState<LegacyBalancesScreen> wit
                     else
                       DropdownButtonFormField<int>(
                         value: selectedPartyId,
-                        decoration: const InputDecoration(labelText: 'اختر المورد / الشركة', border: OutlineInputBorder()),
-                        items: _suppliers.map((s) => DropdownMenuItem(value: s.id, child: Text(s.name))).toList(),
+                        isExpanded: true,
+                        decoration: const InputDecoration(
+                          labelText: 'اختر المورد / الشركة',
+                          border: OutlineInputBorder(),
+                          contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+                        ),
+                        items: _suppliers
+                            .map((s) => DropdownMenuItem(
+                                  value: s.id,
+                                  child: Text(s.name, overflow: TextOverflow.ellipsis, maxLines: 1),
+                                ))
+                            .toList(),
                         onChanged: (v) {
                           final s = _suppliers.where((e) => e.id == v).firstOrNull;
                           setD(() {
@@ -293,9 +313,17 @@ class _LegacyBalancesScreenState extends ConsumerState<LegacyBalancesScreen> wit
                           flex: 2,
                           child: DropdownButtonFormField<String>(
                             value: currencyCode,
-                            decoration: const InputDecoration(labelText: 'العملة', border: OutlineInputBorder()),
+                            isExpanded: true,
+                            decoration: const InputDecoration(
+                              labelText: 'العملة',
+                              border: OutlineInputBorder(),
+                              contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+                            ),
                             items: _currencies
-                                .map((c) => DropdownMenuItem(value: c.code, child: Text('${c.nameAr} (${c.symbol})')))
+                                .map((c) => DropdownMenuItem(
+                                      value: c.code,
+                                      child: Text('${c.nameAr} (${c.symbol})', overflow: TextOverflow.ellipsis, maxLines: 1),
+                                    ))
                                 .toList(),
                             onChanged: (v) => setD(() => currencyCode = v ?? 'YER_OLD'),
                           ),

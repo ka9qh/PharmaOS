@@ -833,14 +833,25 @@ class _ErpReportsHubScreenState extends State<ErpReportsHubScreen> {
                             },
                           ),
                           SizedBox(
-                            width: 240,
+                            width: 310,
                             child: DropdownButtonFormField<int>(
                               value: _selectedPartyId,
+                              isExpanded: true,
                               isDense: true,
-                              decoration: const InputDecoration(labelText: 'اختر الحساب', border: OutlineInputBorder()),
+                              decoration: InputDecoration(
+                                labelText: 'اختر الحساب',
+                                border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+                                contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                              ),
                               items: (_statementPartyType == 'supplier'
-                                      ? _suppliers.map((s) => DropdownMenuItem(value: s.id, child: Text(s.name)))
-                                      : _customers.map((c) => DropdownMenuItem(value: c.id, child: Text(c.name))))
+                                      ? _suppliers.map((s) => DropdownMenuItem(
+                                            value: s.id,
+                                            child: Text(s.name, overflow: TextOverflow.ellipsis, maxLines: 1),
+                                          ))
+                                      : _customers.map((c) => DropdownMenuItem(
+                                            value: c.id,
+                                            child: Text(c.name, overflow: TextOverflow.ellipsis, maxLines: 1),
+                                          )))
                                   .toList(),
                               onChanged: (v) {
                                 setState(() => _selectedPartyId = v);

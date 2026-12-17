@@ -191,8 +191,19 @@ class _ErpAdvancedModulesScreenState extends State<ErpAdvancedModulesScreen> wit
                         Expanded(
                           child: DropdownButtonFormField<int>(
                             value: fromWhId,
-                            decoration: const InputDecoration(labelText: 'من مستودع', border: OutlineInputBorder(), isDense: true),
-                            items: _warehouses.map((w) => DropdownMenuItem(value: w['id'] as int, child: Text('${w['name']}'))).toList(),
+                            isExpanded: true,
+                            decoration: const InputDecoration(
+                              labelText: 'من مستودع',
+                              border: OutlineInputBorder(),
+                              isDense: true,
+                              contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+                            ),
+                            items: _warehouses
+                                .map((w) => DropdownMenuItem(
+                                      value: w['id'] as int,
+                                      child: Text('${w['name']}', overflow: TextOverflow.ellipsis, maxLines: 1),
+                                    ))
+                                .toList(),
                             onChanged: (v) => setD(() => fromWhId = v ?? fromWhId),
                           ),
                         ),
@@ -203,8 +214,19 @@ class _ErpAdvancedModulesScreenState extends State<ErpAdvancedModulesScreen> wit
                         Expanded(
                           child: DropdownButtonFormField<int>(
                             value: toWhId,
-                            decoration: const InputDecoration(labelText: 'إلى مستودع', border: OutlineInputBorder(), isDense: true),
-                            items: _warehouses.map((w) => DropdownMenuItem(value: w['id'] as int, child: Text('${w['name']}'))).toList(),
+                            isExpanded: true,
+                            decoration: const InputDecoration(
+                              labelText: 'إلى مستودع',
+                              border: OutlineInputBorder(),
+                              isDense: true,
+                              contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+                            ),
+                            items: _warehouses
+                                .map((w) => DropdownMenuItem(
+                                      value: w['id'] as int,
+                                      child: Text('${w['name']}', overflow: TextOverflow.ellipsis, maxLines: 1),
+                                    ))
+                                .toList(),
                             onChanged: (v) => setD(() => toWhId = v ?? toWhId),
                           ),
                         ),
@@ -409,6 +431,26 @@ class _ErpAdvancedModulesScreenState extends State<ErpAdvancedModulesScreen> wit
                   TextField(controller: partyCtrl, decoration: const InputDecoration(labelText: 'اسم المستفيد / الساحب *', border: OutlineInputBorder())),
                   const SizedBox(height: 8),
                   TextField(controller: amtCtrl, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'المبلغ (ر.ي) *', border: OutlineInputBorder())),
+                  const SizedBox(height: 8),
+                  InkWell(
+                    onTap: () async {
+                      final picked = await showDatePicker(
+                        context: ctx,
+                        initialDate: due,
+                        firstDate: DateTime(2020),
+                        lastDate: DateTime(2035),
+                      );
+                      if (picked != null) setD(() => due = picked);
+                    },
+                    child: InputDecorator(
+                      decoration: const InputDecoration(
+                        labelText: 'تاريخ الاستحقاق (اضغط للاختيار)',
+                        border: OutlineInputBorder(),
+                        suffixIcon: Icon(Icons.calendar_month_rounded, color: Colors.teal),
+                      ),
+                      child: Text(DateFormat('yyyy-MM-dd').format(due), style: const TextStyle(fontWeight: FontWeight.bold)),
+                    ),
+                  ),
                 ],
               ),
             ),
