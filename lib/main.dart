@@ -23,10 +23,14 @@ import 'features/closing/presentation/widgets/pre_exit_shift_closing_dialog.dart
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  // ضبط سقف كاش الصور والذاكرة لحماية الأجهزة القديمة ذات الرام المحدود (2 جيجا رام)
+  PaintingBinding.instance.imageCache.maximumSize = 40;
+  PaintingBinding.instance.imageCache.maximumSizeBytes = 25 << 20;
+
   await windowManager.ensureInitialized();
   
   WindowOptions windowOptions = const WindowOptions(
-    size: Size(1280, 720),
+    size: Size(1180, 680),
     center: true,
     title: 'PharmaOS - نظام الصيدليات المتطور',
   );
@@ -42,28 +46,10 @@ Future<void> main() async {
   // 2) تهيئة خدمة الوقت والتاريخ الرسمي ورصد منتصف الليل التلقائي
   OfficialDateTimeService.initialize();
 
-  // 3) تشغيل محرك المزامنة الحية المباشرة مع تطبيق المدير
-  OwnerLiveSyncService.start();
-
-  // 4) التحقق من زراعة قاعدة البيانات والمزامنة السحابية في الخلفية
-  Future.microtask(() async {
-    try {
-      final seeder = sl<DatabaseSeederService>();
-      await seeder.seedDatabaseIfEmpty();
-      
-      // رفع النسخ الاحتياطية المعلقة (طابور العمل دون اتصال)
-      await BackupOfflineQueueService.syncOfflineQueue();
-      
-      CloudSyncService().initDesktopLiveSync();
-    } catch (e) {
-      debugPrint('Background initialization warning: $e');
-    }
-  });
-
-  // فحص التفعيل
+  // 3) فحص التفعيل الدائم (ثلاثي الطبقات: SharedPreferences + ملف الخزنة + SQLite)
   final bool isValid = await LicenseService.isLicenseValid();
 
-  // 5) فتح مسار التطبيق الأساسي
+  // 4) فتح مسار التطبيق الأساسي فوراً بدون تحميل عمليات ثقيلة أثناء الإقلاع
   final router = AppRouter.build(initialLocation: isValid ? '/login' : '/activation');
 
   runApp(
@@ -76,6 +62,22 @@ Future<void> main() async {
       ),
     ),
   );
+
+  // 5) تأجيل المهام الخلفية 5 ثوانٍ بعد رسم الواجهة حتى يفتح النظام فوراً وبسلاسة على الأجهزة القديمة (رام 2 جيجا)
+  Future.delayed(const Duration(seconds: 5), () async {
+    try {
+      final seeder = sl<DatabaseSeederService>();
+      await seeder.seedDatabaseIfEmpty();
+
+      if (await LicenseService.isLicenseValid()) {
+        OwnerLiveSyncService.start();
+        await BackupOfflineQueueService.syncOfflineQueue();
+        CloudSyncService().initDesktopLiveSync();
+      }
+    } catch (e) {
+      debugPrint('Background initialization warning: $e');
+    }
+  });
   
   // تسجيل مستمع إغلاق النافذة لتنفيذ النسخ الإلزامي قبل الإغلاق
   windowManager.setPreventClose(true);

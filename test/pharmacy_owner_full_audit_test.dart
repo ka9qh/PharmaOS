@@ -5,11 +5,13 @@ import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pharmaos/core/database/app_database.dart';
 import 'package:pharmaos/core/di/service_locator.dart';
+import 'package:pharmaos/core/models/tenant_config.dart';
 import 'package:pharmaos/core/security/audit_logger.dart';
 import 'package:pharmaos/core/services/app_refresh_bus.dart';
 import 'package:pharmaos/core/services/backup_service.dart';
 import 'package:pharmaos/core/services/day_closing_service.dart';
 import 'package:pharmaos/core/services/gemini_online_ai_service.dart';
+import 'package:pharmaos/core/services/license_service.dart';
 import 'package:pharmaos/core/services/report_export_service.dart';
 import 'package:pharmaos/core/services/shift_manager_service.dart';
 import 'package:pharmaos/core/services/stock_alert_service.dart';
@@ -412,6 +414,44 @@ void main() {
 
       final phDebtsAfter = await supsDs.getPharmacyDebts();
       expect(phDebtsAfter.first['remainingDebt'], 400000.0);
+    });
+
+    test('Triple-redundant license persistence survives SharedPreferences wipe on old laptops', () async {
+      LicenseService.clearMemoryCacheForTesting();
+      SharedPreferences.setMockInitialValues({});
+
+      // 1. Activate once & save across SharedPreferences + Vault + SQLite licenses table
+      const activated = TenantConfig(
+        pharmacyId: '7',
+        pharmacyName: 'صيدلية الأمل',
+        licenseKey: 'PHARMAOS-SINGLE-TEST-9999',
+        branchId: '7',
+        branchName: 'الفرع الرئيسي',
+        deviceId: 'WMIC-OLD-LAPTOP-2GB',
+        isActivated: true,
+        pausedByAdmin: false,
+      );
+      await LicenseService.saveTenantConfig(activated);
+
+      // Verify stored in SQLite licenses table
+      final dbLic = await db.select(db.licenses).get();
+      expect(dbLic.length, 1);
+      expect(dbLic.first.licenseKey, 'PHARMAOS-SINGLE-TEST-9999');
+
+      // 2. Simulate SharedPreferences wipe/corruption on old 2GB RAM laptop + app restart
+      SharedPreferences.setMockInitialValues({});
+      LicenseService.clearMemoryCacheForTesting();
+
+      // 3. System MUST automatically recover activation without showing activation screen again!
+      final restored = await LicenseService.getTenantConfig();
+      expect(restored.isActivated, isTrue);
+      expect(restored.licenseKey, 'PHARMAOS-SINGLE-TEST-9999');
+      expect(restored.pharmacyName, 'صيدلية الأمل');
+      expect(await LicenseService.isLicenseValid(), isTrue);
+
+      // 4. Only if admin pauses it should isLicenseValid() return false
+      await LicenseService.saveTenantConfig(restored.copyWith(pausedByAdmin: true));
+      expect(await LicenseService.isLicenseValid(), isFalse);
     });
   });
 }

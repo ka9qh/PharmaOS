@@ -752,9 +752,13 @@ LazyDatabase _openConnection(String encryptionKey) {
         // قمنا بحذف الـ assert المزعج هنا الذي كان يوقف التطبيق
         rawDb.execute("PRAGMA key = '$encryptionKey';");
         rawDb.execute('PRAGMA foreign_keys = ON;');
-        // WAL Mode: متطلب أداء صريح (قراءة/كتابة متزامنة أسرع، مهم عند وجود
-        // أكثر من كاشير/جهاز يستخدم نفس قاعدة البيانات).
+        // WAL Mode + إعدادات موفرة للذاكرة لتشغيل فائق السرعة على الأجهزة القديمة (رام 2 جيجا)
         rawDb.execute('PRAGMA journal_mode=WAL;');
+        rawDb.execute('PRAGMA synchronous=NORMAL;');
+        rawDb.execute('PRAGMA cache_size=-8000;');
+        rawDb.execute('PRAGMA temp_store=FILE;');
+        rawDb.execute('PRAGMA mmap_size=0;');
+        rawDb.execute('PRAGMA busy_timeout=5000;');
       },
     );
   });

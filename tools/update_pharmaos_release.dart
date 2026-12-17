@@ -22,6 +22,22 @@ void main() async {
       await targetDir.create(recursive: true);
     }
 
+    // 0. Clean leftover junk tarballs or duplicate top-level assets folder
+    for (final junkName in ['sqlite.tar.gz', 'sqlite-autoconf-3420000.tar.gz']) {
+      final jf = File(p.join(targetDir.path, junkName));
+      if (await jf.exists()) {
+        try {
+          await jf.delete();
+        } catch (_) {}
+      }
+    }
+    final strayAssets = Directory(p.join(targetDir.path, 'assets'));
+    if (await strayAssets.exists()) {
+      try {
+        await strayAssets.delete(recursive: true);
+      } catch (_) {}
+    }
+
     // 1. Copy all Release build binaries and data folder
     await for (final entity in releaseSourceDir.list(recursive: false)) {
       final destPath = p.join(targetDir.path, p.basename(entity.path));

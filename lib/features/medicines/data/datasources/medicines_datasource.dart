@@ -24,7 +24,8 @@ class MedicinesDataSourceImpl implements MedicinesDataSource {
   final AppDatabase _db;
   MedicinesDataSourceImpl(this._db);
 
-  static const int _defaultLimit = 50000;
+  // حد افتراضي ذكي (200 صنف) يمنع التهام الرام على الأجهزة القديمة (2GB RAM) بينما يظل البحث شاملاً لجميع الـ 33,558 دواء عبر FTS5/SQL
+  static const int _defaultLimit = 200;
 
   @override
   Future<List<MedicineRow>> getAll({String? searchQuery, int? limit}) async {

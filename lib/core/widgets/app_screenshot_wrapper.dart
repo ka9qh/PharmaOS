@@ -33,7 +33,6 @@ class _AppScreenshotWrapperState extends State<AppScreenshotWrapper> {
   Widget build(BuildContext context) {
     return Shortcuts(
       shortcuts: <LogicalKeySet, Intent>{
-        LogicalKeySet(LogicalKeyboardKey.f9): const _CaptureIntent(),
         LogicalKeySet(LogicalKeyboardKey.control, LogicalKeyboardKey.shift, LogicalKeyboardKey.keyS):
             const _CaptureIntent(),
       },

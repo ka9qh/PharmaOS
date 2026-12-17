@@ -3,40 +3,125 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 import 'package:crypto/crypto.dart';
+import 'package:drift/drift.dart' as drift;
+import 'package:path/path.dart' as p;
+import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:http/http.dart' as http;
+import '../database/app_database.dart';
+import '../di/service_locator.dart';
 import '../models/tenant_config.dart';
 import '../licensing/hardware_id_generator.dart';
 import 'cloud_sync_service.dart';
 
 class LicenseService {
   static const String _storageKey = 'pharmaos_tenant_config_v1';
+  static const String _backupFileName = 'pharmaos_license_vault.json';
   static TenantConfig? _cachedConfig;
 
-  /// الحصول على الإعدادات الحالية للصيدلية والفرع
-  static Future<TenantConfig> getTenantConfig() async {
-    if (_cachedConfig != null) return _cachedConfig!;
+  static void clearMemoryCacheForTesting() => _cachedConfig = null;
 
-    final prefs = await SharedPreferences.getInstance();
-    final jsonStr = prefs.getString(_storageKey);
+  static Future<File?> _getBackupFile() async {
+    try {
+      final dir = await getApplicationSupportDirectory();
+      if (!await dir.exists()) await dir.create(recursive: true);
+      return File(p.join(dir.path, _backupFileName));
+    } catch (_) {
+      return null;
+    }
+  }
 
-    if (jsonStr != null && jsonStr.isNotEmpty) {
-      try {
-        _cachedConfig = TenantConfig.fromJson(jsonStr);
-        final pId = int.tryParse(_cachedConfig!.pharmacyId);
-        final bId = int.tryParse(_cachedConfig!.branchId);
-        if (_cachedConfig!.isActivated && (pId == null || pId <= 0 || bId == null || bId <= 0)) {
-          _cachedConfig = _cachedConfig!.copyWith(
-            pharmacyId: (pId != null && pId > 0) ? pId.toString() : '2',
-            branchId: (bId != null && bId > 0) ? bId.toString() : '2',
-          );
-          await saveTenantConfig(_cachedConfig!);
+  /// استرجاع الترخيص من الملف المحلي الآمن إذا تعطل أو تفرغ SharedPreferences (شائع على الأجهزة القديمة)
+  static Future<TenantConfig?> _readFromBackupFile() async {
+    try {
+      final f = await _getBackupFile();
+      if (f != null && await f.exists()) {
+        final raw = (await f.readAsString()).trim();
+        if (raw.isNotEmpty) {
+          final cfg = TenantConfig.fromJson(raw);
+          if (cfg.isActivated && cfg.licenseKey.trim().isNotEmpty) {
+            return cfg;
+          }
         }
-        return _cachedConfig!;
-      } catch (_) {}
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  /// استرجاع الترخيص من جدول licenses داخل SQLite كطبقة حماية ثالثة
+  static Future<TenantConfig?> _readFromDatabase() async {
+    try {
+      if (!sl.isRegistered<AppDatabase>()) return null;
+      final db = sl<AppDatabase>();
+      final row = await (db.select(db.licenses)
+            ..orderBy([(l) => drift.OrderingTerm.desc(l.id)])
+            ..limit(1))
+          .getSingleOrNull();
+      if (row != null && row.licenseKey.trim().isNotEmpty) {
+        return TenantConfig(
+          pharmacyId: row.pharmacyId > 0 ? row.pharmacyId.toString() : '2',
+          pharmacyName: row.pharmacyName.isNotEmpty ? row.pharmacyName : 'صيدليتي',
+          licenseKey: row.licenseKey.trim(),
+          branchId: '2',
+          branchName: 'الفرع الرئيسي',
+          deviceId: row.hardwareId.isNotEmpty ? row.hardwareId : _generateDeviceId(),
+          isActivated: true,
+          subscriptionType: row.expiresAt != null ? 'limited' : 'lifetime',
+          subscriptionEnd: row.expiresAt,
+          pausedByAdmin: false,
+        );
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  static TenantConfig _normalizeActivatedIds(TenantConfig cfg) {
+    final pId = int.tryParse(cfg.pharmacyId);
+    final bId = int.tryParse(cfg.branchId);
+    if (cfg.isActivated && (pId == null || pId <= 0 || bId == null || bId <= 0)) {
+      return cfg.copyWith(
+        pharmacyId: (pId != null && pId > 0) ? pId.toString() : '2',
+        branchId: (bId != null && bId > 0) ? bId.toString() : '2',
+      );
+    }
+    return cfg;
+  }
+
+  /// الحصول على الإعدادات الحالية للصيدلية والفرع (مع استرداد تلقائي ثلاثي الطبقات يمنع إعادة طلب التفعيل)
+  static Future<TenantConfig> getTenantConfig() async {
+    if (_cachedConfig != null && _cachedConfig!.isActivated) return _cachedConfig!;
+
+    // 1. المحاولة الأولى: SharedPreferences
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final jsonStr = prefs.getString(_storageKey);
+      if (jsonStr != null && jsonStr.isNotEmpty) {
+        final loaded = _normalizeActivatedIds(TenantConfig.fromJson(jsonStr));
+        if (loaded.isActivated && loaded.licenseKey.trim().isNotEmpty) {
+          _cachedConfig = loaded;
+          await _writeBackupStores(loaded);
+          return loaded;
+        }
+      }
+    } catch (_) {}
+
+    // 2. المحاولة الثانية: ملف الخزنة المحلي pharmaos_license_vault.json
+    final fromFile = await _readFromBackupFile();
+    if (fromFile != null) {
+      final normalized = _normalizeActivatedIds(fromFile);
+      await saveTenantConfig(normalized);
+      return normalized;
     }
 
-    // الإعدادات الافتراضية لأول تشغيل (غير مفعل ليفتح شاشة التفعيل رسمياً)
+    // 3. المحاولة الثالثة: جدول licenses داخل قاعدة البيانات SQLite
+    final fromDb = await _readFromDatabase();
+    if (fromDb != null) {
+      final normalized = _normalizeActivatedIds(fromDb);
+      await saveTenantConfig(normalized);
+      return normalized;
+    }
+
+    // الإعدادات الافتراضية لأول تشغيل فقط (غير مفعل — لا نكتبها فوق ملف الخزنة أبداً)
     final defaultDeviceId = _generateDeviceId();
     _cachedConfig = TenantConfig(
       pharmacyId: '0',
@@ -47,16 +132,57 @@ class LicenseService {
       deviceId: defaultDeviceId,
       isActivated: false,
     );
-
-    await saveTenantConfig(_cachedConfig!);
     return _cachedConfig!;
   }
 
-  /// حفظ وتحديث بيانات الصيدلية أو الفرع
+  static Future<void> _writeBackupStores(TenantConfig config) async {
+    if (!config.isActivated || config.licenseKey.trim().isEmpty) return;
+
+    // 1. ملف الخزنة المحلي مع flush فوري للقرص
+    try {
+      final f = await _getBackupFile();
+      if (f != null) {
+        final tmp = File('${f.path}.tmp');
+        await tmp.writeAsString(config.toJson(), flush: true);
+        if (await f.exists()) {
+          await f.delete();
+        }
+        await tmp.rename(f.path);
+      }
+    } catch (_) {
+      try {
+        final f = await _getBackupFile();
+        if (f != null) await f.writeAsString(config.toJson(), flush: true);
+      } catch (_) {}
+    }
+
+    // 2. جدول licenses داخل SQLite
+    try {
+      if (sl.isRegistered<AppDatabase>()) {
+        final db = sl<AppDatabase>();
+        final pId = int.tryParse(config.pharmacyId) ?? 1;
+        await db.delete(db.licenses).go();
+        await db.into(db.licenses).insert(
+          LicensesCompanion.insert(
+            pharmacyId: drift.Value(pId > 0 ? pId : 1),
+            hardwareId: config.deviceId,
+            licenseKey: config.licenseKey.trim(),
+            pharmacyName: config.pharmacyName,
+            expiresAt: drift.Value(config.subscriptionEnd),
+          ),
+        );
+      }
+    } catch (_) {}
+  }
+
+  /// حفظ وتحديث بيانات الصيدلية أو الفرع في الطبقات الثلاث معاً
   static Future<void> saveTenantConfig(TenantConfig config) async {
     _cachedConfig = config;
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(_storageKey, config.toJson());
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(_storageKey, config.toJson());
+    } catch (_) {}
+    await _writeBackupStores(config);
   }
 
   /// التحقق من صلاحية الترخيص (محلياً وسحابياً إذا أمكن)

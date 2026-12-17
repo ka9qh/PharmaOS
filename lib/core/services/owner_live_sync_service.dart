@@ -128,7 +128,7 @@ class OwnerLiveSyncService {
     };
 
     _pollingTimer?.cancel();
-    _pollingTimer = Timer.periodic(const Duration(seconds: 3), (_) {
+    _pollingTimer = Timer.periodic(const Duration(seconds: 6), (_) {
       _pollRelay();
     });
     _pollRelay();
@@ -206,6 +206,13 @@ class OwnerLiveSyncService {
 
     try {
       final tenantConfig = await LicenseService.getTenantConfig();
+      if (!tenantConfig.isActivated || tenantConfig.licenseKey.trim().isEmpty) {
+        return;
+      }
+      // تقليل وتيرة الاستطلاع تلقائياً عند انقطاع الإنترنت لتوفير المعالج والرام على الأجهزة القديمة
+      if (_consecutiveFailures >= 3 && DateTime.now().second % 18 > 6) {
+        return;
+      }
       _activeLicenseKey = tenantConfig.licenseKey;
       final supabaseUrl = await CloudSyncService.getSupabaseUrl();
       final apiKey = await CloudSyncService.getSupabaseAnonKey();

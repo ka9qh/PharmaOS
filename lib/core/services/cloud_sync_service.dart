@@ -60,14 +60,14 @@ class CloudSyncService {
     syncPendingInvoices();
   }
 
-  /// تشغيل مؤقت دوري كل 20 ثانية لتفريغ أي عمليات معلقة عند استعادة الإنترنت
+  /// تشغيل مؤقت دوري هادئ (كل 60 ثانية) لتفريغ العمليات المعلقة فقط بدون استنزاف المعالج أو الرام على الأجهزة القديمة
   static void _startPeriodicBackgroundSync() {
     _periodicTimer?.cancel();
-    _periodicTimer = Timer.periodic(const Duration(seconds: 20), (_) async {
+    _periodicTimer = Timer.periodic(const Duration(seconds: 60), (_) async {
       if (_isSyncing) return;
       final dirty = await _hasPendingDirty();
       final last = await getLastSyncTime();
-      final stale = last == null || DateTime.now().difference(last).inSeconds >= 45;
+      final stale = last == null || DateTime.now().difference(last).inMinutes >= 5;
       if (dirty || stale) {
         unawaited(triggerFullSync());
       }
@@ -273,6 +273,9 @@ class CloudSyncService {
     try {
       _startPeriodicBackgroundSync();
       var tenantConfig = await LicenseService.getTenantConfig();
+      if (!tenantConfig.isActivated || tenantConfig.licenseKey.trim().isEmpty) {
+        return const CloudSyncResult(isSuccess: true, message: 'بانتظار تفعيل النظام');
+      }
       final supabaseUrl = await getSupabaseUrl();
       final apiKey = await getSupabaseAnonKey();
       final headers = _getHeaders(apiKey, licenseKey: tenantConfig.licenseKey);

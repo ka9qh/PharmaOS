@@ -2,8 +2,10 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:go_router/go_router.dart';
 import '../../../../core/di/service_locator.dart';
+import '../../../../core/services/cloud_sync_service.dart';
 import '../../../../core/services/device_branch_manager_service.dart';
 import '../../../../core/services/license_service.dart';
+import '../../../../core/services/owner_live_sync_service.dart';
 import '../../../../core/utils/app_colors.dart';
 import '../../../settings/domain/repositories/settings_repository.dart';
 
@@ -83,6 +85,9 @@ class _ActivationScreenState extends State<ActivationScreen> {
     if (!mounted) return;
 
     if (result.ok) {
+      // بدء خدمات المزامنة السحابية والربط مع تطبيق المدير فور نجاح التفعيل
+      OwnerLiveSyncService.start();
+      CloudSyncService().initDesktopLiveSync();
       // مزامنة اسم الصيدلية المفعل في إعدادات الفواتير المحلية
       try {
         final cfg = await LicenseService.getTenantConfig();
