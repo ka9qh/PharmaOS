@@ -1,6 +1,7 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../../core/di/service_locator.dart';
+import '../../../../core/services/app_refresh_bus.dart';
 import '../../domain/entities/reports_entity.dart';
 import '../../domain/repositories/reports_repository.dart';
 import '../../domain/usecases/reports_usecase.dart';
@@ -50,6 +51,13 @@ class ReportsState {
 class ReportsNotifier extends AutoDisposeNotifier<ReportsState> {
   @override
   ReportsState build() {
+    void onBusChange() {
+      loadInitial();
+    }
+    AppRefreshBus.version.addListener(onBusChange);
+    ref.onDispose(() {
+      AppRefreshBus.version.removeListener(onBusChange);
+    });
     Future.microtask(loadInitial);
     return const ReportsState();
   }

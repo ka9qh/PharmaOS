@@ -17,6 +17,7 @@ import 'stock_alert_service.dart';
 import 'report_export_service.dart';
 import 'backup_service.dart';
 import 'cloud_sync_service.dart';
+import 'app_refresh_bus.dart';
 
 class DayClosingSummary {
   final DateTime createdAt;
@@ -255,7 +256,7 @@ class DayClosingService {
   /// معاينة حية لأرقام الفترة الحالية (منذ آخر إغلاق) - للعرض قبل الضغط على الزر
   Future<DayClosingSummary> computeCurrentPeriodSummary() async {
     final periodStart = await _getCurrentPeriodStart();
-    final periodEnd = DateTime.now();
+    final periodEnd = DateTime.now().add(const Duration(seconds: 2));
 
     final totalSales = await _sumSales(periodStart, periodEnd);
     final totalReturns = await _sumCustomerReturns(periodStart, periodEnd);
@@ -324,10 +325,12 @@ class DayClosingService {
             reportPdfPath: Value(pdfPath),
             reportExcelPath: Value(excelPath),
             backupPath: Value(backupPath),
+            createdAt: Value(now),
           ),
         );
 
     CloudSyncService.scheduleSync(reason: 'day_closing_${summary.periodEnd.millisecondsSinceEpoch}');
+    AppRefreshBus.notify('day_closing');
 
     return DayClosingResult(
       summary: summary,

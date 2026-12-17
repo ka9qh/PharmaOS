@@ -11,6 +11,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../../core/di/service_locator.dart';
 import '../../../../core/errors/app_exceptions.dart';
 import '../../../../core/services/shift_manager_service.dart';
+import '../../../../core/services/app_refresh_bus.dart';
 import '../../../../core/utils/unit_converter.dart';
 import '../../domain/entities/pos_entity.dart';
 import '../../../auth/presentation/providers/auth_provider.dart';
@@ -27,6 +28,7 @@ import '../../../returns/domain/repositories/returns_repository.dart';
 class PosCartState {
   final List<CartItem> items;
   final double discount;
+  final bool discountIsPercent; // true = نسبة مئوية % | false = مبلغ ثابت ر.ي
   final String paymentMethod;
   final int? walletId; // Null for 'نقدي' if not specified, but required for 'محفظة'
   final String? walletName;
@@ -60,6 +62,7 @@ class PosCartState {
   const PosCartState({
     this.items = const [],
     this.discount = 0,
+    this.discountIsPercent = false,
     this.paymentMethod = 'نقدي',
     this.walletId,
     this.walletName,
@@ -95,14 +98,53 @@ class PosCartState {
     return list;
   }
 
-  double get subtotal => items.fold(0.0, (sum, i) => sum + i.subtotal);
-  
-  double get effectiveDiscount => discount > subtotal ? subtotal : discount;
-  
-  double get amountAfterDiscount => subtotal - effectiveDiscount;
-  double get taxAmount => taxEnabled ? amountAfterDiscount * (taxRate / 100) : 0.0;
-  
-  double get total => amountAfterDiscount + taxAmount;
+  double get subtotal => double.parse(
+        items.fold(0.0, (sum, i) => sum + i.subtotal).toStringAsFixed(2),
+      );
+
+  /// قيمة الخصم الفعلية بالريال بدقة محاسبية (يدعم نسبة % أو مبلغ ثابت ر.ي)
+  double get effectiveDiscount {
+    if (subtotal <= 0 || discount <= 0) return 0.0;
+    final raw = discountIsPercent
+        ? subtotal * (discount.clamp(0.0, 100.0) / 100.0)
+        : discount;
+    final capped = raw > subtotal ? subtotal : raw;
+    return double.parse(capped.toStringAsFixed(2));
+  }
+
+  /// نسبة الخصم المكافئة (%)
+  double get effectiveDiscountPercent {
+    if (subtotal <= 0 || effectiveDiscount <= 0) return 0.0;
+    return double.parse(((effectiveDiscount / subtotal) * 100.0).toStringAsFixed(2));
+  }
+
+  double get amountAfterDiscount => double.parse((subtotal - effectiveDiscount).toStringAsFixed(2));
+  double get taxAmount => taxEnabled ? double.parse((amountAfterDiscount * (taxRate / 100)).toStringAsFixed(2)) : 0.0;
+  double get total => double.parse((amountAfterDiscount + taxAmount).toStringAsFixed(2));
+
+  /// تقدير تكلفة البضاعة في السلة لحساب صافي الربح الفعلي بعد الخصم لحظياً
+  double get estimatedCartCost {
+    double cost = 0.0;
+    for (final item in items) {
+      final med = medicineEntities[item.medicineId];
+      if (med == null) continue;
+      final pillsPerPack = UnitConverter.toTotalPills(
+        packs: 1,
+        qtyPerPack: med.qtyPerPack,
+        qtyPerStrip: med.qtyPerStrip,
+        medicineType: med.medicineType,
+      ).clamp(1, 999999);
+      final pillCost = (med.packPurchasePrice != null && med.packPurchasePrice! > 0)
+          ? (med.packPurchasePrice! / pillsPerPack)
+          : med.purchasePrice;
+      cost += pillCost * item.quantityInBase;
+    }
+    return double.parse(cost.toStringAsFixed(2));
+  }
+
+  /// صافي الربح الفعلي المتوقع بعد الخصم
+  double get estimatedNetProfitAfterDiscount =>
+      double.parse((amountAfterDiscount - estimatedCartCost).toStringAsFixed(2));
   
   bool get isCreditSale => paymentMethod == 'آجل';
 
@@ -113,6 +155,7 @@ class PosCartState {
   PosCartState copyWith({
     List<CartItem>? items,
     double? discount,
+    bool? discountIsPercent,
     String? paymentMethod,
     int? walletId,
     String? walletName,
@@ -144,6 +187,7 @@ class PosCartState {
     return PosCartState(
       items: items ?? this.items,
       discount: discount ?? this.discount,
+      discountIsPercent: discountIsPercent ?? this.discountIsPercent,
       paymentMethod: paymentMethod ?? this.paymentMethod,
       walletId: clearWallet ? null : (walletId ?? this.walletId),
       walletName: clearWallet ? null : (walletName ?? this.walletName),
@@ -176,6 +220,13 @@ class PosCartState {
 class PosNotifier extends Notifier<PosCartState> {
   @override
   PosCartState build() {
+    void onBusRefresh() {
+      _loadTodayStats();
+    }
+    AppRefreshBus.version.addListener(onBusRefresh);
+    ref.onDispose(() {
+      AppRefreshBus.version.removeListener(onBusRefresh);
+    });
     Future.microtask(() async {
       await _loadTodayStats();
       await _loadTaxSettings();
@@ -497,7 +548,13 @@ class PosNotifier extends Notifier<PosCartState> {
 
   void setDiscount(double value) {
     if (value < 0) value = 0;
+    if (state.discountIsPercent && value > 100) value = 100;
     state = state.copyWith(discount: value, clearError: true);
+  }
+
+  void setDiscountMode(bool isPercent) {
+    final adjusted = isPercent ? state.discount.clamp(0.0, 100.0) : state.discount;
+    state = state.copyWith(discountIsPercent: isPercent, discount: adjusted, clearError: true);
   }
 
   void setPaymentMethod(String method, {int? walletId, String? walletName, String? walletReference}) {

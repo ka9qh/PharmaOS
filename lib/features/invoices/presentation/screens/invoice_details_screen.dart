@@ -18,6 +18,7 @@ import '../providers/invoices_provider.dart';
 import '../../../../core/security/role_guard.dart';
 import '../../../../features/pos/presentation/providers/pos_provider.dart';
 import 'package:go_router/go_router.dart';
+import '../../../../core/widgets/original_document_viewer_dialog.dart';
 
 class InvoiceDetailsScreen extends ConsumerStatefulWidget {
   final int invoiceId;
@@ -40,6 +41,7 @@ class InvoiceDetailsScreen extends ConsumerStatefulWidget {
 class _InvoiceDetailsScreenState extends ConsumerState<InvoiceDetailsScreen> {
   InvoiceEntity? _loadedInvoice;
   bool _isLoadingInvoice = false;
+  String? _attachmentImagePath;
 
   @override
   void initState() {
@@ -109,8 +111,24 @@ class _InvoiceDetailsScreenState extends ConsumerState<InvoiceDetailsScreen> {
         match = all.where((i) => i.id == effectiveId).firstOrNull;
       }
 
-      if (match != null && mounted) {
-        setState(() => _loadedInvoice = match);
+      if (match != null) {
+        String? imgPath;
+        try {
+          final db = sl<AppDatabase>();
+          if (match.isPurchase) {
+            final r = await db.customSelect('SELECT COALESCE(attachment_image_path, invoice_image_path) AS p FROM purchases WHERE id = ?;', variables: [Variable.withInt(match.id)]).getSingleOrNull();
+            imgPath = r?.readNullable<String>('p');
+          } else if (match.isSale) {
+            final r = await db.customSelect('SELECT attachment_image_path AS p FROM sales WHERE id = ?;', variables: [Variable.withInt(match.id)]).getSingleOrNull();
+            imgPath = r?.readNullable<String>('p');
+          }
+        } catch (_) {}
+        if (mounted) {
+          setState(() {
+            _loadedInvoice = match;
+            _attachmentImagePath = imgPath;
+          });
+        }
       }
     } catch (e) {
       debugPrint('Error loading invoice details: $e');
@@ -1471,6 +1489,14 @@ class _InvoiceDetailsScreenState extends ConsumerState<InvoiceDetailsScreen> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
+                    if (_attachmentImagePath != null && _attachmentImagePath!.isNotEmpty) ...[
+                      OriginalDocumentThumbnailBadge(
+                        imagePath: _attachmentImagePath,
+                        title: 'الصورة الأصلية للفاتورة #${inv.invoiceNumber}',
+                        subtitle: inv.partyName,
+                      ),
+                      const SizedBox(height: 14),
+                    ],
                     // بنر التنبيه في حالة المرتجع الكلي أو الجزئي
                     if (isReturnedStatus) ...[
                       Container(

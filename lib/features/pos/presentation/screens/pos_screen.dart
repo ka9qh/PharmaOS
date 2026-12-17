@@ -80,9 +80,48 @@ class _PosScreenState extends ConsumerState<PosScreen> {
   static const _prefAiBtnLeft = 'pos_ai_btn_left';
   static const _prefAiBtnTop = 'pos_ai_btn_top';
 
+  bool _handleGlobalHardwareKey(KeyEvent event) {
+    if (!mounted || event is! KeyDownEvent) return false;
+    final route = ModalRoute.of(context);
+    if (route != null && !route.isCurrent) return false;
+
+    if (event.logicalKey == LogicalKeyboardKey.f2) {
+      _barcodeFocusNode.requestFocus();
+      _barcodeController.selection = TextSelection(
+        baseOffset: 0,
+        extentOffset: _barcodeController.text.length,
+      );
+      return true;
+    }
+    if (event.logicalKey == LogicalKeyboardKey.f9) {
+      final st = ref.read(posNotifierProvider);
+      if (!st.isProcessing && st.items.isNotEmpty) {
+        if (!st.isCreditSale && st.amountReceived <= 0) {
+          _amountReceivedController.text = st.total.toStringAsFixed(0);
+          ref.read(posNotifierProvider.notifier).setAmountReceived(st.total);
+        }
+        _checkout();
+      }
+      return true;
+    }
+    if (event.logicalKey == LogicalKeyboardKey.escape) {
+      if (_rapidSuggestions.isNotEmpty || _rapidSelectedMed != null || _barcodeController.text.isNotEmpty) {
+        setState(() {
+          _rapidSelectedMed = null;
+          _rapidSuggestions = [];
+          _barcodeController.clear();
+        });
+        _barcodeFocusNode.requestFocus();
+        return true;
+      }
+    }
+    return false;
+  }
+
   @override
   void initState() {
     super.initState();
+    HardwareKeyboard.instance.addHandler(_handleGlobalHardwareKey);
     _clockSub = OfficialDateTimeService.secondStream.listen((time) {
       if (mounted) setState(() => _currentClock = time);
     });
@@ -149,6 +188,7 @@ class _PosScreenState extends ConsumerState<PosScreen> {
 
   @override
   void dispose() {
+    HardwareKeyboard.instance.removeHandler(_handleGlobalHardwareKey);
     ShiftManagerService.activeShiftNotifier.removeListener(_onActiveShiftChanged);
     _clockSub?.cancel();
     _rapidSearchDebounce?.cancel();
@@ -818,13 +858,19 @@ class _PosScreenState extends ConsumerState<PosScreen> {
 
   Future<void> _checkout() async {
     final state = ref.read(posNotifierProvider);
-    final error = PosController.validateDiscount(_discountController.text, state.subtotal);
+    final rawDisc = double.tryParse(_discountController.text.trim()) ?? 0.0;
+    String? error;
+    if (rawDisc < 0) {
+      error = 'الخصم لا يكون سالباً';
+    } else if (state.discountIsPercent && rawDisc > 100) {
+      error = 'النسبة بين 0 و 100%';
+    } else if (!state.discountIsPercent && rawDisc > state.subtotal && state.subtotal > 0) {
+      error = 'الخصم يتجاوز الإجمالي';
+    }
     setState(() => _discountError = error);
     if (error != null) return;
 
-    ref.read(posNotifierProvider.notifier).setDiscount(
-          _discountController.text.trim().isEmpty ? 0 : double.parse(_discountController.text),
-        );
+    ref.read(posNotifierProvider.notifier).setDiscount(rawDisc);
 
     final ok = await ref.read(posNotifierProvider.notifier).checkout();
     if (ok && mounted) {
@@ -2199,7 +2245,7 @@ class _PosScreenState extends ConsumerState<PosScreen> {
                         children: [
                           const Text('الخصم: ', style: TextStyle(fontSize: 11, color: Color(0xFF64748B))),
                           SizedBox(
-                            width: 80,
+                            width: 72,
                             height: 30,
                             child: TextField(
                               controller: _discountController,
@@ -2209,13 +2255,46 @@ class _PosScreenState extends ConsumerState<PosScreen> {
                                 errorText: _discountError,
                                 isDense: true,
                                 contentPadding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
-                                suffixText: 'ر.ي',
+                                suffixText: state.discountIsPercent ? '%' : 'ر.ي',
                                 border: OutlineInputBorder(borderRadius: BorderRadius.circular(6)),
+                              ),
+                              onChanged: (val) {
+                                final v = double.tryParse(val.trim()) ?? 0.0;
+                                ref.read(posNotifierProvider.notifier).setDiscount(v);
+                                if (_discountError != null) setState(() => _discountError = null);
+                              },
+                            ),
+                          ),
+                          const SizedBox(width: 4),
+                          InkWell(
+                            onTap: () => ref.read(posNotifierProvider.notifier).setDiscountMode(!state.discountIsPercent),
+                            borderRadius: BorderRadius.circular(6),
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 5),
+                              decoration: BoxDecoration(
+                                color: state.discountIsPercent ? const Color(0xFF0EA5E9) : const Color(0xFFE2E8F0),
+                                borderRadius: BorderRadius.circular(6),
+                              ),
+                              child: Text(
+                                state.discountIsPercent ? '%' : 'ر.ي',
+                                style: TextStyle(
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.bold,
+                                  color: state.discountIsPercent ? Colors.white : const Color(0xFF0F172A),
+                                ),
                               ),
                             ),
                           ),
                         ],
                       ),
+                      if (state.effectiveDiscount > 0)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 2),
+                          child: Text(
+                            'قيمة الخصم: -${state.effectiveDiscount.toStringAsFixed(0)} ر.ي (${state.effectiveDiscountPercent.toStringAsFixed(1)}%)',
+                            style: const TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: Colors.deepOrange),
+                          ),
+                        ),
                     ],
                   ),
                   const SizedBox(width: 14),
@@ -2231,11 +2310,20 @@ class _PosScreenState extends ConsumerState<PosScreen> {
                         mainAxisAlignment: MainAxisAlignment.center,
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          const Text('المبلغ المطلوب للبيع:', style: TextStyle(fontSize: 11, color: Color(0xFF166534), fontWeight: FontWeight.w600)),
+                          const Text('الصافي المطلوب (F9):', style: TextStyle(fontSize: 11, color: Color(0xFF166534), fontWeight: FontWeight.w600)),
                           Text(
                             '${state.total.toStringAsFixed(0)} ر.ي',
                             style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 18, color: Color(0xFF15803D)),
                           ),
+                          if (state.items.isNotEmpty)
+                            Text(
+                              'صافي الربح: ${state.estimatedNetProfitAfterDiscount.toStringAsFixed(0)} ر.ي',
+                              style: TextStyle(
+                                fontSize: 10,
+                                fontWeight: FontWeight.bold,
+                                color: state.estimatedNetProfitAfterDiscount >= 0 ? Colors.teal.shade700 : Colors.red.shade700,
+                              ),
+                            ),
                         ],
                       ),
                     ),

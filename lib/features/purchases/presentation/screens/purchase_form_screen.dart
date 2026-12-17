@@ -74,9 +74,37 @@ class _PurchaseFormScreenState extends ConsumerState<PurchaseFormScreen> {
   List<MedicineEntity> _rapidMatches = [];
   double _defaultMarginPct = 20.0;
 
+  bool _handleGlobalHardwareKey(KeyEvent event) {
+    if (!mounted || event is! KeyDownEvent) return false;
+    final route = ModalRoute.of(context);
+    if (route != null && !route.isCurrent) return false;
+    if (event.logicalKey == LogicalKeyboardKey.f2) {
+      _rapidSearchFocus.requestFocus();
+      _rapidSearchCtrl.selection = TextSelection(baseOffset: 0, extentOffset: _rapidSearchCtrl.text.length);
+      return true;
+    }
+    if (event.logicalKey == LogicalKeyboardKey.f9) {
+      if (!_isSaving) _save();
+      return true;
+    }
+    if (event.logicalKey == LogicalKeyboardKey.escape) {
+      if (_rapidMatches.isNotEmpty || _rapidSearchCtrl.text.isNotEmpty) {
+        setState(() {
+          _rapidMatches = [];
+          _rapidSearchCtrl.clear();
+          _rapidMed = null;
+        });
+        _rapidSearchFocus.requestFocus();
+        return true;
+      }
+    }
+    return false;
+  }
+
   @override
   void initState() {
     super.initState();
+    HardwareKeyboard.instance.addHandler(_handleGlobalHardwareKey);
     SmartPricingEngine.getDefaultMarginPct().then((pct) {
       if (mounted) {
         setState(() {
@@ -89,6 +117,7 @@ class _PurchaseFormScreenState extends ConsumerState<PurchaseFormScreen> {
 
   @override
   void dispose() {
+    HardwareKeyboard.instance.removeHandler(_handleGlobalHardwareKey);
     _supplierInvoiceController.dispose();
     _paidAmountController.dispose();
     _rapidSearchCtrl.dispose();

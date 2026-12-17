@@ -14,6 +14,8 @@ import '../../domain/entities/sales_entity.dart';
 import '../../../accounting/domain/repositories/general_ledger_repository.dart';
 import '../../../accounting/domain/entities/accounting_entities.dart';
 import '../../../../core/services/cloud_sync_service.dart';
+import '../../../../core/services/app_refresh_bus.dart';
+import '../../../../core/services/shift_manager_service.dart';
 
 abstract class SalesDataSource {
   Future<SaleRow> createSaleTransactional({
@@ -135,6 +137,7 @@ class SalesDataSourceImpl implements SalesDataSource {
               walletId: Value(walletId),
               doctorId: Value(doctorId),
               prescriptionId: Value(prescriptionId),
+              createdAt: Value(DateTime.now()),
             ),
           );
 
@@ -335,7 +338,20 @@ class SalesDataSourceImpl implements SalesDataSource {
       print('Error posting sale journal entry: $e');
     }
 
+    // ربط الفاتورة بالوردية المفتوحة حالياً وتخزين نوع الخصم (% أو مبلغ)
+    try {
+      final activeShift = await ShiftManagerService.getActiveShift();
+      final discPct = saleResult.subTotal > 0
+          ? double.parse(((saleResult.discount / saleResult.subTotal) * 100.0).toStringAsFixed(2))
+          : 0.0;
+      await _db.customStatement(
+        'UPDATE sales SET shift_id = ?, discount_percent = ? WHERE id = ?;',
+        [activeShift?.id ?? 'default-shift', discPct, saleResult.id],
+      );
+    } catch (_) {}
+
     CloudSyncService.scheduleSync(reason: 'sale_${saleResult.invoiceNumber}');
+    AppRefreshBus.notify('sale_${saleResult.invoiceNumber}');
     return saleResult;
   }
 

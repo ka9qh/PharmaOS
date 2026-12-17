@@ -6,6 +6,7 @@ import '../../../../core/database/app_database.dart';
 import '../../../accounting/domain/repositories/general_ledger_repository.dart';
 import '../../../accounting/domain/entities/accounting_entities.dart';
 import '../../../../core/services/cloud_sync_service.dart';
+import '../../../../core/services/app_refresh_bus.dart';
 
 abstract class PurchasesDataSource {
   Future<PurchaseRow> createPurchaseTransactional({
@@ -102,6 +103,7 @@ class PurchasesDataSourceImpl implements PurchasesDataSource {
               totalAmount: finalTotalAmount,
               paidAmount: Value(finalPaidAmount),
               invoiceImagePath: Value(invoiceImagePath),
+              createdAt: Value(DateTime.now()),
             ),
           );
 
@@ -316,5 +318,6 @@ class PurchasesDataSourceImpl implements PurchasesDataSource {
       }
     } catch (_) {}
     CloudSyncService.scheduleSync(reason: 'purchase_payment_$purchaseId');
+    AppRefreshBus.notify('purchase_payment_$purchaseId');
   }
 }

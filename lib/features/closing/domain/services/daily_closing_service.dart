@@ -378,11 +378,15 @@ class DailyClosingService {
     required double actualCashCount,
   }) async {
     final db = sl<AppDatabase>();
-    final shiftEnd = DateTime.now();
+    final shiftEnd = DateTime.now().add(const Duration(seconds: 2));
 
-    // مبيعات الوردية
+    // مبيعات الوردية (تستثني الملغاة فقط)
     final sales = await (db.select(db.sales)
-          ..where((s) => s.createdAt.isBiggerOrEqualValue(shiftStart) & s.createdAt.isSmallerOrEqualValue(shiftEnd)))
+          ..where((s) =>
+              s.createdAt.isBiggerOrEqualValue(shiftStart) &
+              s.createdAt.isSmallerOrEqualValue(shiftEnd) &
+              s.status.equals('cancelled').not() &
+              s.status.equals('void').not()))
         .get();
 
     double cashSales = 0.0;

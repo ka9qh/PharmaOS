@@ -1,4 +1,4 @@
-// شاشة الجرد الافتتاحي والجرد السنوي المستقلة (Fast Stocktake + Auto-Focus + Auto-Save + Smart Pricing) - PharmaOS
+// شاشة الجرد الافتتاحي والجرد السنوي المستقلة (Fast Stocktake + MM/YYYY Multi-Expiry + Auto-Pack/Strip/Pill Pricing) - PharmaOS
 // مستقلة تماماً عن شاشة التسوية المخزنية الموجودة في inventory_reconciliation_screen.dart
 import 'dart:async';
 import 'package:flutter/material.dart';
@@ -39,25 +39,116 @@ class _StocktakeScreenState extends ConsumerState<StocktakeScreen> with SingleTi
   final _qtyPacksFocus = FocusNode();
   final _qtyStripsCtrl = TextEditingController(text: '0');
   final _qtyPillsCtrl = TextEditingController(text: '0');
+  final _expiryMmYyyyCtrl = TextEditingController();
+  final _expiryFocus = FocusNode();
+  final _batchCtrl = TextEditingController();
+
+  // خانات الأسعار التلقائية للوحدات (باكت / شريط / حبة) + نسبة الربح %
   final _packCostCtrl = TextEditingController();
   final _packCostFocus = FocusNode();
+  final _stripCostCtrl = TextEditingController();
+  final _pillCostCtrl = TextEditingController();
   final _marginCtrl = TextEditingController(text: '20');
   final _packSellCtrl = TextEditingController();
-  final _batchCtrl = TextEditingController();
-  DateTime _expiryDate = DateTime.now().add(const Duration(days: 365));
+  final _stripSellCtrl = TextEditingController();
+  final _pillSellCtrl = TextEditingController();
+
   String _section = 'أدوية';
   double _defaultMarginPct = 20.0;
 
   MedicineEntity? _selectedMed;
+  int _activeQtyPerPack = 1;
+  int _activeQtyPerStrip = 1;
   List<MedicineEntity> _searchMatches = [];
   Timer? _searchDebounce;
 
   static const _sections = ['أدوية', 'تجميل وعناية', 'مستلزمات طبية', 'أطفال وحليب', 'فيتامينات ومكملات', 'أخرى'];
 
+  int get _pillsPerPack {
+    final med = _selectedMed;
+    if (med == null) return 1;
+    return UnitConverter.toTotalPills(
+      packs: 1,
+      qtyPerPack: _activeQtyPerPack,
+      qtyPerStrip: _activeQtyPerStrip,
+      medicineType: med.medicineType,
+    ).clamp(1, 999999);
+  }
+
+  int get _stripsPerPack {
+    final med = _selectedMed;
+    if (med == null) return 1;
+    if (med.medicineType == 1) return _activeQtyPerPack > 0 ? _activeQtyPerPack : 1;
+    return 1;
+  }
+
+  int get _pillsPerStrip {
+    final med = _selectedMed;
+    if (med == null) return 1;
+    if (med.medicineType == 1) return _activeQtyPerStrip > 0 ? _activeQtyPerStrip : 1;
+    return 1;
+  }
+
+  /// تحويل تاريخ MM/YYYY أو YYYY-MM-DD إلى YYYY-MM-DD معتمد
+  static String parseExpiryMmYyyy(String raw) {
+    final clean = raw.trim().replaceAll('-', '/');
+    final mmYyyy = RegExp(r'^(\d{1,2})/(\d{4})$').firstMatch(clean);
+    if (mmYyyy != null) {
+      final m = int.tryParse(mmYyyy.group(1)!) ?? 12;
+      final y = int.tryParse(mmYyyy.group(2)!) ?? DateTime.now().year + 1;
+      final clampedM = m.clamp(1, 12);
+      final lastDay = DateTime(y, clampedM + 1, 0).day;
+      return '${y.toString().padLeft(4, '0')}-${clampedM.toString().padLeft(2, '0')}-${lastDay.toString().padLeft(2, '0')}';
+    }
+    final mmYy = RegExp(r'^(\d{1,2})/(\d{2})$').firstMatch(clean);
+    if (mmYy != null) {
+      final m = (int.tryParse(mmYy.group(1)!) ?? 12).clamp(1, 12);
+      final y = 2000 + (int.tryParse(mmYy.group(2)!) ?? 28);
+      final lastDay = DateTime(y, m + 1, 0).day;
+      return '${y.toString().padLeft(4, '0')}-${m.toString().padLeft(2, '0')}-${lastDay.toString().padLeft(2, '0')}';
+    }
+    final parsed = DateTime.tryParse(raw.trim());
+    if (parsed != null) return DateFormat('yyyy-MM-dd').format(parsed);
+    final def = DateTime.now().add(const Duration(days: 365));
+    return DateFormat('yyyy-MM-dd').format(def);
+  }
+
+  bool _handleGlobalKey(KeyEvent event) {
+    if (!mounted || event is! KeyDownEvent) return false;
+    final route = ModalRoute.of(context);
+    if (route != null && !route.isCurrent) return false;
+    if (event.logicalKey == LogicalKeyboardKey.f2) {
+      _searchFocus.requestFocus();
+      _searchCtrl.selection = TextSelection(baseOffset: 0, extentOffset: _searchCtrl.text.length);
+      return true;
+    }
+    if (event.logicalKey == LogicalKeyboardKey.f9) {
+      if (_activeSession != null && _activeSession!.status == 'draft' && !_approving && _items.isNotEmpty) {
+        _approveCurrentSession();
+      }
+      return true;
+    }
+    if (event.logicalKey == LogicalKeyboardKey.escape) {
+      if (_searchMatches.isNotEmpty || _selectedMed != null || _searchCtrl.text.isNotEmpty) {
+        setState(() {
+          _selectedMed = null;
+          _searchMatches = [];
+          _searchCtrl.clear();
+        });
+        _searchFocus.requestFocus();
+        return true;
+      }
+    }
+    return false;
+  }
+
   @override
   void initState() {
     super.initState();
     _tabController = TabController(length: 2, vsync: this);
+    HardwareKeyboard.instance.addHandler(_handleGlobalKey);
+    final defExp = DateTime.now().add(const Duration(days: 365));
+    _expiryMmYyyyCtrl.text = '${defExp.month.toString().padLeft(2, '0')}/${defExp.year}';
     SmartPricingEngine.getDefaultMarginPct().then((pct) {
       if (mounted) {
         setState(() {
@@ -71,6 +162,7 @@ class _StocktakeScreenState extends ConsumerState<StocktakeScreen> with SingleTi
 
   @override
   void dispose() {
+    HardwareKeyboard.instance.removeHandler(_handleGlobalKey);
     _searchDebounce?.cancel();
     _tabController.dispose();
     _searchCtrl.dispose();
@@ -79,11 +171,17 @@ class _StocktakeScreenState extends ConsumerState<StocktakeScreen> with SingleTi
     _qtyPacksFocus.dispose();
     _qtyStripsCtrl.dispose();
     _qtyPillsCtrl.dispose();
+    _expiryMmYyyyCtrl.dispose();
+    _expiryFocus.dispose();
+    _batchCtrl.dispose();
     _packCostCtrl.dispose();
     _packCostFocus.dispose();
+    _stripCostCtrl.dispose();
+    _pillCostCtrl.dispose();
     _marginCtrl.dispose();
     _packSellCtrl.dispose();
-    _batchCtrl.dispose();
+    _stripSellCtrl.dispose();
+    _pillSellCtrl.dispose();
     super.dispose();
   }
 
@@ -116,7 +214,7 @@ class _StocktakeScreenState extends ConsumerState<StocktakeScreen> with SingleTi
         _items = items;
         _loading = false;
       });
-    } catch (e) {
+    } catch (_) {
       if (mounted) setState(() => _loading = false);
     }
   }
@@ -139,7 +237,7 @@ class _StocktakeScreenState extends ConsumerState<StocktakeScreen> with SingleTi
                   SegmentedButton<String>(
                     segments: const [
                       ButtonSegment(value: 'opening', label: Text('جرد افتتاحي'), icon: Icon(Icons.flag_outlined)),
-                      ButtonSegment(value: 'annual', label: Text('جرد سنوي / دوري'), icon: Icon(Icons.calendar_month)),
+                      ButtonSegment(value: 'annual', label: Text('جرد سنوي / دوري'), icon: Icon(Icons.calendar_month_outlined)),
                     ],
                     selected: {selectedType},
                     onSelectionChanged: (s) => setD(() => selectedType = s.first),
@@ -147,28 +245,30 @@ class _StocktakeScreenState extends ConsumerState<StocktakeScreen> with SingleTi
                   const SizedBox(height: 12),
                   TextField(
                     controller: notesCtrl,
-                    decoration: const InputDecoration(labelText: 'ملاحظات الجلسة (اختياري)', border: OutlineInputBorder()),
+                    decoration: const InputDecoration(
+                      labelText: 'ملاحظات الجلسة (مثال: جرد نهاية العام 2026)',
+                      border: OutlineInputBorder(),
+                    ),
                   ),
                 ],
               ),
             ),
             actions: [
               TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('إلغاء')),
-              FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('إنشاء الجلسة')),
+              FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('إنشاء وبدء الجرد')),
             ],
           ),
         ),
       ),
     );
-    final notes = notesCtrl.text.trim();
-    notesCtrl.dispose();
     if (ok == true) {
-      final id = await sl<StocktakeRepository>().createDraftSession(
+      final repo = sl<StocktakeRepository>();
+      final id = await repo.createDraftSession(
         type: selectedType,
-        notes: notes,
+        notes: notesCtrl.text.trim(),
         createdBy: ref.read(authNotifierProvider).user?.id,
       );
-      final sessions = await sl<StocktakeRepository>().getSessions();
+      final sessions = await repo.getSessions();
       if (!mounted) return;
       setState(() {
         _sessions = sessions;
@@ -176,171 +276,275 @@ class _StocktakeScreenState extends ConsumerState<StocktakeScreen> with SingleTi
         _items = [];
       });
       _tabController.animateTo(0);
-      _focusAndSelect(_searchFocus, _searchCtrl);
+      _searchFocus.requestFocus();
     }
+    notesCtrl.dispose();
   }
 
-  void _focusAndSelect(FocusNode node, TextEditingController ctrl) {
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted) return;
-      node.requestFocus();
-      ctrl.selection = TextSelection(baseOffset: 0, extentOffset: ctrl.text.length);
-    });
-  }
-
-  void _onSearchChanged(String raw) {
+  void _onSearchChanged(String q) {
     _searchDebounce?.cancel();
-    final q = raw.trim();
-    if (q.length < 2) {
+    final trimmed = q.trim();
+    if (trimmed.isEmpty) {
       setState(() => _searchMatches = []);
       return;
     }
     _searchDebounce = Timer(const Duration(milliseconds: 140), () async {
-      final meds = await sl<MedicinesRepository>().getAll(searchQuery: q);
-      if (mounted && _searchCtrl.text.trim() == q) {
-        setState(() => _searchMatches = meds.take(7).toList());
-      }
+      final meds = await sl<MedicinesRepository>().getAll(searchQuery: trimmed);
+      if (!mounted) return;
+      setState(() => _searchMatches = meds.take(12).toList());
     });
   }
 
-  void _selectMed(MedicineEntity med) {
-    final pr = UnitConverter.resolvePricing(
+  Future<void> _onSearchSubmitted(String raw) async {
+    final q = raw.trim();
+    if (q.isEmpty) return;
+    final repo = sl<MedicinesRepository>();
+    final byBarcode = await repo.getByBarcode(q);
+    if (byBarcode != null) {
+      _selectMedicineForStocktake(byBarcode);
+      return;
+    }
+    if (_searchMatches.isNotEmpty) {
+      _selectMedicineForStocktake(_searchMatches.first);
+    }
+  }
+
+  void _syncCostsFromPackCost(double packCost) {
+    final stripCost = _stripsPerPack > 0 ? (packCost / _stripsPerPack) : packCost;
+    final pillCost = _pillsPerPack > 0 ? (packCost / _pillsPerPack) : packCost;
+    _stripCostCtrl.text = stripCost > 0 ? stripCost.toStringAsFixed(2) : '';
+    _pillCostCtrl.text = pillCost > 0 ? pillCost.toStringAsFixed(2) : '';
+    final margin = double.tryParse(_marginCtrl.text.trim()) ?? _defaultMarginPct;
+    final packSell = SmartPricingEngine.calculateSellingPrice(cost: packCost, marginPct: margin);
+    _packSellCtrl.text = packSell > 0 ? packSell.toStringAsFixed(2) : '';
+    _syncSellsFromPackSell(packSell, updateMargin: false);
+  }
+
+  void _syncSellsFromPackSell(double packSell, {bool updateMargin = true}) {
+    final stripSell = _stripsPerPack > 0 ? (packSell / _stripsPerPack) : packSell;
+    final pillSell = _pillsPerPack > 0 ? (packSell / _pillsPerPack) : packSell;
+    _stripSellCtrl.text = stripSell > 0 ? stripSell.toStringAsFixed(2) : '';
+    _pillSellCtrl.text = pillSell > 0 ? pillSell.toStringAsFixed(2) : '';
+    if (updateMargin) {
+      final packCost = double.tryParse(_packCostCtrl.text.trim()) ?? 0;
+      if (packCost > 0 && packSell > 0) {
+        final pct = SmartPricingEngine.calculateMarginPct(cost: packCost, sellingPrice: packSell);
+        _marginCtrl.text = pct.toStringAsFixed(1);
+      }
+    }
+  }
+
+  void _selectMedicineForStocktake(MedicineEntity med) {
+    final qPack = (med.qtyPerPack != null && med.qtyPerPack! > 0) ? med.qtyPerPack! : 1;
+    final qStrip = (med.qtyPerStrip != null && med.qtyPerStrip! > 0) ? med.qtyPerStrip! : 1;
+    final pillsPerPack = UnitConverter.toTotalPills(
+      packs: 1,
+      qtyPerPack: qPack,
+      qtyPerStrip: qStrip,
       medicineType: med.medicineType,
-      unit: med.unit,
-      purchasePrice: med.purchasePrice,
-      sellingPrice: med.sellingPrice,
-      qtyPerCarton: med.qtyPerCarton,
-      qtyPerPack: med.qtyPerPack,
-      qtyPerStrip: med.qtyPerStrip,
-      cartonPurchasePrice: med.cartonPurchasePrice,
-      cartonSellingPrice: med.cartonSellingPrice,
-      packPurchasePrice: med.packPurchasePrice,
-      packSellingPrice: med.packSellingPrice,
-      stripPurchasePrice: med.stripPurchasePrice,
-      stripSellingPrice: med.stripSellingPrice,
-    );
-    final packCost = pr.packPurchase ?? pr.unitPurchase;
-    final margin = double.tryParse(_marginCtrl.text) ?? _defaultMarginPct;
-    final sell = packCost > 0
-        ? SmartPricingEngine.calculateSellingPrice(cost: packCost, marginPct: margin)
-        : (pr.packSell ?? pr.unitSell);
+    ).clamp(1, 999999);
+    final packCost = (med.packPurchasePrice != null && med.packPurchasePrice! > 0)
+        ? med.packPurchasePrice!
+        : (med.purchasePrice > 0 ? med.purchasePrice * pillsPerPack : 0.0);
 
     setState(() {
       _selectedMed = med;
+      _activeQtyPerPack = qPack;
+      _activeQtyPerStrip = qStrip;
       _searchMatches = [];
       _searchCtrl.text = med.nameAr;
       _qtyPacksCtrl.text = '1';
       _qtyStripsCtrl.text = '0';
       _qtyPillsCtrl.text = '0';
-      _packCostCtrl.text = packCost > 0 ? UnitConverter.formatPrice(packCost) : '';
-      _packSellCtrl.text = sell > 0 ? UnitConverter.formatPrice(sell) : '';
       _batchCtrl.clear();
+      _packCostCtrl.text = packCost > 0 ? packCost.toStringAsFixed(2) : '';
+      _marginCtrl.text = _defaultMarginPct.toStringAsFixed(_defaultMarginPct % 1 == 0 ? 0 : 1);
     });
-    _focusAndSelect(_qtyPacksFocus, _qtyPacksCtrl);
+
+    if (packCost > 0) {
+      _syncCostsFromPackCost(packCost);
+    } else {
+      final packSell = (med.packSellingPrice != null && med.packSellingPrice! > 0)
+          ? med.packSellingPrice!
+          : (med.sellingPrice * pillsPerPack);
+      _packSellCtrl.text = packSell > 0 ? packSell.toStringAsFixed(2) : '';
+      _syncSellsFromPackSell(packSell, updateMargin: false);
+      _stripCostCtrl.clear();
+      _pillCostCtrl.clear();
+    }
+
+    _qtyPacksFocus.requestFocus();
+    _qtyPacksCtrl.selection = TextSelection(baseOffset: 0, extentOffset: _qtyPacksCtrl.text.length);
   }
 
-  void _recalcSellFromCostOrMargin() {
-    final cost = double.tryParse(_packCostCtrl.text.trim()) ?? 0;
-    final margin = double.tryParse(_marginCtrl.text.trim()) ?? _defaultMarginPct;
-    if (cost > 0) {
-      _packSellCtrl.text = UnitConverter.formatPrice(
-        SmartPricingEngine.calculateSellingPrice(cost: cost, marginPct: margin),
+  Future<void> _editPackagingInline() async {
+    final med = _selectedMed;
+    if (med == null) return;
+    final packCtrl = TextEditingController(text: '$_activeQtyPerPack');
+    final stripCtrl = TextEditingController(text: '$_activeQtyPerStrip');
+
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => Directionality(
+        textDirection: TextDirection.rtl,
+        child: AlertDialog(
+          title: Text('تعديل التعبئة — ${med.nameAr}'),
+          content: SizedBox(
+            width: 380,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                TextField(
+                  controller: packCtrl,
+                  keyboardType: TextInputType.number,
+                  decoration: InputDecoration(
+                    labelText: med.medicineType == 1 ? 'عدد الشرائط في الباكت' : 'عدد الوحدات في الباكت',
+                    border: const OutlineInputBorder(),
+                  ),
+                ),
+                if (med.medicineType == 1) ...[
+                  const SizedBox(height: 12),
+                  TextField(
+                    controller: stripCtrl,
+                    keyboardType: TextInputType.number,
+                    decoration: const InputDecoration(
+                      labelText: 'عدد الحبات في الشريط الواحد',
+                      border: OutlineInputBorder(),
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('إلغاء')),
+            FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('حفظ التعبئة وإعادة الحساب')),
+          ],
+        ),
+      ),
+    );
+
+    if (ok == true) {
+      final newPack = (int.tryParse(packCtrl.text.trim()) ?? 1).clamp(1, 1000);
+      final newStrip = med.medicineType == 1 ? (int.tryParse(stripCtrl.text.trim()) ?? 1).clamp(1, 1000) : 1;
+      await sl<StocktakeRepository>().updateMedicinePackaging(
+        medicineId: med.id,
+        qtyPerPack: newPack,
+        qtyPerStrip: newStrip,
+      );
+      if (!mounted) return;
+      setState(() {
+        _activeQtyPerPack = newPack;
+        _activeQtyPerStrip = newStrip;
+      });
+      final pc = double.tryParse(_packCostCtrl.text.trim()) ?? 0;
+      if (pc > 0) {
+        _syncCostsFromPackCost(pc);
+      } else {
+        final ps = double.tryParse(_packSellCtrl.text.trim()) ?? 0;
+        if (ps > 0) _syncSellsFromPackSell(ps, updateMargin: false);
+      }
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('تم تحديث التعبئة إلى: الباكت = $newPack شرائط | الشريط = $newStrip حبات ✓'),
+          backgroundColor: Colors.teal,
+        ),
       );
     }
-    setState(() {});
+    packCtrl.dispose();
+    stripCtrl.dispose();
   }
 
-  void _recalcMarginFromSell() {
-    final cost = double.tryParse(_packCostCtrl.text.trim()) ?? 0;
-    final sell = double.tryParse(_packSellCtrl.text.trim()) ?? 0;
-    if (cost > 0 && sell > 0) {
-      final m = SmartPricingEngine.calculateMarginPct(cost: cost, sellingPrice: sell);
-      _marginCtrl.text = m.toStringAsFixed(m % 1 == 0 ? 0 : 1);
-    }
-    setState(() {});
-  }
-
-  Future<void> _autoSaveItemAndNext() async {
-    final med = _selectedMed;
+  Future<void> _saveRapidItem() async {
     final session = _activeSession;
-    if (med == null || session == null) return;
-    if (session.status == 'approved') {
-      _showMsg('هذه الجلسة معتمدة بالفعل. افتح جلسة جرد جديدة للتعديل.', isError: true);
-      return;
-    }
+    final med = _selectedMed;
+    if (session == null || session.status != 'draft' || med == null) return;
 
-    final packs = (int.tryParse(_qtyPacksCtrl.text.trim()) ?? 0).clamp(0, 999999);
-    final strips = (int.tryParse(_qtyStripsCtrl.text.trim()) ?? 0).clamp(0, 999999);
-    final pills = (int.tryParse(_qtyPillsCtrl.text.trim()) ?? 0).clamp(0, 999999);
+    final packs = int.tryParse(_qtyPacksCtrl.text.trim()) ?? 0;
+    final strips = int.tryParse(_qtyStripsCtrl.text.trim()) ?? 0;
+    final pills = int.tryParse(_qtyPillsCtrl.text.trim()) ?? 0;
 
     final totalPills = UnitConverter.toTotalPills(
       packs: packs,
       strips: strips,
       pills: pills,
-      qtyPerCarton: med.qtyPerCarton,
-      qtyPerPack: med.qtyPerPack,
-      qtyPerStrip: med.qtyPerStrip,
+      qtyPerPack: _activeQtyPerPack,
+      qtyPerStrip: _activeQtyPerStrip,
       medicineType: med.medicineType,
     );
-    if (totalPills < 0) return;
 
-    final pillsPerPack = UnitConverter.toTotalPills(
-      packs: 1,
-      qtyPerCarton: med.qtyPerCarton,
-      qtyPerPack: med.qtyPerPack,
-      qtyPerStrip: med.qtyPerStrip,
-      medicineType: med.medicineType,
-    ).clamp(1, 999999);
+    if (totalPills <= 0) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('أدخل كمية أكبر من صفر للجرد'), backgroundColor: Colors.orange),
+      );
+      return;
+    }
 
-    final packCost = double.tryParse(_packCostCtrl.text.trim()) ?? 0.0;
-    final packSell = double.tryParse(_packSellCtrl.text.trim()) ?? 0.0;
+    final pillCost = double.tryParse(_pillCostCtrl.text.trim()) ??
+        ((double.tryParse(_packCostCtrl.text.trim()) ?? 0.0) / _pillsPerPack);
+    final pillSell = double.tryParse(_pillSellCtrl.text.trim()) ??
+        ((double.tryParse(_packSellCtrl.text.trim()) ?? 0.0) / _pillsPerPack);
     final margin = double.tryParse(_marginCtrl.text.trim()) ?? _defaultMarginPct;
+    final expIso = parseExpiryMmYyyy(_expiryMmYyyyCtrl.text);
 
     await sl<StocktakeRepository>().upsertStocktakeItem(
       sessionId: session.id,
       medicineId: med.id,
       actualQtyPills: totalPills,
-      unitCostPerPill: packCost / pillsPerPack,
-      sellingPricePerPill: packSell / pillsPerPack,
+      unitCostPerPill: pillCost,
+      sellingPricePerPill: pillSell,
       profitMarginPct: margin,
-      expiryDate: DateFormat('yyyy-MM-dd').format(_expiryDate),
+      expiryDate: expIso,
       batchNo: _batchCtrl.text.trim(),
       categorySection: _section,
     );
 
-    await _loadData();
+    final updatedItems = await sl<StocktakeRepository>().getSessionItems(session.id);
+    final updatedSessions = await sl<StocktakeRepository>().getSessions();
     if (!mounted) return;
     setState(() {
+      _items = updatedItems;
+      _sessions = updatedSessions;
+      _activeSession = updatedSessions.where((s) => s.id == session.id).firstOrNull;
       _selectedMed = null;
-      _searchMatches = [];
       _searchCtrl.clear();
+      _searchMatches = [];
       _qtyPacksCtrl.text = '1';
       _qtyStripsCtrl.text = '0';
       _qtyPillsCtrl.text = '0';
       _packCostCtrl.clear();
+      _stripCostCtrl.clear();
+      _pillCostCtrl.clear();
       _packSellCtrl.clear();
+      _stripSellCtrl.clear();
+      _pillSellCtrl.clear();
       _batchCtrl.clear();
     });
-    _focusAndSelect(_searchFocus, _searchCtrl);
+    _searchFocus.requestFocus();
   }
 
-  Future<void> _approveActiveSession() async {
+  Future<void> _approveCurrentSession() async {
     final session = _activeSession;
-    if (session == null || session.status == 'approved' || _items.isEmpty) return;
+    if (session == null || session.status != 'draft' || _items.isEmpty) return;
 
     final confirm = await showDialog<bool>(
       context: context,
       builder: (ctx) => Directionality(
         textDirection: TextDirection.rtl,
         child: AlertDialog(
-          title: const Text('اعتماد جلسة الجرد وترحيلها'),
+          title: const Text('اعتماد جلسة الجرد وتحديث المخزون'),
           content: Text(
-            'سيتم اعتماد ${_items.length} صنف بإجمالي تكلفة ${_fmt.format(session.totalCostValue)} ر.ي، '
-            'وتحديث الكميات الفعلية في المخزون وإرسال القيمة تلقائياً لشاشة مطابقة الجرد وضمار المحل.\n\nهل تريد المتابعة؟',
+            'سيتم اعتماد الجرد (${session.type == 'opening' ? 'جرد افتتاحي' : 'جرد سنوي'}) '
+            'لعدد ${_items.length} دفعة/سطر بإجمالي تكلفة ${_fmt.format(session.totalCostValue)} ر.ي.\n'
+            'سيُرحَّل كل سطر كدفعة مستقلة بتاريخ صلاحيتها وأسعارها وتُرسل القيمة تلقائياً لشاشة «ضمار المحل». هل تريد المتابعة؟',
           ),
           actions: [
-            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('إلغاء')),
-            FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('اعتماد الجرد الآن')),
+            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('تراجع')),
+            FilledButton(
+              style: FilledButton.styleFrom(backgroundColor: const Color(0xFF059669)),
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('اعتماد وتحديث المخزون'),
+            ),
           ],
         ),
       ),
@@ -349,90 +553,81 @@ class _StocktakeScreenState extends ConsumerState<StocktakeScreen> with SingleTi
 
     setState(() => _approving = true);
     try {
-      final totalVal = await sl<StocktakeRepository>().approveSession(
+      final approvedTotal = await sl<StocktakeRepository>().approveSession(
         session.id,
         userId: ref.read(authNotifierProvider).user?.id,
       );
       await _loadData();
-      if (mounted) {
-        setState(() => _approving = false);
-        _showMsg('تم اعتماد الجرد وتحديث المخزون بنجاح (قيمة الجرد: ${_fmt.format(totalVal)} ر.ي) ✓');
-      }
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('تم اعتماد الجرد بنجاح! قيمة الجرد المعتمد: ${_fmt.format(approvedTotal)} ر.ي'),
+          backgroundColor: const Color(0xFF059669),
+          action: SnackBarAction(
+            label: 'فتح مطابقة ضمار المحل',
+            textColor: Colors.white,
+            onPressed: () {
+              Navigator.push(context, MaterialPageRoute(builder: (_) => const CapitalReconciliationScreen()));
+            },
+          ),
+        ),
+      );
     } catch (e) {
       if (mounted) {
-        setState(() => _approving = false);
-        _showMsg('تعذر اعتماد الجرد: $e', isError: true);
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('تعذر الاعتماد: $e'), backgroundColor: Colors.red),
+        );
       }
+    } finally {
+      if (mounted) setState(() => _approving = false);
     }
-  }
-
-  void _showMsg(String msg, {bool isError = false}) {
-    if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text(msg), backgroundColor: isError ? Colors.red.shade700 : Colors.green.shade700),
-    );
   }
 
   @override
   Widget build(BuildContext context) {
     final session = _activeSession;
-    final isDraft = session?.status == 'draft';
+    final isDraft = session != null && session.status == 'draft';
 
     return Directionality(
       textDirection: TextDirection.rtl,
-      child: CallbackShortcuts(
-        bindings: <ShortcutActivator, VoidCallback>{
-          const SingleActivator(LogicalKeyboardKey.f2): () => _focusAndSelect(_searchFocus, _searchCtrl),
-          const SingleActivator(LogicalKeyboardKey.f9): () {
-            if (isDraft && !_approving) _approveActiveSession();
-          },
-          const SingleActivator(LogicalKeyboardKey.escape): () {
-            setState(() {
-              _selectedMed = null;
-              _searchMatches = [];
-              _searchCtrl.clear();
-            });
-            _searchFocus.requestFocus();
-          },
-        },
-        child: Scaffold(
-          backgroundColor: const Color(0xFFF8FAFC),
-          appBar: AppBar(
-            title: const Text('الجرد الافتتاحي والسنوي السريع (Auto-Save)'),
-            bottom: TabBar(
-              controller: _tabController,
-              tabs: const [
-                Tab(icon: Icon(Icons.bolt_rounded), text: 'وضع الجرد السريع'),
-                Tab(icon: Icon(Icons.history_rounded), text: 'سجل جلسات الجرد'),
-              ],
-            ),
-            actions: [
-              FilledButton.tonalIcon(
-                icon: const Icon(Icons.account_balance_rounded, size: 18),
-                label: const Text('مطابقة ضمار المحل'),
-                onPressed: () {
-                  Navigator.push(context, MaterialPageRoute(builder: (_) => const CapitalReconciliationScreen()));
-                },
-              ),
-              const SizedBox(width: 8),
-              FilledButton.icon(
-                icon: const Icon(Icons.add),
-                label: const Text('جلسة جرد جديدة'),
-                onPressed: _createNewSessionDialog,
-              ),
-              const SizedBox(width: 12),
+      child: Scaffold(
+        backgroundColor: const Color(0xFFF8FAFC),
+        appBar: AppBar(
+          title: const Text('الجرد الافتتاحي والجرد السنوي السريع (Fast Stocktake)'),
+          bottom: TabBar(
+            controller: _tabController,
+            tabs: const [
+              Tab(icon: Icon(Icons.bolt_rounded), text: 'شاشة الجرد السريع (Auto-Save)'),
+              Tab(icon: Icon(Icons.history_rounded), text: 'سجل جلسات الجرد السابقة'),
             ],
           ),
-          body: _loading
-              ? const Center(child: CircularProgressIndicator())
-              : TabBarView(
-                  controller: _tabController,
-                  children: [
-                    _buildFastStocktakeTab(session, isDraft),
-                    _buildSessionsHistoryTab(),
-                  ],
-                ),
+          actions: [
+            TextButton.icon(
+              icon: const Icon(Icons.add_circle_outline),
+              label: const Text('جلسة جرد جديدة'),
+              onPressed: _createNewSessionDialog,
+            ),
+            const SizedBox(width: 6),
+            FilledButton.tonalIcon(
+              icon: const Icon(Icons.account_balance_rounded, size: 18),
+              label: const Text('مطابقة ضمار المحل'),
+              onPressed: () => Navigator.push(
+                context,
+                MaterialPageRoute(builder: (_) => const CapitalReconciliationScreen()),
+              ),
+            ),
+            const SizedBox(width: 12),
+          ],
         ),
+        body: _loading
+            ? const Center(child: CircularProgressIndicator())
+            : TabBarView(
+                controller: _tabController,
+                children: [
+                  _buildFastStocktakeTab(session, isDraft),
+                  _buildSessionsHistoryTab(),
+                ],
+              ),
       ),
     );
   }
@@ -442,168 +637,276 @@ class _StocktakeScreenState extends ConsumerState<StocktakeScreen> with SingleTi
       return Center(
         child: FilledButton.icon(
           icon: const Icon(Icons.add),
-          label: const Text('بدء جلسة جرد جديدة'),
+          label: const Text('بدء جلسة جرد افتتاحي/سنوي جديدة'),
           onPressed: _createNewSessionDialog,
         ),
       );
     }
 
-    final totalCost = _items.fold<double>(0.0, (s, e) => s + e.lineTotal);
-    return Padding(
-      padding: const EdgeInsets.all(14),
-      child: Column(
-        children: [
-          // شريط ملخص الجلسة اللحظي
+    final totalCost = _items.fold<double>(0.0, (s, i) => s + i.lineTotal);
+    final totalSellValue = _items.fold<double>(0.0, (s, i) => s + (i.actualQty * i.sellingPrice));
+
+    return Column(
+      children: [
+        // شريط ملخص الجلسة
+        Container(
+          width: double.infinity,
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+          color: const Color(0xFF0F172A),
+          child: Wrap(
+            spacing: 16,
+            runSpacing: 8,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              Chip(
+                backgroundColor: isDraft ? Colors.amber.shade700 : const Color(0xFF059669),
+                label: Text(
+                  'جلسة #${session.id} • ${session.type == 'opening' ? 'جرد افتتاحي' : 'جرد سنوي'} • ${isDraft ? 'مسودة (حفظ تلقائي ✓)' : 'معتمد ✓'}',
+                  style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 12),
+                ),
+              ),
+              Text(
+                'عدد الدفعات المجرودة: ${_items.length}',
+                style: const TextStyle(color: Colors.white70, fontWeight: FontWeight.bold),
+              ),
+              Text(
+                'قيمة الجرد بالتكلفة: ${_fmt.format(totalCost)} ر.ي',
+                style: const TextStyle(color: Color(0xFF34D399), fontWeight: FontWeight.bold, fontSize: 15),
+              ),
+              if (totalSellValue > 0)
+                Text(
+                  'قيمة البيع المتوقعة: ${_fmt.format(totalSellValue)} ر.ي',
+                  style: const TextStyle(color: Color(0xFF38BDF8), fontWeight: FontWeight.bold, fontSize: 13),
+                ),
+              if (isDraft)
+                FilledButton.icon(
+                  style: FilledButton.styleFrom(backgroundColor: const Color(0xFF059669)),
+                  icon: _approving
+                      ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2))
+                      : const Icon(Icons.verified_rounded, size: 18),
+                  label: const Text('اعتماد الجرد وتحديث المخزون (F9)'),
+                  onPressed: (_approving || _items.isEmpty) ? null : _approveCurrentSession,
+                ),
+            ],
+          ),
+        ),
+
+        // شريط الإدخال السريع المتطور (MM/YYYY + تعديل التعبئة + أسعار الباكت/الشريط/الحبة التلقائية)
+        if (isDraft)
           Container(
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+            margin: const EdgeInsets.all(12),
+            padding: const EdgeInsets.all(12),
             decoration: BoxDecoration(
               color: Colors.white,
               borderRadius: BorderRadius.circular(14),
-              border: Border.all(color: isDraft ? Colors.teal.shade200 : Colors.green.shade300),
+              border: Border.all(color: Colors.teal.shade200, width: 1.4),
+              boxShadow: [BoxShadow(color: Colors.black.withOpacity(0.04), blurRadius: 8)],
             ),
-            child: Row(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Chip(
-                  avatar: Icon(isDraft ? Icons.edit_note : Icons.verified, size: 18, color: Colors.white),
-                  backgroundColor: isDraft ? Colors.teal : Colors.green.shade700,
-                  label: Text(
-                    'جلسة #${session.id} • ${session.type == 'opening' ? 'جرد افتتاحي' : 'جرد سنوي'} • ${isDraft ? 'مسودة (حفظ تلقائي ✓)' : 'معتمدة ✓'}',
-                    style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
-                  ),
+                // السطر الأول: بحث الصنف + القسم + الكميات + تاريخ الصلاحية MM/YYYY + التشغيلة + زر تم
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    SizedBox(
+                      width: 260,
+                      child: TextField(
+                        controller: _searchCtrl,
+                        focusNode: _searchFocus,
+                        autofocus: true,
+                        onChanged: _onSearchChanged,
+                        onSubmitted: _onSearchSubmitted,
+                        decoration: InputDecoration(
+                          labelText: 'ابحث بالاسم أو الباركود (F2)',
+                          prefixIcon: const Icon(Icons.qr_code_scanner, size: 20, color: Colors.teal),
+                          border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+                          isDense: true,
+                        ),
+                      ),
+                    ),
+                    SizedBox(
+                      width: 120,
+                      child: DropdownButtonFormField<String>(
+                        value: _section,
+                        isDense: true,
+                        decoration: InputDecoration(
+                          labelText: 'القسم',
+                          border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+                          contentPadding: const EdgeInsets.symmetric(horizontal: 8, vertical: 10),
+                        ),
+                        items: _sections.map((s) => DropdownMenuItem(value: s, child: Text(s, style: const TextStyle(fontSize: 12)))).toList(),
+                        onChanged: (v) => setState(() => _section = v ?? 'أدوية'),
+                      ),
+                    ),
+                    SizedBox(
+                      width: 68,
+                      child: TextField(
+                        controller: _qtyPacksCtrl,
+                        focusNode: _qtyPacksFocus,
+                        keyboardType: TextInputType.number,
+                        textAlign: TextAlign.center,
+                        decoration: InputDecoration(labelText: 'باكت', border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)), isDense: true),
+                        onSubmitted: (_) {
+                          _expiryFocus.requestFocus();
+                          _expiryMmYyyyCtrl.selection = TextSelection(baseOffset: 0, extentOffset: _expiryMmYyyyCtrl.text.length);
+                        },
+                      ),
+                    ),
+                    SizedBox(
+                      width: 62,
+                      child: TextField(
+                        controller: _qtyStripsCtrl,
+                        keyboardType: TextInputType.number,
+                        textAlign: TextAlign.center,
+                        decoration: InputDecoration(labelText: 'شريط', border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)), isDense: true),
+                      ),
+                    ),
+                    SizedBox(
+                      width: 62,
+                      child: TextField(
+                        controller: _qtyPillsCtrl,
+                        keyboardType: TextInputType.number,
+                        textAlign: TextAlign.center,
+                        decoration: InputDecoration(labelText: 'حبة', border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)), isDense: true),
+                      ),
+                    ),
+                    SizedBox(
+                      width: 112,
+                      child: TextField(
+                        controller: _expiryMmYyyyCtrl,
+                        focusNode: _expiryFocus,
+                        textAlign: TextAlign.center,
+                        decoration: InputDecoration(
+                          labelText: 'الصلاحية MM/YYYY',
+                          hintText: '08/2028',
+                          border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+                          isDense: true,
+                        ),
+                        onSubmitted: (_) {
+                          _packCostFocus.requestFocus();
+                          _packCostCtrl.selection = TextSelection(baseOffset: 0, extentOffset: _packCostCtrl.text.length);
+                        },
+                      ),
+                    ),
+                    SizedBox(
+                      width: 96,
+                      child: TextField(
+                        controller: _batchCtrl,
+                        decoration: InputDecoration(
+                          labelText: 'التشغيلة (اختياري)',
+                          border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+                          isDense: true,
+                        ),
+                      ),
+                    ),
+                    FilledButton.icon(
+                      style: FilledButton.styleFrom(
+                        backgroundColor: const Color(0xFF059669),
+                        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
+                      ),
+                      icon: const Icon(Icons.check, size: 18),
+                      label: const Text('حفظ الصنف (Enter)'),
+                      onPressed: _selectedMed == null ? null : _saveRapidItem,
+                    ),
+                  ],
                 ),
-                const SizedBox(width: 14),
-                Text('عدد الأصناف: ${_items.length}', style: const TextStyle(fontWeight: FontWeight.bold)),
-                const SizedBox(width: 18),
-                Text(
-                  'إجمالي قيمة الجرد بالتكلفة: ${_fmt.format(totalCost)} ر.ي',
-                  style: TextStyle(fontWeight: FontWeight.w900, fontSize: 15, color: Colors.teal.shade900),
-                ),
-                const Spacer(),
-                if (isDraft)
-                  FilledButton.icon(
-                    style: FilledButton.styleFrom(backgroundColor: const Color(0xFF059669)),
-                    icon: _approving
-                        ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
-                        : const Icon(Icons.check_circle_outline),
-                    label: const Text('اعتماد الجرد وترحيله (F9)'),
-                    onPressed: _approving || _items.isEmpty ? null : _approveActiveSession,
-                  ),
-              ],
-            ),
-          ),
-          const SizedBox(height: 10),
 
-          // شريط الإدخال السريع Auto-Focus + Smart Pricing
-          if (isDraft)
-            Container(
-              padding: const EdgeInsets.all(12),
-              decoration: BoxDecoration(
-                color: Colors.teal.shade50,
-                borderRadius: BorderRadius.circular(12),
-                border: Border.all(color: Colors.teal.shade200),
-              ),
-              child: Column(
-                children: [
-                  Row(
-                    children: [
-                      Expanded(
-                        flex: 3,
-                        child: TextField(
-                          controller: _searchCtrl,
-                          focusNode: _searchFocus,
-                          autofocus: true,
-                          decoration: InputDecoration(
-                            labelText: 'باركود أو اسم الدواء (F2)',
-                            prefixIcon: const Icon(Icons.qr_code_scanner),
-                            filled: true,
-                            fillColor: Colors.white,
-                            isDense: true,
-                            border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+                // شريط التعبئة الحالية + زر تعديل التعبئة + الحسبة التلقائية لأسعار الباكت/الشريط/الحبة
+                if (_selectedMed != null) ...[
+                  const SizedBox(height: 10),
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                    decoration: BoxDecoration(
+                      color: Colors.teal.shade50,
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(color: Colors.teal.shade200),
+                    ),
+                    child: Wrap(
+                      spacing: 12,
+                      runSpacing: 6,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        const Icon(Icons.inventory_2_outlined, size: 18, color: Colors.teal),
+                        Text(
+                          _selectedMed!.medicineType == 1
+                              ? 'التعبئة الحالية: الباكت = $_activeQtyPerPack شرائط | الشريط = $_activeQtyPerStrip حبات (الإجمالي $_pillsPerPack حبة/باكت)'
+                              : 'التعبئة الحالية: الباكت = $_activeQtyPerPack وحدة',
+                          style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12.5, color: Colors.teal.shade900),
+                        ),
+                        FilledButton.tonalIcon(
+                          icon: const Icon(Icons.tune_rounded, size: 16),
+                          label: const Text('تعديل التعبئة', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
+                          style: FilledButton.styleFrom(
+                            visualDensity: VisualDensity.compact,
+                            backgroundColor: Colors.white,
+                            foregroundColor: Colors.teal.shade800,
                           ),
-                          onChanged: _onSearchChanged,
-                          onSubmitted: (_) async {
-                            if (_searchMatches.isNotEmpty) {
-                              _selectMed(_searchMatches.first);
-                            } else if (_searchCtrl.text.trim().isNotEmpty) {
-                              final byBc = await sl<MedicinesRepository>().getByBarcode(_searchCtrl.text.trim());
-                              if (byBc != null && mounted) _selectMed(byBc);
+                          onPressed: _editPackagingInline,
+                        ),
+                        const Text(
+                          '💡 يمكنك إدخال نفس الصنف أكثر من مرة بتواريخ صلاحية مختلفة (كل تاريخ يُحفظ كدفعة مستقلة)',
+                          style: TextStyle(fontSize: 11, color: Colors.blueGrey),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      _priceField(
+                        ctrl: _packCostCtrl,
+                        focusNode: _packCostFocus,
+                        label: 'تكلفة الباكت',
+                        color: Colors.indigo.shade50,
+                        onChanged: (v) {
+                          final pc = double.tryParse(v.trim()) ?? 0;
+                          if (pc > 0) _syncCostsFromPackCost(pc);
+                        },
+                        onSubmitted: (_) => _saveRapidItem(),
+                      ),
+                      if (_selectedMed!.medicineType == 1)
+                        _priceField(
+                          ctrl: _stripCostCtrl,
+                          label: 'تكلفة الشريط',
+                          color: Colors.indigo.shade50,
+                          onChanged: (v) {
+                            final sc = double.tryParse(v.trim()) ?? 0;
+                            if (sc > 0) {
+                              final pc = sc * _stripsPerPack;
+                              _packCostCtrl.text = pc.toStringAsFixed(2);
+                              _pillCostCtrl.text = (sc / _pillsPerStrip).toStringAsFixed(2);
+                              final margin = double.tryParse(_marginCtrl.text.trim()) ?? _defaultMarginPct;
+                              final ps = SmartPricingEngine.calculateSellingPrice(cost: pc, marginPct: margin);
+                              _packSellCtrl.text = ps.toStringAsFixed(2);
+                              _syncSellsFromPackSell(ps, updateMargin: false);
                             }
                           },
                         ),
+                      _priceField(
+                        ctrl: _pillCostCtrl,
+                        label: 'تكلفة الحبة',
+                        color: Colors.indigo.shade50,
+                        onChanged: (v) {
+                          final hc = double.tryParse(v.trim()) ?? 0;
+                          if (hc > 0) {
+                            final pc = hc * _pillsPerPack;
+                            _packCostCtrl.text = pc.toStringAsFixed(2);
+                            _stripCostCtrl.text = (hc * _pillsPerStrip).toStringAsFixed(2);
+                            final margin = double.tryParse(_marginCtrl.text.trim()) ?? _defaultMarginPct;
+                            final ps = SmartPricingEngine.calculateSellingPrice(cost: pc, marginPct: margin);
+                            _packSellCtrl.text = ps.toStringAsFixed(2);
+                            _syncSellsFromPackSell(ps, updateMargin: false);
+                          }
+                        },
                       ),
-                      const SizedBox(width: 6),
                       SizedBox(
                         width: 78,
-                        child: TextField(
-                          controller: _qtyPacksCtrl,
-                          focusNode: _qtyPacksFocus,
-                          keyboardType: TextInputType.number,
-                          textAlign: TextAlign.center,
-                          decoration: InputDecoration(
-                            labelText: 'باكت',
-                            filled: true,
-                            fillColor: Colors.white,
-                            isDense: true,
-                            border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
-                          ),
-                          onSubmitted: (_) => _focusAndSelect(_packCostFocus, _packCostCtrl),
-                        ),
-                      ),
-                      const SizedBox(width: 6),
-                      SizedBox(
-                        width: 68,
-                        child: TextField(
-                          controller: _qtyStripsCtrl,
-                          keyboardType: TextInputType.number,
-                          textAlign: TextAlign.center,
-                          decoration: InputDecoration(
-                            labelText: 'شريط',
-                            filled: true,
-                            fillColor: Colors.white,
-                            isDense: true,
-                            border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
-                          ),
-                          onSubmitted: (_) => _focusAndSelect(_packCostFocus, _packCostCtrl),
-                        ),
-                      ),
-                      const SizedBox(width: 6),
-                      SizedBox(
-                        width: 68,
-                        child: TextField(
-                          controller: _qtyPillsCtrl,
-                          keyboardType: TextInputType.number,
-                          textAlign: TextAlign.center,
-                          decoration: InputDecoration(
-                            labelText: 'حبة',
-                            filled: true,
-                            fillColor: Colors.white,
-                            isDense: true,
-                            border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
-                          ),
-                          onSubmitted: (_) => _focusAndSelect(_packCostFocus, _packCostCtrl),
-                        ),
-                      ),
-                      const SizedBox(width: 6),
-                      SizedBox(
-                        width: 100,
-                        child: TextField(
-                          controller: _packCostCtrl,
-                          focusNode: _packCostFocus,
-                          keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                          decoration: InputDecoration(
-                            labelText: 'تكلفة باكت',
-                            filled: true,
-                            fillColor: Colors.white,
-                            isDense: true,
-                            border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
-                          ),
-                          onChanged: (_) => _recalcSellFromCostOrMargin(),
-                          onSubmitted: (_) => _autoSaveItemAndNext(),
-                        ),
-                      ),
-                      const SizedBox(width: 6),
-                      SizedBox(
-                        width: 72,
                         child: TextField(
                           controller: _marginCtrl,
                           keyboardType: const TextInputType.numberWithOptions(decimal: true),
@@ -611,130 +914,198 @@ class _StocktakeScreenState extends ConsumerState<StocktakeScreen> with SingleTi
                           decoration: InputDecoration(
                             labelText: 'ربح %',
                             filled: true,
-                            fillColor: Colors.white,
+                            fillColor: Colors.amber.shade50,
+                            border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
                             isDense: true,
-                            border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
                           ),
-                          onChanged: (_) => _recalcSellFromCostOrMargin(),
-                          onSubmitted: (_) => _autoSaveItemAndNext(),
+                          onChanged: (v) {
+                            final pct = double.tryParse(v.trim()) ?? 0;
+                            final pc = double.tryParse(_packCostCtrl.text.trim()) ?? 0;
+                            if (pc > 0) {
+                              final ps = SmartPricingEngine.calculateSellingPrice(cost: pc, marginPct: pct);
+                              _packSellCtrl.text = ps.toStringAsFixed(2);
+                              _syncSellsFromPackSell(ps, updateMargin: false);
+                            }
+                          },
                         ),
                       ),
-                      const SizedBox(width: 6),
-                      SizedBox(
-                        width: 96,
-                        child: TextField(
-                          controller: _packSellCtrl,
-                          keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                          decoration: InputDecoration(
-                            labelText: 'بيع باكت',
-                            filled: true,
-                            fillColor: Colors.green.shade50,
-                            isDense: true,
-                            border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
-                          ),
-                          onChanged: (_) => _recalcMarginFromSell(),
-                          onSubmitted: (_) => _autoSaveItemAndNext(),
-                        ),
+                      _priceField(
+                        ctrl: _packSellCtrl,
+                        label: 'بيع الباكت',
+                        color: Colors.green.shade50,
+                        onChanged: (v) {
+                          final ps = double.tryParse(v.trim()) ?? 0;
+                          if (ps > 0) _syncSellsFromPackSell(ps, updateMargin: true);
+                        },
+                        onSubmitted: (_) => _saveRapidItem(),
                       ),
-                      const SizedBox(width: 6),
-                      SizedBox(
-                        width: 120,
-                        child: DropdownButtonFormField<String>(
-                          value: _section,
-                          isDense: true,
-                          decoration: InputDecoration(
-                            labelText: 'القسم',
-                            filled: true,
-                            fillColor: Colors.white,
-                            border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
-                            contentPadding: const EdgeInsets.symmetric(horizontal: 8, vertical: 9),
-                          ),
-                          items: _sections.map((s) => DropdownMenuItem(value: s, child: Text(s, style: const TextStyle(fontSize: 12)))).toList(),
-                          onChanged: (v) => setState(() => _section = v ?? 'أدوية'),
+                      if (_selectedMed!.medicineType == 1)
+                        _priceField(
+                          ctrl: _stripSellCtrl,
+                          label: 'بيع الشريط',
+                          color: Colors.green.shade50,
+                          onChanged: (v) {
+                            final ss = double.tryParse(v.trim()) ?? 0;
+                            if (ss > 0) {
+                              final ps = ss * _stripsPerPack;
+                              _packSellCtrl.text = ps.toStringAsFixed(2);
+                              _pillSellCtrl.text = (ss / _pillsPerStrip).toStringAsFixed(2);
+                              final pc = double.tryParse(_packCostCtrl.text.trim()) ?? 0;
+                              if (pc > 0) {
+                                _marginCtrl.text = SmartPricingEngine.calculateMarginPct(cost: pc, sellingPrice: ps).toStringAsFixed(1);
+                              }
+                            }
+                          },
                         ),
-                      ),
-                      const SizedBox(width: 6),
-                      FilledButton.icon(
-                        style: FilledButton.styleFrom(backgroundColor: Colors.teal.shade700, padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12)),
-                        icon: const Icon(Icons.save_rounded, size: 18),
-                        label: const Text('تم'),
-                        onPressed: _autoSaveItemAndNext,
+                      _priceField(
+                        ctrl: _pillSellCtrl,
+                        label: 'بيع الحبة',
+                        color: Colors.green.shade50,
+                        onChanged: (v) {
+                          final hs = double.tryParse(v.trim()) ?? 0;
+                          if (hs > 0) {
+                            final ps = hs * _pillsPerPack;
+                            _packSellCtrl.text = ps.toStringAsFixed(2);
+                            _stripSellCtrl.text = (hs * _pillsPerStrip).toStringAsFixed(2);
+                            final pc = double.tryParse(_packCostCtrl.text.trim()) ?? 0;
+                            if (pc > 0) {
+                              _marginCtrl.text = SmartPricingEngine.calculateMarginPct(cost: pc, sellingPrice: ps).toStringAsFixed(1);
+                            }
+                          }
+                        },
                       ),
                     ],
                   ),
-                  if (_searchMatches.isNotEmpty)
-                    Container(
-                      margin: const EdgeInsets.only(top: 6),
-                      constraints: const BoxConstraints(maxHeight: 190),
-                      decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(10), border: Border.all(color: Colors.teal.shade200)),
-                      child: ListView.separated(
-                        shrinkWrap: true,
-                        itemCount: _searchMatches.length,
-                        separatorBuilder: (_, __) => const Divider(height: 1),
-                        itemBuilder: (_, i) {
-                          final m = _searchMatches[i];
-                          return ListTile(
-                            dense: true,
-                            onTap: () => _selectMed(m),
-                            title: Text(m.nameAr, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12.5)),
-                            subtitle: Text('${m.nameEn ?? ''} • شراء: ${(m.packPurchasePrice ?? m.purchasePrice).toStringAsFixed(0)} | بيع: ${(m.packSellingPrice ?? m.sellingPrice).toStringAsFixed(0)}', style: const TextStyle(fontSize: 11)),
-                          );
-                        },
-                      ),
-                    ),
                 ],
-              ),
-            ),
 
-          const SizedBox(height: 10),
-
-          // جدول أصناف الجرد المحفوظة تلقائياً
-          Expanded(
-            child: Container(
-              decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(12), border: Border.all(color: Colors.grey.shade200)),
-              child: _items.isEmpty
-                  ? const Center(child: Text('ابدأ بمسح الباركود أو البحث عن الصنف لإدراجه في الجرد السريع (الحفظ تلقائي).', style: TextStyle(color: Colors.grey)))
-                  : ListView.separated(
-                      itemCount: _items.length,
+                if (_searchMatches.isNotEmpty)
+                  Container(
+                    margin: const EdgeInsets.only(top: 8),
+                    constraints: const BoxConstraints(maxHeight: 200),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFF8FAFC),
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(color: Colors.teal.shade200),
+                    ),
+                    child: ListView.separated(
+                      shrinkWrap: true,
+                      itemCount: _searchMatches.length,
                       separatorBuilder: (_, __) => const Divider(height: 1),
-                      itemBuilder: (_, i) {
-                        final itm = _items[i];
-                        final actualFmt = UnitConverter.formatQuantity(
-                          totalPills: itm.actualQty,
-                          qtyPerPack: itm.qtyPerPack,
-                          qtyPerStrip: itm.qtyPerStrip,
-                          medicineType: itm.medicineType,
-                        );
-                        final sysFmt = UnitConverter.formatQuantity(
-                          totalPills: itm.systemQty,
-                          qtyPerPack: itm.qtyPerPack,
-                          qtyPerStrip: itm.qtyPerStrip,
-                          medicineType: itm.medicineType,
-                        );
+                      itemBuilder: (_, idx) {
+                        final m = _searchMatches[idx];
                         return ListTile(
                           dense: true,
-                          title: Text('${itm.medicineName} (${itm.categorySection ?? 'أدوية'})', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
-                          subtitle: Text('الفعلي: $actualFmt • الدفتري: $sysFmt • الصلاحية: ${itm.expiryDate ?? '-'} • نسبة الربح: ${itm.profitMarginPct.toStringAsFixed(0)}%'),
-                          trailing: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Text('${_fmt.format(itm.lineTotal)} ر.ي', style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.teal)),
-                              if (isDraft)
-                                IconButton(
-                                  icon: const Icon(Icons.delete_outline, color: Colors.red, size: 18),
-                                  onPressed: () async {
-                                    await sl<StocktakeRepository>().deleteStocktakeItem(itm.id, session.id);
-                                    await _loadData();
-                                  },
-                                ),
-                            ],
+                          leading: const Icon(Icons.medication_outlined, color: Colors.teal),
+                          title: Text(m.nameAr, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
+                          subtitle: Text(
+                            '${m.nameEn ?? ''} • التعبئة: ${m.qtyPerPack ?? 1}×${m.qtyPerStrip ?? 1} • باركود: ${m.barcode}',
+                            style: const TextStyle(fontSize: 11),
                           ),
+                          trailing: Text(
+                            'بيع: ${(m.packSellingPrice ?? m.sellingPrice).toStringAsFixed(0)} ر.ي',
+                            style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.teal),
+                          ),
+                          onTap: () => _selectMedicineForStocktake(m),
                         );
                       },
                     ),
+                  ),
+              ],
             ),
           ),
-        ],
+
+        // جدول الأصناف والدفعات المجرودة
+        Expanded(
+          child: _items.isEmpty
+              ? const Center(
+                  child: Text(
+                    'ابدأ بمسح الباركود أو البحث عن أول صنف (F2) — يُحفظ كل صنف ودفعة وتاريخ صلاحية تلقائياً (Auto-Save).',
+                    style: TextStyle(color: Colors.blueGrey, fontSize: 14),
+                  ),
+                )
+              : SingleChildScrollView(
+                  padding: const EdgeInsets.symmetric(horizontal: 12),
+                  child: SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: DataTable(
+                      headingRowColor: WidgetStateProperty.all(const Color(0xFFE2E8F0)),
+                      columns: const [
+                        DataColumn(label: Text('الصنف', style: TextStyle(fontWeight: FontWeight.bold))),
+                        DataColumn(label: Text('القسم', style: TextStyle(fontWeight: FontWeight.bold))),
+                        DataColumn(label: Text('الصلاحية / التشغيلة', style: TextStyle(fontWeight: FontWeight.bold))),
+                        DataColumn(label: Text('الكمية المجرودة', style: TextStyle(fontWeight: FontWeight.bold))),
+                        DataColumn(label: Text('تكلفة الباكت/الحبة', style: TextStyle(fontWeight: FontWeight.bold))),
+                        DataColumn(label: Text('بيع الباكت/الحبة', style: TextStyle(fontWeight: FontWeight.bold))),
+                        DataColumn(label: Text('إجمالي التكلفة', style: TextStyle(fontWeight: FontWeight.bold))),
+                        DataColumn(label: Text('حذف', style: TextStyle(fontWeight: FontWeight.bold))),
+                      ],
+                      rows: _items.map((item) {
+                        final pillsPerPack = UnitConverter.toTotalPills(
+                          packs: 1,
+                          qtyPerPack: item.qtyPerPack,
+                          qtyPerStrip: item.qtyPerStrip,
+                          medicineType: item.medicineType,
+                        ).clamp(1, 999999);
+                        final actualFmt = UnitConverter.formatQuantity(
+                          totalPills: item.actualQty,
+                          qtyPerPack: item.qtyPerPack,
+                          qtyPerStrip: item.qtyPerStrip,
+                          medicineType: item.medicineType,
+                        );
+                        return DataRow(cells: [
+                          DataCell(Text(item.medicineName, style: const TextStyle(fontWeight: FontWeight.bold))),
+                          DataCell(Text(item.categorySection ?? 'أدوية')),
+                          DataCell(Text('${item.expiryDate ?? '-'}${(item.batchNo != null && item.batchNo!.isNotEmpty) ? ' • ${item.batchNo}' : ''}')),
+                          DataCell(Text(actualFmt, style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.teal))),
+                          DataCell(Text('${_fmt.format(item.unitCost * pillsPerPack)} / ${_fmt.format(item.unitCost)}')),
+                          DataCell(Text('${_fmt.format(item.sellingPrice * pillsPerPack)} / ${_fmt.format(item.sellingPrice)}', style: const TextStyle(color: Colors.green))),
+                          DataCell(Text('${_fmt.format(item.lineTotal)} ر.ي', style: const TextStyle(fontWeight: FontWeight.bold))),
+                          DataCell(
+                            isDraft
+                                ? IconButton(
+                                    icon: const Icon(Icons.delete_outline, color: Colors.red, size: 18),
+                                    onPressed: () async {
+                                      await sl<StocktakeRepository>().deleteStocktakeItem(item.id, session.id);
+                                      await _loadData();
+                                    },
+                                  )
+                                : const Icon(Icons.lock_outline, size: 16, color: Colors.grey),
+                          ),
+                        ]);
+                      }).toList(),
+                    ),
+                  ),
+                ),
+        ),
+      ],
+    );
+  }
+
+  Widget _priceField({
+    required TextEditingController ctrl,
+    required String label,
+    required Color color,
+    FocusNode? focusNode,
+    ValueChanged<String>? onChanged,
+    ValueChanged<String>? onSubmitted,
+  }) {
+    return SizedBox(
+      width: 108,
+      child: TextField(
+        controller: ctrl,
+        focusNode: focusNode,
+        keyboardType: const TextInputType.numberWithOptions(decimal: true),
+        textAlign: TextAlign.center,
+        style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+        decoration: InputDecoration(
+          labelText: label,
+          filled: true,
+          fillColor: color,
+          border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+          isDense: true,
+        ),
+        onChanged: onChanged,
+        onSubmitted: onSubmitted,
       ),
     );
   }
@@ -747,33 +1118,34 @@ class _StocktakeScreenState extends ConsumerState<StocktakeScreen> with SingleTi
       padding: const EdgeInsets.all(16),
       itemCount: _sessions.length,
       separatorBuilder: (_, __) => const SizedBox(height: 8),
-      itemBuilder: (_, i) {
-        final s = _sessions[i];
+      itemBuilder: (_, idx) {
+        final s = _sessions[idx];
+        final approved = s.status == 'approved';
         return Card(
           child: ListTile(
-            leading: Icon(
-              s.status == 'approved' ? Icons.verified_rounded : Icons.edit_note_rounded,
-              color: s.status == 'approved' ? Colors.green : Colors.orange,
+            leading: CircleAvatar(
+              backgroundColor: approved ? Colors.green.shade100 : Colors.amber.shade100,
+              child: Icon(approved ? Icons.verified : Icons.edit_note, color: approved ? Colors.green : Colors.orange),
             ),
-            title: Text('جلسة جرد #${s.id} (${s.type == 'opening' ? 'جرد افتتاحي' : 'جرد سنوي'})'),
-            subtitle: Text('الأصناف: ${s.itemsCount} • التاريخ: ${DateFormat('yyyy-MM-dd HH:mm').format(s.createdAt)} • ${s.notes ?? ''}'),
-            trailing: Column(
-              mainAxisAlignment: MainAxisAlignment.center,
-              crossAxisAlignment: CrossAxisAlignment.end,
-              children: [
-                Text('${_fmt.format(s.totalCostValue)} ر.ي', style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.teal)),
-                Text(s.status == 'approved' ? 'معتمد ✓' : 'مسودة', style: TextStyle(fontSize: 11, color: s.status == 'approved' ? Colors.green : Colors.orange)),
-              ],
+            title: Text(
+              'جلسة جرد #${s.id} (${s.type == 'opening' ? 'افتتاحي' : 'سنوي'}) — ${s.itemsCount} دفعة',
+              style: const TextStyle(fontWeight: FontWeight.bold),
             ),
-            onTap: () async {
-              final items = await sl<StocktakeRepository>().getSessionItems(s.id);
-              if (!mounted) return;
-              setState(() {
-                _activeSession = s;
-                _items = items;
-              });
-              _tabController.animateTo(0);
-            },
+            subtitle: Text(
+              'التاريخ: ${DateFormat('yyyy-MM-dd HH:mm').format(s.createdAt)} • التكلفة: ${_fmt.format(s.totalCostValue)} ر.ي • ${s.notes ?? ''}',
+            ),
+            trailing: FilledButton.tonal(
+              onPressed: () async {
+                final items = await sl<StocktakeRepository>().getSessionItems(s.id);
+                if (!mounted) return;
+                setState(() {
+                  _activeSession = s;
+                  _items = items;
+                });
+                _tabController.animateTo(0);
+              },
+              child: Text(approved ? 'عرض اللقطة' : 'استكمال الجرد'),
+            ),
           ),
         );
       },

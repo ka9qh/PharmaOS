@@ -1,21 +1,29 @@
-// شاشة الاستيراد الذكي بالذكاء الاصطناعي (فواتير مشتريات + كشوفات حسابات يمنية + مراجعة وتوجيه متعدد + أرشفة إلكترونية) - PharmaOS
+// شاشة الاستيراد الذكي السريع بالذكاء الاصطناعي (Gemini 2.5 Flash) + المراجعة والتوجيه + الأرشفة الإلكترونية المربوطة - PharmaOS
 import 'dart:io';
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:image_picker/image_picker.dart';
 import 'package:intl/intl.dart' hide TextDirection;
 
+import '../../../../core/database/app_database.dart';
 import '../../../../core/di/service_locator.dart';
+import '../../../../core/services/app_refresh_bus.dart';
 import '../../../../core/utils/smart_pricing_engine.dart';
-import '../../../../core/utils/unit_converter.dart';
+import '../../../../core/widgets/original_document_viewer_dialog.dart';
+import '../../../../core/widgets/searchable_entity_picker.dart';
 import '../../../auth/presentation/providers/auth_provider.dart';
+import '../../../customers/domain/entities/customers_entity.dart';
+import '../../../customers/domain/repositories/customers_repository.dart';
 import '../../../medicines/domain/repositories/medicines_repository.dart';
 import '../../../opening_balances/data/opening_balances_repository.dart';
+import '../../../opening_balances/presentation/screens/legacy_balances_screen.dart';
 import '../../../purchases/domain/entities/purchases_entity.dart';
-import '../../../purchases/presentation/providers/purchases_provider.dart';
+import '../../../purchases/domain/repositories/purchases_repository.dart';
+import '../../../purchases/presentation/screens/purchases_screen.dart';
 import '../../../stocktake/data/stocktake_repository.dart';
+import '../../../stocktake/presentation/screens/stocktake_screen.dart';
 import '../../../suppliers/domain/entities/suppliers_entity.dart';
-import '../../../suppliers/presentation/providers/suppliers_provider.dart';
+import '../../../suppliers/domain/repositories/suppliers_repository.dart';
 import '../../data/ai_document_scanner_service.dart';
 
 class AiDocumentReviewScreen extends ConsumerStatefulWidget {
@@ -29,826 +37,1036 @@ class _AiDocumentReviewScreenState extends ConsumerState<AiDocumentReviewScreen>
   late final TabController _tabController;
   final _fmt = NumberFormat('#,##0.##', 'en');
 
-  List<File> _pickedImages = [];
-  int _activeImageIdx = 0;
-  bool _isAnalyzing = false;
-  bool _isRouting = false;
-  String? _errorMsg;
-  String _preferredMode = 'auto'; // auto | purchase_invoice | account_statement
+  List<File> _pickedFiles = [];
+  int _activePreviewIndex = 0;
+  bool _analyzing = false;
+  bool _saving = false;
 
-  AiScannedDocumentResult? _result;
-  List<AiExtractedPurchaseItem> _editablePurchaseItems = [];
-  List<AiStatementRow> _editableStatementRows = [];
+  AiDocumentScanResult? _result;
+  List<AiExtractedPurchaseItem> _purchaseItems = [];
+  List<AiExtractedStatementRow> _statementRows = [];
 
+  final _partyNameCtrl = TextEditingController();
+  final _invNoCtrl = TextEditingController();
+  final _docDateCtrl = TextEditingController(text: DateFormat('yyyy-MM-dd').format(DateTime.now()));
+  final _manualAmountCtrl = TextEditingController();
+  String _currency = 'YER_OLD';
+  String _targetRoute = 'purchase_invoice'; // purchase_invoice | supplier_debt | customer_debt | stocktake
+  bool _importStatementDetailed = true;
+
+  List<SupplierEntity> _suppliers = [];
+  List<CustomerEntity> _customers = [];
   int? _matchedSupplierId;
-  String _routingDestination = 'purchase_invoice'; // purchase_invoice | legacy_single | legacy_all_rows | stocktake
-  double _globalMarginPct = 20.0;
-  final _invoiceNoCtrl = TextEditingController();
-  List<ArchivedDocumentEntity> _archiveDocs = [];
+  int? _matchedCustomerId;
+
+  List<ArchivedDocumentEntity> _archive = [];
+  final _archiveSearchCtrl = TextEditingController();
 
   @override
   void initState() {
     super.initState();
     _tabController = TabController(length: 2, vsync: this);
-    SmartPricingEngine.getDefaultMarginPct().then((m) {
-      if (mounted) setState(() => _globalMarginPct = m);
-    });
-    _loadArchives();
+    _loadInitial();
   }
 
   @override
   void dispose() {
     _tabController.dispose();
-    _invoiceNoCtrl.dispose();
+    _partyNameCtrl.dispose();
+    _invNoCtrl.dispose();
+    _docDateCtrl.dispose();
+    _manualAmountCtrl.dispose();
+    _archiveSearchCtrl.dispose();
     super.dispose();
   }
 
-  Future<void> _loadArchives() async {
-    try {
-      final list = await sl<AiDocumentScannerService>().getArchivedDocuments();
-      if (mounted) setState(() => _archiveDocs = list);
-    } catch (_) {}
+  Future<void> _loadInitial() async {
+    final sups = await sl<SuppliersRepository>().getAll();
+    final custs = await sl<CustomersRepository>().getAll();
+    final docs = await sl<AiDocumentScannerService>().listArchivedDocuments(searchQuery: _archiveSearchCtrl.text);
+    if (!mounted) return;
+    setState(() {
+      _suppliers = sups;
+      _customers = custs;
+      _archive = docs;
+    });
   }
 
-  Future<void> _pickAndAnalyze({bool multiple = false, ImageSource source = ImageSource.gallery}) async {
-    final picker = ImagePicker();
-    final files = <File>[];
-    if (multiple) {
-      final picked = await picker.pickMultiImage(imageQuality: 88);
-      for (final p in picked) {
-        files.add(File(p.path));
-      }
-    } else {
-      final picked = await picker.pickImage(source: source, imageQuality: 88);
-      if (picked != null) files.add(File(picked.path));
-    }
-    if (files.isEmpty) return;
+  Future<void> _pickAndAnalyze() async {
+    final picked = await FilePicker.platform.pickFiles(
+      allowMultiple: true,
+      type: FileType.custom,
+      allowedExtensions: ['jpg', 'jpeg', 'png', 'webp'],
+    );
+    if (picked == null || picked.files.isEmpty) return;
 
+    final files = picked.paths.whereType<String>().map((path) => File(path)).toList();
     setState(() {
-      _pickedImages = files;
-      _activeImageIdx = 0;
-      _isAnalyzing = true;
-      _errorMsg = null;
+      _pickedFiles = files;
+      _activePreviewIndex = 0;
+      _analyzing = true;
+      _result = null;
     });
 
-    try {
-      final scanner = sl<AiDocumentScannerService>();
-      AiScannedDocumentResult? merged;
-      final allPurchase = <AiExtractedPurchaseItem>[];
-      final allStatement = <AiStatementRow>[];
+    final defaultMargin = await SmartPricingEngine.getDefaultMarginPct();
+    final res = await sl<AiDocumentScannerService>().analyzeImages(files, defaultMarginPct: defaultMargin);
+    if (!mounted) return;
 
-      for (final f in files) {
-        final res = await scanner.analyzeDocumentImage(
-          f,
-          preferredMode: _preferredMode == 'auto' ? null : _preferredMode,
-        );
-        merged ??= res;
-        allPurchase.addAll(res.purchaseItems);
-        allStatement.addAll(res.statementRows);
-      }
+    int? matchedSupId;
+    int? matchedCustId;
+    if (res.partyName.isNotEmpty) {
+      final norm = res.partyName.toLowerCase();
+      final supMatch = _suppliers.where((s) => s.name.toLowerCase().contains(norm) || norm.contains(s.name.toLowerCase())).firstOrNull;
+      matchedSupId = supMatch?.id;
+      final custMatch = _customers.where((c) => c.name.toLowerCase().contains(norm) || norm.contains(c.name.toLowerCase())).firstOrNull;
+      matchedCustId = custMatch?.id;
+    }
 
-      if (merged == null) return;
-      final combined = AiScannedDocumentResult(
-        detectedType: merged.detectedType,
-        partyName: merged.partyName,
-        invoiceNumber: merged.invoiceNumber,
-        docDate: merged.docDate,
-        currencyCode: merged.currencyCode,
-        declaredFinalBalance: merged.declaredFinalBalance,
-        purchaseItems: allPurchase,
-        statementRows: allStatement,
-        archivedImagePath: merged.archivedImagePath,
+    String defaultRoute = 'purchase_invoice';
+    if (res.documentType == 'supplier_statement' || res.statementRows.isNotEmpty) {
+      defaultRoute = 'supplier_debt';
+    } else if (res.documentType == 'legacy_debt') {
+      defaultRoute = matchedCustId != null && matchedSupId == null ? 'customer_debt' : 'supplier_debt';
+    }
+
+    final estAmount = res.reportedFinalBalance > 0
+        ? res.reportedFinalBalance
+        : (res.purchaseItems.isNotEmpty
+            ? res.purchaseItems.fold<double>(0, (s, i) => s + i.lineTotal)
+            : res.computedNetBalance);
+
+    setState(() {
+      _analyzing = false;
+      _result = res;
+      _purchaseItems = List.of(res.purchaseItems);
+      _statementRows = List.of(res.statementRows);
+      _partyNameCtrl.text = res.partyName;
+      _invNoCtrl.text = res.invoiceNumber;
+      if (res.docDate.isNotEmpty) _docDateCtrl.text = res.docDate;
+      _manualAmountCtrl.text = estAmount > 0 ? estAmount.toStringAsFixed(0) : '';
+      _currency = res.currencyCode;
+      _matchedSupplierId = matchedSupId;
+      _matchedCustomerId = matchedCustId;
+      _targetRoute = defaultRoute;
+    });
+
+    if (res.errorMessage != null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(res.errorMessage!), backgroundColor: Colors.red.shade700, duration: const Duration(seconds: 6)),
       );
-
-      // مطابقة تلقائية لاسم الشركة / المورد
-      final suppliers = ref.read(suppliersNotifierProvider).items;
-      SupplierEntity? matched;
-      if (combined.partyName.trim().isNotEmpty) {
-        final q = combined.partyName.trim().toLowerCase();
-        matched = suppliers
-            .where((s) => s.name.toLowerCase().contains(q) || q.contains(s.name.toLowerCase()))
-            .firstOrNull;
-      }
-
-      if (!mounted) return;
-      setState(() {
-        _result = combined;
-        _editablePurchaseItems = List.from(combined.purchaseItems);
-        _editableStatementRows = List.from(combined.statementRows);
-        _matchedSupplierId = matched?.id;
-        _invoiceNoCtrl.text = combined.invoiceNumber;
-        _routingDestination = combined.detectedType == 'account_statement'
-            ? 'legacy_all_rows'
-            : 'purchase_invoice';
-        _isAnalyzing = false;
-      });
-    } catch (e) {
-      if (mounted) {
-        setState(() {
-          _isAnalyzing = false;
-          _errorMsg = 'تعذر تحليل المستند عبر Gemini Vision. تأكد من مفتاح Gemini API في الإعدادات واتصال الإنترنت.\n$e';
-        });
-      }
     }
   }
 
-  void _applyGlobalMarginToAllItems(double marginPct) {
-    setState(() {
-      _globalMarginPct = marginPct;
-      for (final itm in _editablePurchaseItems) {
-        itm.profitMarginPct = marginPct;
-        itm.sellingPrice = SmartPricingEngine.calculateSellingPrice(
-          cost: itm.unitCost,
-          marginPct: marginPct,
-        );
-      }
-    });
+  Future<void> _pickSupplierDialog() async {
+    final chosen = await showSearchableEntityPicker<SupplierEntity>(
+      context: context,
+      items: _suppliers,
+      title: 'اختر المورد أو الشركة',
+      searchHint: 'ابحث باسم المورد...',
+      itemLabelBuilder: (s) => s.name,
+      searchFilter: (s, q) => s.name.toLowerCase().contains(q.toLowerCase()),
+    );
+    if (chosen != null && mounted) {
+      setState(() {
+        _matchedSupplierId = chosen.id;
+        _partyNameCtrl.text = chosen.name;
+      });
+    }
   }
 
-  Future<void> _createSupplierQuickly() async {
-    final nameCtrl = TextEditingController(text: _result?.partyName ?? '');
+  Future<void> _pickCustomerDialog() async {
+    final chosen = await showSearchableEntityPicker<CustomerEntity>(
+      context: context,
+      items: _customers,
+      title: 'اختر العميل',
+      searchHint: 'ابحث باسم العميل...',
+      itemLabelBuilder: (c) => c.name,
+      searchFilter: (c, q) => c.name.toLowerCase().contains(q.toLowerCase()),
+    );
+    if (chosen != null && mounted) {
+      setState(() {
+        _matchedCustomerId = chosen.id;
+        _partyNameCtrl.text = chosen.name;
+      });
+    }
+  }
+
+  Future<int?> _ensureSupplier() async {
+    if (_matchedSupplierId != null) return _matchedSupplierId;
+    final name = _partyNameCtrl.text.trim();
+    if (name.isEmpty) return null;
+    final created = await sl<SuppliersRepository>().create(name: name);
+    await _loadInitial();
+    if (mounted) setState(() => _matchedSupplierId = created.id);
+    return created.id;
+  }
+
+  Future<int?> _ensureCustomer() async {
+    if (_matchedCustomerId != null) return _matchedCustomerId;
+    final name = _partyNameCtrl.text.trim();
+    if (name.isEmpty) return null;
+    final created = await sl<CustomersRepository>().create(name: name);
+    await _loadInitial();
+    if (mounted) setState(() => _matchedCustomerId = created.id);
+    return created.id;
+  }
+
+  Future<void> _createPartyInline({required bool isCustomer}) async {
+    final nameCtrl = TextEditingController(text: _partyNameCtrl.text.trim());
     final phoneCtrl = TextEditingController();
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => Directionality(
         textDirection: TextDirection.rtl,
         child: AlertDialog(
-          title: const Text('إنشاء مورد / شركة جديدة'),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              TextField(controller: nameCtrl, decoration: const InputDecoration(labelText: 'اسم المورد *', border: OutlineInputBorder())),
-              const SizedBox(height: 10),
-              TextField(controller: phoneCtrl, decoration: const InputDecoration(labelText: 'رقم الهاتف', border: OutlineInputBorder())),
-            ],
+          title: Text(isCustomer ? 'إضافة عميل جديد فورياً' : 'إضافة مورد / شركة جديدة فورياً'),
+          content: SizedBox(
+            width: 380,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                TextField(controller: nameCtrl, decoration: const InputDecoration(labelText: 'الاسم *', border: OutlineInputBorder())),
+                const SizedBox(height: 10),
+                TextField(controller: phoneCtrl, decoration: const InputDecoration(labelText: 'رقم الهاتف / الواتساب', border: OutlineInputBorder())),
+              ],
+            ),
           ),
           actions: [
             TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('إلغاء')),
-            FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('إنشاء واختيار')),
+            FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('حفظ واختيار')),
           ],
         ),
       ),
     );
-    final name = nameCtrl.text.trim();
-    final phone = phoneCtrl.text.trim();
-    nameCtrl.dispose();
-    phoneCtrl.dispose();
-    if (ok == true && name.isNotEmpty) {
-      await ref.read(suppliersNotifierProvider.notifier).add(name: name, contactInfo: phone.isEmpty ? null : phone);
-      final list = ref.read(suppliersNotifierProvider).items;
-      final created = list.where((s) => s.name == name).firstOrNull;
-      if (created != null && mounted) {
-        setState(() => _matchedSupplierId = created.id);
+    if (ok == true && nameCtrl.text.trim().isNotEmpty) {
+      if (isCustomer) {
+        final created = await sl<CustomersRepository>().create(name: nameCtrl.text.trim(), phone: phoneCtrl.text.trim());
+        await _loadInitial();
+        if (mounted) {
+          setState(() {
+            _matchedCustomerId = created.id;
+            _partyNameCtrl.text = created.name;
+          });
+        }
+      } else {
+        final created = await sl<SuppliersRepository>().create(name: nameCtrl.text.trim(), contactInfo: phoneCtrl.text.trim());
+        await _loadInitial();
+        if (mounted) {
+          setState(() {
+            _matchedSupplierId = created.id;
+            _partyNameCtrl.text = created.name;
+          });
+        }
       }
     }
+    nameCtrl.dispose();
+    phoneCtrl.dispose();
   }
 
   Future<void> _executeRouting() async {
-    final res = _result;
-    if (res == null) return;
-    final suppliers = ref.read(suppliersNotifierProvider).items;
-    final supName = suppliers.where((s) => s.id == _matchedSupplierId).firstOrNull?.name ?? res.partyName;
-    final userId = ref.read(authNotifierProvider).user?.id ?? 1;
+    if (_pickedFiles.isEmpty && _result == null) return;
+    setState(() => _saving = true);
 
-    setState(() => _isRouting = true);
     try {
       final scanner = sl<AiDocumentScannerService>();
+      final medRepo = sl<MedicinesRepository>();
+      final openRepo = sl<OpeningBalancesRepository>();
+      final stkRepo = sl<StocktakeRepository>();
+      final purchRepo = sl<PurchasesRepository>();
 
-      if (_routingDestination == 'purchase_invoice') {
-        if (_matchedSupplierId == null) {
-          throw Exception('يرجى اختيار المورد أو إنشاء مورد جديد قبل حفظ فاتورة المشتريات');
+      if (_targetRoute == 'purchase_invoice') {
+        if (_purchaseItems.isEmpty) {
+          throw Exception('لا توجد أصناف مستخرجة لإضافتها كفاتورة مشتريات. يمكنك تغيير الوجهة إلى «دين/كشف حساب للمورد».');
         }
-        final medRepo = sl<MedicinesRepository>();
-        final lines = <PurchaseLineInput>[];
-        for (final item in _editablePurchaseItems) {
-          final matches = await medRepo.getAll(searchQuery: item.name);
-          final med = matches.firstOrNull ??
-              await medRepo.create(
-                nameAr: item.name,
-                unit: 'باكت',
-                purchasePrice: item.effectiveUnitCost,
-                sellingPrice: item.sellingPrice,
-                packPurchasePrice: item.effectiveUnitCost,
-                packSellingPrice: item.sellingPrice,
-                reorderLevel: 5,
-                medicineType: 0,
-              );
-          final pillsPerPack = UnitConverter.toTotalPills(
-            packs: 1,
-            qtyPerCarton: med.qtyPerCarton,
-            qtyPerPack: med.qtyPerPack,
-            qtyPerStrip: med.qtyPerStrip,
-            medicineType: med.medicineType,
-          ).clamp(1, 999999);
-          final totalPacks = item.qty + item.bonusQty;
-          final totalPills = totalPacks * pillsPerPack;
-          lines.add(PurchaseLineInput(
-            medicineId: med.id,
-            medicineName: med.nameAr,
-            selectedQuantity: totalPills,
-            quantity: totalPills,
-            qtyPack: totalPacks,
+        final supId = await _ensureSupplier();
+        if (supId == null) throw Exception('يرجى اختيار المورد أو كتابة اسمه قبل الاعتماد.');
+
+        final lineItems = <PurchaseLineInput>[];
+
+        for (final item in _purchaseItems) {
+          if (item.name.trim().isEmpty) continue;
+          final found = await medRepo.getAll(searchQuery: item.name.trim());
+          int medId;
+          String medName = item.name.trim();
+          if (found.isNotEmpty) {
+            medId = found.first.id;
+            medName = found.first.nameAr;
+          } else {
+            final created = await medRepo.create(
+              nameAr: item.name.trim(),
+              nameEn: item.name.trim(),
+              unit: 'باكت',
+              reorderLevel: 5,
+              purchasePrice: item.effectiveUnitCost,
+              sellingPrice: item.sellingPrice > 0 ? item.sellingPrice : item.effectiveUnitCost * 1.2,
+              packPurchasePrice: item.effectiveUnitCost,
+              packSellingPrice: item.sellingPrice > 0 ? item.sellingPrice : item.effectiveUnitCost * 1.2,
+            );
+            medId = created.id;
+          }
+          final totalQty = item.qty + item.bonusQty;
+          final safeQty = totalQty > 0 ? totalQty : 1;
+          final exp = DateTime.tryParse(item.expiryDate) ?? DateTime.now().add(const Duration(days: 365));
+          lineItems.add(PurchaseLineInput(
+            medicineId: medId,
+            medicineName: medName,
+            quantity: safeQty,
+            unitCost: item.effectiveUnitCost,
+            sellingPrice: item.sellingPrice > 0 ? item.sellingPrice : null,
             unitName: 'باكت',
-            unitCost: totalPills > 0 ? item.lineNetTotal / totalPills : item.unitCost,
-            sellingPrice: item.sellingPrice / pillsPerPack,
-            batchNumber: item.batchNo.isEmpty ? null : item.batchNo,
-            expiryDate: DateTime.tryParse(item.expiryDate),
+            selectedQuantity: safeQty,
+            batchNumber: item.batchNo.isNotEmpty ? item.batchNo : 'AI-${DateTime.now().millisecondsSinceEpoch % 10000}',
+            expiryDate: exp,
+            qtyCarton: 0,
+            qtyPack: safeQty,
+            qtyStrip: 0,
+            qtyPill: 0,
           ));
         }
 
-        final ok = await ref.read(purchasesNotifierProvider.notifier).createPurchase(
-              supplierId: _matchedSupplierId!,
-              supplierInvoiceRef: _invoiceNoCtrl.text.trim().isEmpty ? null : _invoiceNoCtrl.text.trim(),
-              items: lines,
-              paidAmount: 0.0, // آجل افتراضياً حتى يراجع الصيدلي السداد
-              invoiceImagePath: res.archivedImagePath,
-            );
-        if (!ok) throw Exception('تعذر إنشاء فاتورة المشتريات');
-
-        await scanner.saveArchiveRecord(
-          docType: 'purchase_invoice',
-          partyType: 'supplier',
-          partyId: _matchedSupplierId,
-          partyName: supName,
-          referenceNumber: _invoiceNoCtrl.text.trim(),
-          filePath: res.archivedImagePath,
-          aiSummary: 'فاتورة مشتريات (${_editablePurchaseItems.length} صنف)',
-        );
-      } else if (_routingDestination == 'legacy_single' || _routingDestination == 'legacy_all_rows') {
-        if (_matchedSupplierId == null) {
-          throw Exception('يرجى اختيار المورد أو إنشاء مورد جديد قبل ترحيل الديون القديمة');
-        }
-        final openRepo = sl<OpeningBalancesRepository>();
-        if (_routingDestination == 'legacy_single') {
-          final finalBal = _editableStatementRows.isNotEmpty
-              ? _editableStatementRows.fold<double>(0.0, (s, r) => s + r.debit - r.credit)
-              : res.declaredFinalBalance;
-          await openRepo.addLegacyBalance(
+        // حفظ الصورة الأصلية أولاً وتمريرها مباشرة لفاتورة المشتريات + ربطها بجدول الأرشفة
+        String? savedPath;
+        int? archiveId;
+        if (_pickedFiles.isNotEmpty) {
+          final arch = await scanner.saveAndArchiveAttachment(
+            sourceFile: _pickedFiles.first,
+            docType: 'purchase_invoice',
             partyType: 'supplier',
-            partyId: _matchedSupplierId!,
-            partyName: supName,
-            invoiceNumber: _invoiceNoCtrl.text.trim().isEmpty ? null : _invoiceNoCtrl.text.trim(),
-            direction: finalBal >= 0 ? 'credit_payable' : 'debit_receivable',
-            amount: finalBal.abs(),
-            currencyCode: res.currencyCode,
-            docDate: res.docDate,
-            docType: 'account_statement_summary',
-            notes: 'رصيد نهائي مستورد بالذكاء الاصطناعي من كشف حساب $supName',
+            partyId: supId,
+            partyName: _partyNameCtrl.text.trim(),
+            referenceNumber: _invNoCtrl.text.trim(),
+            aiSummary: _result?.rawSummary ?? 'فاتورة مشتريات مستوردة بالذكاء الاصطناعي',
           );
-        } else {
-          for (final r in _editableStatementRows) {
-            final isDebitLine = r.debit > 0;
-            final amt = isDebitLine ? r.debit : r.credit;
-            if (amt <= 0) continue;
-            // في كشف حساب المورد (من منظور الشركة الموردة): المدين = فاتورة علينا للمورد (credit_payable)، الدائن = سند قبض/مردود يخفض ديننا (debit_receivable)
-            await openRepo.addLegacyBalance(
-              partyType: 'supplier',
-              partyId: _matchedSupplierId!,
-              partyName: supName,
-              invoiceNumber: r.docNumber.isEmpty ? null : r.docNumber,
-              direction: isDebitLine ? 'credit_payable' : 'debit_receivable',
-              amount: amt,
-              currencyCode: r.currency,
-              docDate: r.date.isEmpty ? res.docDate : r.date,
-              docType: r.docType.isEmpty ? 'opening_balance' : r.docType,
-              referenceNo: r.referenceNo.isEmpty ? null : r.referenceNo,
-              notes: r.description,
-            );
-          }
+          savedPath = arch.savedPath;
+          archiveId = arch.archiveId;
         }
-        await scanner.saveArchiveRecord(
-          docType: 'account_statement',
-          partyType: 'supplier',
-          partyId: _matchedSupplierId,
-          partyName: supName,
-          referenceNumber: _invoiceNoCtrl.text.trim(),
-          filePath: res.archivedImagePath,
-          aiSummary: 'كشف حساب مورد (${_editableStatementRows.length} حركة • الرصيد: ${_fmt.format(res.statementComputedBalance)} ${res.currencyCode})',
+
+        final createdPurchase = await purchRepo.createPurchase(
+          supplierId: supId,
+          supplierInvoiceRef: _invNoCtrl.text.trim().isNotEmpty ? _invNoCtrl.text.trim() : null,
+          items: lineItems,
+          paidAmount: 0.0, // فاتورة آجل افتراضياً ويمكن تسديدها من الموردين أو التقارير
+          invoiceImagePath: savedPath,
         );
-      } else if (_routingDestination == 'stocktake') {
-        final stkRepo = sl<StocktakeRepository>();
-        final draft = await stkRepo.getLatestDraftSession();
-        final sessionId = draft?.id ??
-            await stkRepo.createDraftSession(
-              type: 'opening',
-              notes: 'مستورد عبر الماسح الذكي AI',
-              createdBy: userId,
+
+        // ربط ثنائي الاتجاه بين سجل الفاتورة والأرشيف الإلكتروني
+        if (savedPath != null && archiveId != null) {
+          await sl<AppDatabase>().customStatement(
+            'UPDATE purchases SET invoice_image_path = ?, attachment_image_path = ?, archived_document_id = ? WHERE id = ?;',
+            [savedPath, savedPath, archiveId, createdPurchase.id],
+          );
+          await sl<AppDatabase>().customStatement(
+            'UPDATE archived_documents SET reference_id = ?, linked_table = \'purchases\', linked_record_id = ?, reference_number = ? WHERE id = ?;',
+            [createdPurchase.id, createdPurchase.id, createdPurchase.purchaseNumber, archiveId],
+          );
+        }
+
+        await _loadInitial();
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('تم حفظ فاتورة المشتريات #${createdPurchase.purchaseNumber} في المخزون والفواتير الشاملة مع الصورة الأصلية ✓'),
+            backgroundColor: const Color(0xFF059669),
+          ),
+        );
+      } else if (_targetRoute == 'supplier_debt') {
+        final supId = await _ensureSupplier();
+        if (supId == null) throw Exception('يرجى اختيار المورد أو كتابة اسمه.');
+        final supName = _partyNameCtrl.text.trim();
+
+        String? savedPath;
+        int? archiveId;
+        if (_pickedFiles.isNotEmpty) {
+          final arch = await scanner.saveAndArchiveAttachment(
+            sourceFile: _pickedFiles.first,
+            docType: 'supplier_statement',
+            partyType: 'supplier',
+            partyId: supId,
+            partyName: supName,
+            referenceNumber: _invNoCtrl.text.trim(),
+            aiSummary: _result?.rawSummary ?? 'كشف حساب / دين سابق لمورد',
+          );
+          savedPath = arch.savedPath;
+          archiveId = arch.archiveId;
+        }
+
+        int? firstRecordId;
+        if (_importStatementDetailed && _statementRows.isNotEmpty) {
+          for (final row in _statementRows) {
+            final isCreditPayable = row.debit >= row.credit;
+            final amt = isCreditPayable ? row.debit : row.credit;
+            if (amt <= 0) continue;
+            final id = await openRepo.addLegacyBalance(
+              partyType: 'supplier',
+              partyId: supId,
+              partyName: supName,
+              invoiceNumber: row.docNumber.isNotEmpty ? row.docNumber : null,
+              direction: isCreditPayable ? 'credit_payable' : 'debit_receivable',
+              amount: amt,
+              currencyCode: row.currencyCode,
+              docDate: row.docDate.isNotEmpty ? row.docDate : _docDateCtrl.text.trim(),
+              docType: row.docType,
+              referenceNo: row.referenceNo.isNotEmpty ? row.referenceNo : null,
+              notes: row.description,
+              attachmentImagePath: savedPath,
+              archivedDocumentId: archiveId,
             );
-        final medRepo = sl<MedicinesRepository>();
-        for (final item in _editablePurchaseItems) {
-          final matches = await medRepo.getAll(searchQuery: item.name);
-          final med = matches.firstOrNull ??
-              await medRepo.create(
-                nameAr: item.name,
-                unit: 'باكت',
-                purchasePrice: item.effectiveUnitCost,
-                sellingPrice: item.sellingPrice,
-                reorderLevel: 5,
-                medicineType: 0,
-              );
-          final pillsPerPack = UnitConverter.toTotalPills(
-            packs: 1,
-            qtyPerPack: med.qtyPerPack,
-            qtyPerStrip: med.qtyPerStrip,
-            medicineType: med.medicineType,
-          ).clamp(1, 999999);
-          final totalPills = (item.qty + item.bonusQty) * pillsPerPack;
+            firstRecordId ??= id;
+          }
+        } else {
+          final parsedManual = double.tryParse(_manualAmountCtrl.text.trim());
+          final finalBal = (parsedManual != null && parsedManual > 0)
+              ? parsedManual
+              : ((_result?.reportedFinalBalance ?? 0) > 0
+                  ? _result!.reportedFinalBalance
+                  : (_result?.computedNetBalance ?? 0.0));
+          if (finalBal <= 0) throw Exception('أدخل مبلغاً أكبر من صفر للترحيل.');
+          firstRecordId = await openRepo.addLegacyBalance(
+            partyType: 'supplier',
+            partyId: supId,
+            partyName: supName,
+            invoiceNumber: _invNoCtrl.text.trim().isNotEmpty ? _invNoCtrl.text.trim() : null,
+            direction: 'credit_payable',
+            amount: finalBal,
+            currencyCode: _currency,
+            docDate: _docDateCtrl.text.trim(),
+            docType: 'opening_balance',
+            notes: _result?.rawSummary ?? 'رصيد سابق مستورد بالذكاء الاصطناعي',
+            attachmentImagePath: savedPath,
+            archivedDocumentId: archiveId,
+          );
+        }
+
+        if (archiveId != null && firstRecordId != null) {
+          await sl<AppDatabase>().customStatement(
+            'UPDATE archived_documents SET reference_id = ?, linked_table = \'legacy_balances\', linked_record_id = ? WHERE id = ?;',
+            [firstRecordId, firstRecordId, archiveId],
+          );
+        }
+        await _loadInitial();
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('تم ترحيل كشف/دين المورد وحفظ الصورة الأصلية داخل نفس السجل والأرشيف الإلكتروني ✓'),
+            backgroundColor: Color(0xFF059669),
+          ),
+        );
+      } else if (_targetRoute == 'customer_debt') {
+        final custId = await _ensureCustomer();
+        if (custId == null) throw Exception('يرجى اختيار العميل أو كتابة اسمه.');
+        final custName = _partyNameCtrl.text.trim();
+        final parsedAmt = double.tryParse(_manualAmountCtrl.text.trim());
+        final amt = (parsedAmt != null && parsedAmt > 0)
+            ? parsedAmt
+            : ((_result?.reportedFinalBalance ?? 0) > 0
+                ? _result!.reportedFinalBalance
+                : _purchaseItems.fold<double>(0, (s, i) => s + i.lineTotal));
+        if (amt <= 0) throw Exception('أدخل مبلغ دين العميل للترحيل.');
+
+        String? savedPath;
+        int? archiveId;
+        if (_pickedFiles.isNotEmpty) {
+          final arch = await scanner.saveAndArchiveAttachment(
+            sourceFile: _pickedFiles.first,
+            docType: 'customer_debt',
+            partyType: 'customer',
+            partyId: custId,
+            partyName: custName,
+            referenceNumber: _invNoCtrl.text.trim(),
+            aiSummary: _result?.rawSummary ?? 'دين عميل سابق مستورد بالذكاء الاصطناعي',
+          );
+          savedPath = arch.savedPath;
+          archiveId = arch.archiveId;
+        }
+
+        final recId = await openRepo.addLegacyBalance(
+          partyType: 'customer',
+          partyId: custId,
+          partyName: custName,
+          invoiceNumber: _invNoCtrl.text.trim().isNotEmpty ? _invNoCtrl.text.trim() : null,
+          direction: 'debit_receivable',
+          amount: amt,
+          currencyCode: _currency,
+          docDate: _docDateCtrl.text.trim(),
+          docType: 'opening_balance',
+          notes: _result?.rawSummary ?? 'دين سابق لعميل مستورد بالذكاء الاصطناعي',
+          attachmentImagePath: savedPath,
+          archivedDocumentId: archiveId,
+        );
+
+        if (archiveId != null) {
+          await sl<AppDatabase>().customStatement(
+            'UPDATE archived_documents SET reference_id = ?, linked_table = \'legacy_balances\', linked_record_id = ? WHERE id = ?;',
+            [recId, recId, archiveId],
+          );
+        }
+        await _loadInitial();
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('تم ترحيل دين العميل مع حفظ الصورة الأصلية داخل نفس الفاتورة والأرشيف ✓'),
+            backgroundColor: Color(0xFF059669),
+          ),
+        );
+      } else {
+        // إرسال لجلسة جرد سريع
+        final sessionId = await stkRepo.createDraftSession(
+          type: 'opening',
+          notes: 'جرد مستورد بالذكاء الاصطناعي — ${_partyNameCtrl.text.trim()}',
+          createdBy: ref.read(authNotifierProvider).user?.id,
+        );
+        for (final item in _purchaseItems) {
+          if (item.name.trim().isEmpty) continue;
+          final found = await medRepo.getAll(searchQuery: item.name.trim());
+          int medId;
+          if (found.isNotEmpty) {
+            medId = found.first.id;
+          } else {
+            final created = await medRepo.create(
+              nameAr: item.name.trim(),
+              nameEn: item.name.trim(),
+              unit: 'باكت',
+              reorderLevel: 5,
+              purchasePrice: item.effectiveUnitCost,
+              sellingPrice: item.sellingPrice > 0 ? item.sellingPrice : item.effectiveUnitCost * 1.2,
+            );
+            medId = created.id;
+          }
           await stkRepo.upsertStocktakeItem(
             sessionId: sessionId,
-            medicineId: med.id,
-            actualQtyPills: totalPills,
-            unitCostPerPill: item.effectiveUnitCost / pillsPerPack,
-            sellingPricePerPill: item.sellingPrice / pillsPerPack,
+            medicineId: medId,
+            actualQtyPills: (item.qty + item.bonusQty).clamp(1, 999999),
+            unitCostPerPill: item.effectiveUnitCost,
+            sellingPricePerPill: item.sellingPrice,
             profitMarginPct: item.profitMarginPct,
             expiryDate: item.expiryDate,
             batchNo: item.batchNo,
             categorySection: item.section,
           );
         }
-        await scanner.saveArchiveRecord(
-          docType: 'stocktake_sheet',
-          partyName: supName,
-          filePath: res.archivedImagePath,
-          aiSummary: 'ترحيل ${_editablePurchaseItems.length} صنف إلى جلسة الجرد #$sessionId',
-        );
-      }
-
-      await _loadArchives();
-      if (mounted) {
-        setState(() => _isRouting = false);
+        if (_pickedFiles.isNotEmpty) {
+          await scanner.saveAndArchiveAttachment(
+            sourceFile: _pickedFiles.first,
+            docType: 'stocktake',
+            partyName: _partyNameCtrl.text.trim(),
+            referenceNumber: 'STK-$sessionId',
+            linkedTable: 'stocktake_sessions',
+            linkedRecordId: sessionId,
+            aiSummary: _result?.rawSummary ?? 'ورقة جرد مستوردة بالذكاء الاصطناعي',
+          );
+        }
+        AppRefreshBus.notify('ai_stocktake_$sessionId');
+        await _loadInitial();
+        if (!mounted) return;
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('تم حفظ وترحيل البيانات وأرشفة الصورة بنجاح ✓'), backgroundColor: Colors.green),
+          SnackBar(
+            content: Text('تم إرسال ${_purchaseItems.length} صنفاً لجلسة الجرد #$sessionId وأرشفة الصورة الأصلية ✓'),
+            backgroundColor: Colors.teal,
+          ),
         );
       }
     } catch (e) {
       if (mounted) {
-        setState(() => _isRouting = false);
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('تعذر الترحيل: $e'), backgroundColor: Colors.red),
+          SnackBar(content: Text('تعذر الاعتماد: $e'), backgroundColor: Colors.red),
         );
       }
+    } finally {
+      if (mounted) setState(() => _saving = false);
     }
   }
 
   @override
   Widget build(BuildContext context) {
-    final suppliers = ref.watch(suppliersNotifierProvider).items;
+    final isCustomerRoute = _targetRoute == 'customer_debt';
 
     return Directionality(
       textDirection: TextDirection.rtl,
       child: Scaffold(
         backgroundColor: const Color(0xFFF8FAFC),
         appBar: AppBar(
-          title: const Text('الاستيراد الذكي للفواتير وكشوف الحسابات (Gemini AI)'),
+          title: const Text('الاستيراد الذكي السريع بالذكاء الاصطناعي + الأرشفة الإلكترونية'),
           bottom: TabBar(
             controller: _tabController,
             tabs: [
-              const Tab(icon: Icon(Icons.document_scanner_rounded), text: 'المسح والمراجعة والتوجيه'),
-              Tab(icon: const Icon(Icons.folder_copy_outlined), text: 'الأرشفة الإلكترونية (${_archiveDocs.length})'),
+              const Tab(icon: Icon(Icons.document_scanner_rounded), text: 'قراءة ومراجعة وتوجيه الفواتير والكشوفات (AI)'),
+              Tab(icon: const Icon(Icons.folder_copy_outlined), text: 'الأرشفة الإلكترونية (${_archive.length})'),
             ],
           ),
+          actions: [
+            FilledButton.icon(
+              icon: const Icon(Icons.add_a_photo_rounded, size: 18),
+              label: const Text('رفع صورة / صور للتحليل السريع'),
+              onPressed: _analyzing ? null : _pickAndAnalyze,
+            ),
+            const SizedBox(width: 12),
+          ],
         ),
         body: TabBarView(
           controller: _tabController,
           children: [
-            _buildScannerAndReviewTab(suppliers),
-            _buildArchiveTab(),
+            // التبويب 1: المراجعة والتوجيه
+            _analyzing
+                ? const Center(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        CircularProgressIndicator(),
+                        SizedBox(height: 14),
+                        Text('جاري ضغط الصورة وتحليلها سريعاً عبر Gemini 2.5 Flash...', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15)),
+                        SizedBox(height: 6),
+                        Text('الحد الأقصى للانتظار 30 ثانية — يتم استخراج الأصناف والكشوفات والتواريخ والأرصدة تلقائياً', style: TextStyle(fontSize: 12, color: Colors.blueGrey)),
+                      ],
+                    ),
+                  )
+                : _pickedFiles.isEmpty
+                    ? Center(
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(Icons.auto_awesome_rounded, size: 72, color: Colors.teal.shade300),
+                            const SizedBox(height: 14),
+                            const Text('ارفع صورة فاتورة مشتريات أو كشف حساب مورد/عميل أو ورقة دين سابق', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+                            const SizedBox(height: 6),
+                            const Text('تُحفظ الصورة الأصلية تلقائياً داخل نفس الفاتورة وفي الأرشفة الإلكترونية مع إمكانية التكبير والطباعة', style: TextStyle(color: Colors.blueGrey)),
+                            const SizedBox(height: 16),
+                            FilledButton.icon(
+                              icon: const Icon(Icons.upload_file_rounded),
+                              label: const Text('اختيار صورة / صور الآن'),
+                              onPressed: _pickAndAnalyze,
+                            ),
+                          ],
+                        ),
+                      )
+                    : Row(
+                        children: [
+                          // اليمين: معاينة الصورة الأصلية
+                          Expanded(
+                            flex: 4,
+                            child: Container(
+                              margin: const EdgeInsets.all(12),
+                              decoration: BoxDecoration(
+                                color: const Color(0xFF0F172A),
+                                borderRadius: BorderRadius.circular(14),
+                              ),
+                              child: Column(
+                                children: [
+                                  Padding(
+                                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                                    child: Row(
+                                      children: [
+                                        Text('الصورة ${_activePreviewIndex + 1} من ${_pickedFiles.length}', style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
+                                        const Spacer(),
+                                        IconButton(
+                                          tooltip: 'تكبير وطباعة الصورة الأصلية',
+                                          icon: const Icon(Icons.zoom_out_map_rounded, color: Colors.tealAccent),
+                                          onPressed: () => OriginalDocumentViewerDialog.show(
+                                            context,
+                                            imagePath: _pickedFiles[_activePreviewIndex].path,
+                                            title: 'معاينة الصورة المرفوعة',
+                                          ),
+                                        ),
+                                        if (_pickedFiles.length > 1) ...[
+                                          IconButton(
+                                            icon: const Icon(Icons.chevron_right, color: Colors.white),
+                                            onPressed: _activePreviewIndex > 0 ? () => setState(() => _activePreviewIndex--) : null,
+                                          ),
+                                          IconButton(
+                                            icon: const Icon(Icons.chevron_left, color: Colors.white),
+                                            onPressed: _activePreviewIndex < _pickedFiles.length - 1 ? () => setState(() => _activePreviewIndex++) : null,
+                                          ),
+                                        ],
+                                      ],
+                                    ),
+                                  ),
+                                  Expanded(
+                                    child: InteractiveViewer(
+                                      minScale: 0.5,
+                                      maxScale: 4.0,
+                                      child: Image.file(_pickedFiles[_activePreviewIndex], fit: BoxFit.contain),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                          // اليسار: التوجيه والجدول القابل للتعديل
+                          Expanded(
+                            flex: 6,
+                            child: Column(
+                              children: [
+                                Container(
+                                  margin: const EdgeInsets.fromLTRB(12, 12, 0, 8),
+                                  padding: const EdgeInsets.all(12),
+                                  decoration: BoxDecoration(
+                                    color: Colors.white,
+                                    borderRadius: BorderRadius.circular(14),
+                                    border: Border.all(color: Colors.teal.shade200),
+                                  ),
+                                  child: Column(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    children: [
+                                      if (_result != null)
+                                        Padding(
+                                          padding: const EdgeInsets.only(bottom: 8),
+                                          child: Chip(
+                                            backgroundColor: Colors.teal.shade50,
+                                            label: Text(
+                                              'النوع المكتشف تلقائياً: ${_result!.documentType == 'purchase_invoice' ? 'فاتورة مشتريات تفصيلية' : (_result!.documentType == 'supplier_statement' ? 'كشف حساب مورد/عميل' : 'دين سابق')}',
+                                              style: TextStyle(fontWeight: FontWeight.bold, color: Colors.teal.shade900, fontSize: 12),
+                                            ),
+                                          ),
+                                        ),
+                                      Wrap(
+                                        spacing: 8,
+                                        runSpacing: 8,
+                                        crossAxisAlignment: WrapCrossAlignment.center,
+                                        children: [
+                                          SizedBox(
+                                            width: 220,
+                                            child: TextField(
+                                              controller: _partyNameCtrl,
+                                              decoration: InputDecoration(
+                                                labelText: isCustomerRoute ? 'اسم العميل' : 'اسم المورد / الشركة',
+                                                border: const OutlineInputBorder(),
+                                                isDense: true,
+                                              ),
+                                            ),
+                                          ),
+                                          FilledButton.tonalIcon(
+                                            icon: const Icon(Icons.search, size: 17),
+                                            label: Text(isCustomerRoute ? 'اختيار عميل' : 'اختيار مورد'),
+                                            onPressed: isCustomerRoute ? _pickCustomerDialog : _pickSupplierDialog,
+                                          ),
+                                          OutlinedButton.icon(
+                                            icon: const Icon(Icons.add, size: 17),
+                                            label: Text(isCustomerRoute ? '+ عميل جديد' : '+ مورد جديد'),
+                                            onPressed: () => _createPartyInline(isCustomer: isCustomerRoute),
+                                          ),
+                                          SizedBox(
+                                            width: 120,
+                                            child: TextField(
+                                              controller: _invNoCtrl,
+                                              decoration: const InputDecoration(labelText: 'رقم الفاتورة', border: OutlineInputBorder(), isDense: true),
+                                            ),
+                                          ),
+                                          SizedBox(
+                                            width: 115,
+                                            child: TextField(
+                                              controller: _docDateCtrl,
+                                              decoration: const InputDecoration(labelText: 'التاريخ', border: OutlineInputBorder(), isDense: true),
+                                            ),
+                                          ),
+                                          if (_targetRoute == 'supplier_debt' || _targetRoute == 'customer_debt')
+                                            SizedBox(
+                                              width: 120,
+                                              child: TextField(
+                                                controller: _manualAmountCtrl,
+                                                keyboardType: TextInputType.number,
+                                                decoration: const InputDecoration(labelText: 'المبلغ/الرصيد', border: OutlineInputBorder(), isDense: true),
+                                              ),
+                                            ),
+                                        ],
+                                      ),
+                                      const SizedBox(height: 10),
+                                      Wrap(
+                                        spacing: 8,
+                                        runSpacing: 8,
+                                        crossAxisAlignment: WrapCrossAlignment.center,
+                                        children: [
+                                          const Text('وجهة الحفظ والموافقة:', style: TextStyle(fontWeight: FontWeight.bold)),
+                                          ChoiceChip(
+                                            label: const Text('حفظ في الفواتير والمخزون'),
+                                            selected: _targetRoute == 'purchase_invoice',
+                                            onSelected: (_) => setState(() => _targetRoute = 'purchase_invoice'),
+                                          ),
+                                          ChoiceChip(
+                                            label: const Text('دين / كشف حساب مورد'),
+                                            selected: _targetRoute == 'supplier_debt',
+                                            onSelected: (_) => setState(() => _targetRoute = 'supplier_debt'),
+                                          ),
+                                          ChoiceChip(
+                                            label: const Text('دين لعميل'),
+                                            selected: _targetRoute == 'customer_debt',
+                                            onSelected: (_) => setState(() => _targetRoute = 'customer_debt'),
+                                          ),
+                                          ChoiceChip(
+                                            label: const Text('إرسال للجرد'),
+                                            selected: _targetRoute == 'stocktake',
+                                            onSelected: (_) => setState(() => _targetRoute = 'stocktake'),
+                                          ),
+                                          if (_targetRoute == 'supplier_debt' && _statementRows.isNotEmpty)
+                                            FilterChip(
+                                              label: Text(_importStatementDetailed ? 'استيراد كل حركات الكشف (${_statementRows.length})' : 'حفظ الرصيد النهائي فقط'),
+                                              selected: _importStatementDetailed,
+                                              onSelected: (v) => setState(() => _importStatementDetailed = v),
+                                            ),
+                                          FilledButton.icon(
+                                            style: FilledButton.styleFrom(backgroundColor: const Color(0xFF059669)),
+                                            icon: _saving
+                                                ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2))
+                                                : const Icon(Icons.verified_rounded),
+                                            label: const Text('موافقة وحفظ مع الصورة الأصلية'),
+                                            onPressed: _saving ? null : _executeRouting,
+                                          ),
+                                        ],
+                                      ),
+                                      if (_result != null && _statementRows.isNotEmpty) ...[
+                                        const SizedBox(height: 8),
+                                        Container(
+                                          padding: const EdgeInsets.all(8),
+                                          decoration: BoxDecoration(
+                                            color: _result!.isStatementBalanced ? Colors.green.shade50 : Colors.orange.shade50,
+                                            borderRadius: BorderRadius.circular(8),
+                                            border: Border.all(color: _result!.isStatementBalanced ? Colors.green.shade200 : Colors.orange.shade300),
+                                          ),
+                                          child: Text(
+                                            'فحص توازن الكشف: إجمالي المدين (${_fmt.format(_result!.computedTotalDebit)}) - إجمالي الدائن (${_fmt.format(_result!.computedTotalCredit)}) = ${_fmt.format(_result!.computedNetBalance)} | الرصيد بالكشف: ${_fmt.format(_result!.reportedFinalBalance)} ${_result!.isStatementBalanced ? '✓ متوازن' : '⚠️ يرجى مراجعة الأسطر المظللة'}',
+                                            style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
+                                          ),
+                                        ),
+                                      ],
+                                    ],
+                                  ),
+                                ),
+                                Expanded(
+                                  child: SingleChildScrollView(
+                                    padding: const EdgeInsets.fromLTRB(12, 0, 0, 12),
+                                    child: (_targetRoute == 'supplier_debt' && _statementRows.isNotEmpty)
+                                        ? _buildStatementTable()
+                                        : _buildPurchaseItemsTable(),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
+
+            // التبويب 2: الأرشفة الإلكترونية مع البحث والفتح المباشر للفاتورة والصورة
+            Column(
+              children: [
+                Padding(
+                  padding: const EdgeInsets.all(12),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: TextField(
+                          controller: _archiveSearchCtrl,
+                          onChanged: (_) => _loadInitial(),
+                          decoration: InputDecoration(
+                            labelText: 'ابحث في الأرشيف باسم المورد أو العميل أو رقم الفاتورة أو التاريخ (YYYY-MM-DD)...',
+                            prefixIcon: const Icon(Icons.search),
+                            border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+                            filled: true,
+                            fillColor: Colors.white,
+                            isDense: true,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      IconButton.filledTonal(
+                        tooltip: 'تحديث الأرشيف',
+                        icon: const Icon(Icons.refresh),
+                        onPressed: _loadInitial,
+                      ),
+                    ],
+                  ),
+                ),
+                Expanded(
+                  child: _archive.isEmpty
+                      ? const Center(child: Text('لا توجد مستندات مؤرشفة مطابقة للبحث.'))
+                      : ListView.separated(
+                          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+                          itemCount: _archive.length,
+                          separatorBuilder: (_, __) => const SizedBox(height: 8),
+                          itemBuilder: (_, idx) {
+                            final doc = _archive[idx];
+                            final file = File(doc.filePath);
+                            return Card(
+                              child: ListTile(
+                                leading: file.existsSync()
+                                    ? ClipRRect(
+                                        borderRadius: BorderRadius.circular(8),
+                                        child: Image.file(file, width: 52, height: 52, fit: BoxFit.cover),
+                                      )
+                                    : const Icon(Icons.image_not_supported_outlined),
+                                title: Text(
+                                  '${doc.partyName ?? 'مستند'} ${doc.referenceNumber != null && doc.referenceNumber!.isNotEmpty ? '• #${doc.referenceNumber}' : ''}',
+                                  style: const TextStyle(fontWeight: FontWeight.bold),
+                                ),
+                                subtitle: Text(
+                                  'النوع: ${doc.docType} • التاريخ: ${DateFormat('yyyy-MM-dd HH:mm').format(doc.createdAt)}\n${doc.aiSummary ?? ''}',
+                                  maxLines: 2,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                                trailing: Wrap(
+                                  spacing: 6,
+                                  children: [
+                                    FilledButton.tonalIcon(
+                                      icon: const Icon(Icons.zoom_in_rounded, size: 17),
+                                      label: const Text('عرض / طباعة'),
+                                      onPressed: () => OriginalDocumentViewerDialog.show(
+                                        context,
+                                        imagePath: doc.filePath,
+                                        title: '${doc.partyName ?? 'مستند'} #${doc.referenceNumber ?? ''}',
+                                        subtitle: DateFormat('yyyy-MM-dd HH:mm').format(doc.createdAt),
+                                      ),
+                                    ),
+                                    if (doc.linkedTable != null)
+                                      OutlinedButton.icon(
+                                        icon: const Icon(Icons.open_in_new_rounded, size: 16),
+                                        label: const Text('فتح السجل'),
+                                        onPressed: () {
+                                          if (doc.linkedTable == 'purchases') {
+                                            Navigator.push(context, MaterialPageRoute(builder: (_) => const PurchasesScreen()));
+                                          } else if (doc.linkedTable == 'legacy_balances') {
+                                            Navigator.push(context, MaterialPageRoute(builder: (_) => const LegacyBalancesScreen()));
+                                          } else if (doc.linkedTable == 'stocktake_sessions') {
+                                            Navigator.push(context, MaterialPageRoute(builder: (_) => const StocktakeScreen()));
+                                          }
+                                        },
+                                      ),
+                                  ],
+                                ),
+                              ),
+                            );
+                          },
+                        ),
+                ),
+              ],
+            ),
           ],
         ),
       ),
     );
   }
 
-  Widget _buildScannerAndReviewTab(List<SupplierEntity> suppliers) {
-    final res = _result;
-    return Padding(
-      padding: const EdgeInsets.all(14),
-      child: Column(
-        children: [
-          // شريط الرفع والتحليل
-          Container(
-            padding: const EdgeInsets.all(12),
-            decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(14), border: Border.all(color: Colors.indigo.shade100)),
-            child: Wrap(
-              spacing: 10,
-              runSpacing: 8,
-              crossAxisAlignment: WrapCrossAlignment.center,
-              children: [
-                SegmentedButton<String>(
-                  segments: const [
-                    ButtonSegment(value: 'auto', label: Text('تلقائي ذكي')),
-                    ButtonSegment(value: 'purchase_invoice', label: Text('فاتورة مشتريات')),
-                    ButtonSegment(value: 'account_statement', label: Text('كشف حساب يمني')),
-                  ],
-                  selected: {_preferredMode},
-                  onSelectionChanged: (s) => setState(() => _preferredMode = s.first),
-                ),
-                FilledButton.icon(
-                  icon: const Icon(Icons.upload_file_rounded),
-                  label: const Text('رفع صورة فاتورة / كشف'),
-                  onPressed: _isAnalyzing ? null : () => _pickAndAnalyze(multiple: false),
-                ),
-                FilledButton.tonalIcon(
-                  icon: const Icon(Icons.collections_rounded),
-                  label: const Text('رفع عدة صور معاً'),
-                  onPressed: _isAnalyzing ? null : () => _pickAndAnalyze(multiple: true),
-                ),
-                if (res != null && res.detectedType == 'purchase_invoice')
-                  OutlinedButton.icon(
-                    icon: const Icon(Icons.percent_rounded, size: 17),
-                    label: Text('تطبيق نسبة ربح ${_globalMarginPct.toStringAsFixed(0)}% على الكل'),
-                    onPressed: () async {
-                      final ctrl = TextEditingController(text: _globalMarginPct.toStringAsFixed(0));
-                      final v = await showDialog<double>(
-                        context: context,
-                        builder: (dctx) => Directionality(
-                          textDirection: TextDirection.rtl,
-                          child: AlertDialog(
-                            title: const Text('تحديد نسبة الربح للتسعير التلقائي %'),
-                            content: TextField(controller: ctrl, keyboardType: TextInputType.number, decoration: const InputDecoration(suffixText: '%')),
-                            actions: [
-                              TextButton(onPressed: () => Navigator.pop(dctx), child: const Text('إلغاء')),
-                              FilledButton(onPressed: () => Navigator.pop(dctx, double.tryParse(ctrl.text)), child: const Text('تطبيق')),
-                            ],
-                          ),
-                        ),
-                      );
-                      ctrl.dispose();
-                      if (v != null && v >= 0) _applyGlobalMarginToAllItems(v);
-                    },
-                  ),
-              ],
-            ),
-          ),
-
-          if (_isAnalyzing)
-            const Padding(
-              padding: EdgeInsets.all(24),
-              child: Column(
-                children: [
-                  CircularProgressIndicator(),
-                  SizedBox(height: 10),
-                  Text('جاري قراءة المستند وتحليل الأرقام والبنود بالذكاء الاصطناعي...', style: TextStyle(fontWeight: FontWeight.bold)),
-                ],
-              ),
-            ),
-
-          if (_errorMsg != null)
-            Container(
-              width: double.infinity,
-              margin: const EdgeInsets.only(top: 10),
-              padding: const EdgeInsets.all(12),
-              decoration: BoxDecoration(color: Colors.red.shade50, borderRadius: BorderRadius.circular(10), border: Border.all(color: Colors.red.shade200)),
-              child: Text(_errorMsg!, style: const TextStyle(color: Colors.red)),
-            ),
-
-          const SizedBox(height: 10),
-
-          // شاشة المراجعة: الصورة بجانب الجدول القابل للتعديل
-          if (res != null)
-            Expanded(
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  // 1. معاينة الصورة (قابلة للتكبير)
-                  Expanded(
-                    flex: 4,
-                    child: Container(
-                      decoration: BoxDecoration(color: Colors.black87, borderRadius: BorderRadius.circular(12)),
-                      child: Column(
-                        children: [
-                          Expanded(
-                            child: _pickedImages.isEmpty
-                                ? const Center(child: Icon(Icons.image, color: Colors.white54, size: 48))
-                                : InteractiveViewer(
-                                    minScale: 0.5,
-                                    maxScale: 4.0,
-                                    child: Image.file(_pickedImages[_activeImageIdx], fit: BoxFit.contain),
-                                  ),
-                          ),
-                          if (_pickedImages.length > 1)
-                            Padding(
-                              padding: const EdgeInsets.all(6),
-                              child: Row(
-                                mainAxisAlignment: MainAxisAlignment.center,
-                                children: List.generate(
-                                  _pickedImages.length,
-                                  (idx) => Padding(
-                                    padding: const EdgeInsets.symmetric(horizontal: 4),
-                                    child: ChoiceChip(
-                                      label: Text('صورة ${idx + 1}'),
-                                      selected: idx == _activeImageIdx,
-                                      onSelected: (_) => setState(() => _activeImageIdx = idx),
-                                    ),
-                                  ),
-                                ),
-                              ),
-                            ),
-                        ],
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 12),
-
-                  // 2. جدول المراجعة والتوجيه الذكي
-                  Expanded(
-                    flex: 7,
-                    child: Container(
-                      padding: const EdgeInsets.all(12),
-                      decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(12), border: Border.all(color: Colors.grey.shade300)),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          // مطابقة المورد + التوجيه الذكي
-                          Row(
-                            children: [
-                              Expanded(
-                                flex: 2,
-                                child: DropdownButtonFormField<int>(
-                                  value: _matchedSupplierId,
-                                  isDense: true,
-                                  decoration: InputDecoration(
-                                    labelText: 'المورد / الشركة (${res.partyName.isEmpty ? 'غير محدد' : res.partyName})',
-                                    border: const OutlineInputBorder(),
-                                  ),
-                                  items: suppliers.map((s) => DropdownMenuItem(value: s.id, child: Text(s.name, overflow: TextOverflow.ellipsis))).toList(),
-                                  onChanged: (v) => setState(() => _matchedSupplierId = v),
-                                ),
-                              ),
-                              const SizedBox(width: 6),
-                              IconButton.filledTonal(
-                                tooltip: 'إنشاء مورد جديد',
-                                icon: const Icon(Icons.add_business_rounded),
-                                onPressed: _createSupplierQuickly,
-                              ),
-                              const SizedBox(width: 8),
-                              Expanded(
-                                flex: 2,
-                                child: DropdownButtonFormField<String>(
-                                  value: _routingDestination,
-                                  isDense: true,
-                                  decoration: const InputDecoration(labelText: 'توجيه البيانات إلى:', border: OutlineInputBorder()),
-                                  items: const [
-                                    DropdownMenuItem(value: 'purchase_invoice', child: Text('فاتورة مشتريات جديدة (مخزون + مورد)')),
-                                    DropdownMenuItem(value: 'legacy_all_rows', child: Text('ديون قديمة للمورد (استيراد كل الحركات)')),
-                                    DropdownMenuItem(value: 'legacy_single', child: Text('ديون قديمة للمورد (الرصيد النهائي سطر واحد)')),
-                                    DropdownMenuItem(value: 'stocktake', child: Text('ترحيل لجلسة الجرد السريع')),
-                                  ],
-                                  onChanged: (v) => setState(() => _routingDestination = v ?? 'purchase_invoice'),
-                                ),
-                              ),
-                            ],
-                          ),
-                          const SizedBox(height: 8),
-
-                          // شريط التحقق من توازن كشف الحساب
-                          if (res.detectedType == 'account_statement') ...[
-                            Container(
-                              padding: const EdgeInsets.all(10),
-                              decoration: BoxDecoration(
-                                color: res.isStatementBalanced ? Colors.green.shade50 : Colors.orange.shade50,
-                                borderRadius: BorderRadius.circular(10),
-                                border: Border.all(color: res.isStatementBalanced ? Colors.green : Colors.orange),
-                              ),
-                              child: Row(
-                                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                                children: [
-                                  Text('إجمالي مدين: ${_fmt.format(res.statementTotalDebit)}', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12)),
-                                  Text('إجمالي دائن: ${_fmt.format(res.statementTotalCredit)}', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12)),
-                                  Text('الرصيد المحسوب: ${_fmt.format(res.statementComputedBalance)} ${res.currencyCode}', style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.indigo, fontSize: 12.5)),
-                                  Text(
-                                    res.isStatementBalanced ? 'متوازن ✓' : 'فارق: ${_fmt.format(res.balanceDiscrepancy)} ⚠️',
-                                    style: TextStyle(fontWeight: FontWeight.bold, color: res.isStatementBalanced ? Colors.green.shade800 : Colors.red),
-                                  ),
-                                ],
-                              ),
-                            ),
-                            const SizedBox(height: 8),
-                          ],
-
-                          // الجدول القابل للتعديل
-                          Expanded(
-                            child: res.detectedType == 'account_statement'
-                                ? _buildEditableStatementList()
-                                : _buildEditablePurchaseList(),
-                          ),
-
-                          const SizedBox(height: 10),
-                          SizedBox(
-                            height: 46,
-                            child: FilledButton.icon(
-                              style: FilledButton.styleFrom(backgroundColor: const Color(0xFF059669)),
-                              icon: _isRouting
-                                  ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
-                                  : const Icon(Icons.check_circle_outline),
-                              label: const Text('اعتماد وترحيل البيانات وأرشفة المستند الآن', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14.5)),
-                              onPressed: _isRouting ? null : _executeRouting,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
+  Widget _buildPurchaseItemsTable() {
+    if (_purchaseItems.isEmpty) {
+      return const Padding(
+        padding: EdgeInsets.all(24),
+        child: Text('لا توجد أصناف تفصيلية مستخرجة. يمكنك حفظ المستند كدين مورد/عميل مع المبلغ الإجمالي أعلاه.'),
+      );
+    }
+    return SingleChildScrollView(
+      scrollDirection: Axis.horizontal,
+      child: DataTable(
+        headingRowColor: WidgetStateProperty.all(const Color(0xFFE2E8F0)),
+        columns: const [
+          DataColumn(label: Text('الصنف')),
+          DataColumn(label: Text('الكمية')),
+          DataColumn(label: Text('بونص')),
+          DataColumn(label: Text('الشراء')),
+          DataColumn(label: Text('ربح %')),
+          DataColumn(label: Text('البيع التلقائي')),
+          DataColumn(label: Text('الصلاحية')),
+          DataColumn(label: Text('حذف')),
         ],
+        rows: List.generate(_purchaseItems.length, (i) {
+          final item = _purchaseItems[i];
+          return DataRow(cells: [
+            DataCell(SizedBox(
+              width: 170,
+              child: TextFormField(
+                initialValue: item.name,
+                decoration: const InputDecoration(isDense: true, border: InputBorder.none),
+                onChanged: (v) => item.name = v,
+              ),
+            )),
+            DataCell(SizedBox(
+              width: 50,
+              child: TextFormField(
+                initialValue: '${item.qty}',
+                keyboardType: TextInputType.number,
+                decoration: const InputDecoration(isDense: true, border: InputBorder.none),
+                onChanged: (v) => setState(() => item.qty = int.tryParse(v) ?? 1),
+              ),
+            )),
+            DataCell(SizedBox(
+              width: 45,
+              child: TextFormField(
+                initialValue: '${item.bonusQty}',
+                keyboardType: TextInputType.number,
+                decoration: const InputDecoration(isDense: true, border: InputBorder.none),
+                onChanged: (v) => setState(() => item.bonusQty = int.tryParse(v) ?? 0),
+              ),
+            )),
+            DataCell(SizedBox(
+              width: 75,
+              child: TextFormField(
+                initialValue: item.unitCost.toStringAsFixed(0),
+                keyboardType: TextInputType.number,
+                decoration: const InputDecoration(isDense: true, border: InputBorder.none),
+                onChanged: (v) {
+                  setState(() {
+                    item.unitCost = double.tryParse(v) ?? 0;
+                    item.sellingPrice = SmartPricingEngine.calculateSellingPrice(cost: item.unitCost, marginPct: item.profitMarginPct);
+                  });
+                },
+              ),
+            )),
+            DataCell(SizedBox(
+              width: 55,
+              child: TextFormField(
+                initialValue: item.profitMarginPct.toStringAsFixed(0),
+                keyboardType: TextInputType.number,
+                decoration: const InputDecoration(isDense: true, border: InputBorder.none),
+                onChanged: (v) {
+                  setState(() {
+                    item.profitMarginPct = double.tryParse(v) ?? 20;
+                    item.sellingPrice = SmartPricingEngine.calculateSellingPrice(cost: item.unitCost, marginPct: item.profitMarginPct);
+                  });
+                },
+              ),
+            )),
+            DataCell(Text('${_fmt.format(item.sellingPrice)} ر.ي', style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.green))),
+            DataCell(Text(item.expiryDate.isNotEmpty ? item.expiryDate : '-')),
+            DataCell(IconButton(
+              icon: const Icon(Icons.delete_outline, color: Colors.red, size: 18),
+              onPressed: () => setState(() => _purchaseItems.removeAt(i)),
+            )),
+          ]);
+        }),
       ),
     );
   }
 
-  Widget _buildEditablePurchaseList() {
-    if (_editablePurchaseItems.isEmpty) {
-      return const Center(child: Text('لا توجد أصناف مستخرجة.'));
-    }
-    return ListView.separated(
-      itemCount: _editablePurchaseItems.length,
-      separatorBuilder: (_, __) => const Divider(height: 1),
-      itemBuilder: (_, i) {
-        final itm = _editablePurchaseItems[i];
-        return Padding(
-          padding: const EdgeInsets.symmetric(vertical: 6),
-          child: Row(
-            children: [
-              Expanded(
-                flex: 3,
-                child: TextFormField(
-                  initialValue: itm.name,
-                  decoration: const InputDecoration(labelText: 'الصنف', isDense: true, border: OutlineInputBorder()),
-                  onChanged: (v) => itm.name = v,
-                ),
-              ),
-              const SizedBox(width: 6),
-              SizedBox(
-                width: 64,
-                child: TextFormField(
-                  initialValue: itm.qty.toString(),
-                  keyboardType: TextInputType.number,
-                  decoration: const InputDecoration(labelText: 'كمية', isDense: true, border: OutlineInputBorder()),
-                  onChanged: (v) => setState(() => itm.qty = int.tryParse(v) ?? 1),
-                ),
-              ),
-              const SizedBox(width: 6),
-              SizedBox(
-                width: 60,
-                child: TextFormField(
-                  initialValue: itm.bonusQty.toString(),
-                  keyboardType: TextInputType.number,
-                  decoration: const InputDecoration(labelText: 'بونص', isDense: true, border: OutlineInputBorder()),
-                  onChanged: (v) => setState(() => itm.bonusQty = int.tryParse(v) ?? 0),
-                ),
-              ),
-              const SizedBox(width: 6),
-              SizedBox(
-                width: 86,
-                child: TextFormField(
-                  initialValue: itm.unitCost.toStringAsFixed(0),
-                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                  decoration: const InputDecoration(labelText: 'شراء', isDense: true, border: OutlineInputBorder()),
-                  onChanged: (v) {
-                    setState(() {
-                      itm.unitCost = double.tryParse(v) ?? 0;
-                      itm.sellingPrice = SmartPricingEngine.calculateSellingPrice(cost: itm.unitCost, marginPct: itm.profitMarginPct);
-                    });
-                  },
-                ),
-              ),
-              const SizedBox(width: 6),
-              SizedBox(
-                width: 86,
-                child: TextFormField(
-                  key: ValueKey('sell_${i}_${itm.sellingPrice}'),
-                  initialValue: itm.sellingPrice.toStringAsFixed(0),
-                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                  decoration: const InputDecoration(labelText: 'بيع تلقائي', isDense: true, border: OutlineInputBorder()),
-                  onChanged: (v) => itm.sellingPrice = double.tryParse(v) ?? 0,
-                ),
-              ),
-              IconButton(
+  Widget _buildStatementTable() {
+    return SingleChildScrollView(
+      scrollDirection: Axis.horizontal,
+      child: DataTable(
+        headingRowColor: WidgetStateProperty.all(const Color(0xFFE2E8F0)),
+        columns: const [
+          DataColumn(label: Text('التاريخ')),
+          DataColumn(label: Text('نوع المستند')),
+          DataColumn(label: Text('الرقم')),
+          DataColumn(label: Text('البيان')),
+          DataColumn(label: Text('المرجع')),
+          DataColumn(label: Text('مدين')),
+          DataColumn(label: Text('دائن')),
+          DataColumn(label: Text('حذف')),
+        ],
+        rows: List.generate(_statementRows.length, (i) {
+          final r = _statementRows[i];
+          return DataRow(
+            color: r.isBalancedWarning ? WidgetStateProperty.all(Colors.orange.shade50) : null,
+            cells: [
+              DataCell(Text(r.docDate)),
+              DataCell(Text(r.docType)),
+              DataCell(Text(r.docNumber)),
+              DataCell(SizedBox(width: 180, child: Text(r.description, overflow: TextOverflow.ellipsis))),
+              DataCell(Text(r.referenceNo)),
+              DataCell(Text(_fmt.format(r.debit), style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.red))),
+              DataCell(Text(_fmt.format(r.credit), style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.green))),
+              DataCell(IconButton(
                 icon: const Icon(Icons.delete_outline, color: Colors.red, size: 18),
-                onPressed: () => setState(() => _editablePurchaseItems.removeAt(i)),
-              ),
+                onPressed: () => setState(() => _statementRows.removeAt(i)),
+              )),
             ],
-          ),
-        );
-      },
-    );
-  }
-
-  Widget _buildEditableStatementList() {
-    if (_editableStatementRows.isEmpty) {
-      return const Center(child: Text('لا توجد حركات مستخرجة من كشف الحساب.'));
-    }
-    return ListView.separated(
-      itemCount: _editableStatementRows.length,
-      separatorBuilder: (_, __) => const Divider(height: 1),
-      itemBuilder: (_, i) {
-        final r = _editableStatementRows[i];
-        return Container(
-          color: r.hasIssue ? Colors.orange.shade50 : Colors.transparent,
-          padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 4),
-          child: Row(
-            children: [
-              SizedBox(
-                width: 92,
-                child: TextFormField(
-                  initialValue: r.date,
-                  decoration: const InputDecoration(labelText: 'التاريخ', isDense: true, border: OutlineInputBorder()),
-                  onChanged: (v) => r.date = v,
-                ),
-              ),
-              const SizedBox(width: 4),
-              Expanded(
-                flex: 2,
-                child: TextFormField(
-                  initialValue: '${r.docType} ${r.docNumber}'.trim(),
-                  decoration: const InputDecoration(labelText: 'المستند والرقم', isDense: true, border: OutlineInputBorder()),
-                  onChanged: (v) => r.docType = v,
-                ),
-              ),
-              const SizedBox(width: 4),
-              Expanded(
-                flex: 2,
-                child: TextFormField(
-                  initialValue: r.description,
-                  decoration: const InputDecoration(labelText: 'البيان', isDense: true, border: OutlineInputBorder()),
-                  onChanged: (v) => r.description = v,
-                ),
-              ),
-              const SizedBox(width: 4),
-              SizedBox(
-                width: 84,
-                child: TextFormField(
-                  initialValue: r.debit.toStringAsFixed(0),
-                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                  decoration: const InputDecoration(labelText: 'مدين', isDense: true, border: OutlineInputBorder()),
-                  onChanged: (v) => setState(() => r.debit = double.tryParse(v) ?? 0),
-                ),
-              ),
-              const SizedBox(width: 4),
-              SizedBox(
-                width: 84,
-                child: TextFormField(
-                  initialValue: r.credit.toStringAsFixed(0),
-                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                  decoration: const InputDecoration(labelText: 'دائن', isDense: true, border: OutlineInputBorder()),
-                  onChanged: (v) => setState(() => r.credit = double.tryParse(v) ?? 0),
-                ),
-              ),
-              IconButton(
-                icon: const Icon(Icons.delete_outline, color: Colors.red, size: 18),
-                onPressed: () => setState(() => _editableStatementRows.removeAt(i)),
-              ),
-            ],
-          ),
-        );
-      },
-    );
-  }
-
-  Widget _buildArchiveTab() {
-    if (_archiveDocs.isEmpty) {
-      return const Center(child: Text('لا توجد مستندات مؤرشفة إلكترونياً بعد.'));
-    }
-    return ListView.separated(
-      padding: const EdgeInsets.all(14),
-      itemCount: _archiveDocs.length,
-      separatorBuilder: (_, __) => const SizedBox(height: 8),
-      itemBuilder: (_, i) {
-        final d = _archiveDocs[i];
-        return Card(
-          child: ListTile(
-            leading: const Icon(Icons.image_outlined, color: Colors.indigo),
-            title: Text('${d.partyName ?? 'مستند'} — ${d.referenceNumber ?? d.docType}', style: const TextStyle(fontWeight: FontWeight.bold)),
-            subtitle: Text('${d.aiSummary ?? ''} • ${DateFormat('yyyy-MM-dd HH:mm').format(d.createdAt)}'),
-            trailing: FilledButton.tonalIcon(
-              icon: const Icon(Icons.visibility_outlined, size: 18),
-              label: const Text('عرض الصورة'),
-              onPressed: () {
-                final f = File(d.filePath);
-                if (!f.existsSync()) return;
-                showDialog(
-                  context: context,
-                  builder: (ctx) => Dialog(
-                    child: SizedBox(
-                      width: 720,
-                      height: 620,
-                      child: Column(
-                        children: [
-                          AppBar(title: Text(d.partyName ?? 'صورة المستند'), automaticallyImplyLeading: false, actions: [
-                            IconButton(icon: const Icon(Icons.close), onPressed: () => Navigator.pop(ctx)),
-                          ]),
-                          Expanded(child: InteractiveViewer(child: Image.file(f, fit: BoxFit.contain))),
-                        ],
-                      ),
-                    ),
-                  ),
-                );
-              },
-            ),
-          ),
-        );
-      },
+          );
+        }),
+      ),
     );
   }
 }

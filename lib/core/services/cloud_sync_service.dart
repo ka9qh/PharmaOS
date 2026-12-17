@@ -1,5 +1,6 @@
 // خدمة المزامنة السحابية الشاملة اللحظية مع طابور العمل دون اتصال - PharmaOS Cloud Sync Engine
 import 'dart:async';
+import 'app_refresh_bus.dart';
 import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
@@ -78,6 +79,7 @@ class CloudSyncService {
     String reason = 'data_change',
     Duration delay = const Duration(milliseconds: 400),
   }) {
+    AppRefreshBus.notify(reason);
     if (!sl.isRegistered<AppDatabase>()) return;
     unawaited(_markPendingDirty(true));
     _debounceTimer?.cancel();

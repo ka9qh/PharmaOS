@@ -6,6 +6,8 @@ import 'package:drift/drift.dart' as drift;
 import '../../domain/services/daily_closing_service.dart';
 import '../../../../core/di/service_locator.dart';
 import '../../../../core/database/app_database.dart';
+import '../../../../core/services/app_refresh_bus.dart';
+import '../../../../core/services/shift_manager_service.dart';
 
 class DailyClosingScreen extends StatefulWidget {
   const DailyClosingScreen({super.key});
@@ -18,7 +20,7 @@ class _DailyClosingScreenState extends State<DailyClosingScreen> with SingleTick
   late TabController _tabController;
 
   // Tab 1: تقفيل الوردية الحالية
-  DateTime _shiftStartTime = DateTime(DateTime.now().year, DateTime.now().month, DateTime.now().day, 8, 0);
+  DateTime _shiftStartTime = DateTime(DateTime.now().year, DateTime.now().month, DateTime.now().day);
   final TextEditingController _cashierNameController = TextEditingController(text: 'الكاشير الرئيسي');
   final TextEditingController _openingCashController = TextEditingController(text: '0');
   final TextEditingController _actualCashController = TextEditingController(text: '0');
@@ -39,15 +41,36 @@ class _DailyClosingScreenState extends State<DailyClosingScreen> with SingleTick
   bool _isLoadingHistory = false;
   bool _isPerformingClosing = false;
 
+  void _onBusRefresh() {
+    if (mounted) _loadAllTabs();
+  }
+
+  Future<void> _initShiftStartAndLoad() async {
+    try {
+      final active = await ShiftManagerService.getActiveShift();
+      if (active != null && mounted) {
+        _shiftStartTime = active.startTime;
+        _cashierNameController.text = active.cashierName;
+        _openingCashController.text = active.countedOpeningCash.toStringAsFixed(0);
+      } else {
+        final now = DateTime.now();
+        _shiftStartTime = DateTime(now.year, now.month, now.day);
+      }
+    } catch (_) {}
+    await _loadAllTabs();
+  }
+
   @override
   void initState() {
     super.initState();
     _tabController = TabController(length: 3, vsync: this);
-    _loadAllTabs();
+    AppRefreshBus.version.addListener(_onBusRefresh);
+    _initShiftStartAndLoad();
   }
 
   @override
   void dispose() {
+    AppRefreshBus.version.removeListener(_onBusRefresh);
     _tabController.dispose();
     _cashierNameController.dispose();
     _openingCashController.dispose();

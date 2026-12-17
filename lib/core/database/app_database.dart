@@ -135,7 +135,7 @@ class AppDatabase extends _$AppDatabase {
   AppDatabase.forTesting(QueryExecutor executor) : super(executor);
 
   @override
-  int get schemaVersion => 19;
+  int get schemaVersion => 20;
 
   @override
   Future<void> _safeAddColumn(Migrator m, TableInfo table, GeneratedColumn col) async {
@@ -600,6 +600,45 @@ class AppDatabase extends _$AppDatabase {
     for (final sql in statements) {
       try {
         await customStatement(sql);
+      } catch (_) {}
+    }
+
+    // ترقية v20: ربط الورديات والخصم % والصور الأصلية داخل الفواتير وأسعار الوحدات في الجرد
+    final v20Alters = <String>[
+      'ALTER TABLE sales ADD COLUMN shift_id TEXT;',
+      "ALTER TABLE sales ADD COLUMN discount_type TEXT NOT NULL DEFAULT 'amount';",
+      'ALTER TABLE sales ADD COLUMN discount_percent REAL NOT NULL DEFAULT 0.0;',
+      'ALTER TABLE sales ADD COLUMN attachment_image_path TEXT;',
+      'ALTER TABLE sales ADD COLUMN archived_document_id INTEGER;',
+      'ALTER TABLE sale_items ADD COLUMN item_discount REAL NOT NULL DEFAULT 0.0;',
+      'ALTER TABLE sale_items ADD COLUMN item_discount_pct REAL NOT NULL DEFAULT 0.0;',
+      'ALTER TABLE purchases ADD COLUMN attachment_image_path TEXT;',
+      'ALTER TABLE purchases ADD COLUMN archived_document_id INTEGER;',
+      'ALTER TABLE legacy_balances ADD COLUMN attachment_image_path TEXT;',
+      'ALTER TABLE legacy_balances ADD COLUMN archived_document_id INTEGER;',
+      'ALTER TABLE archived_documents ADD COLUMN linked_table TEXT;',
+      'ALTER TABLE archived_documents ADD COLUMN linked_record_id INTEGER;',
+      'ALTER TABLE stocktake_items ADD COLUMN pack_cost REAL NOT NULL DEFAULT 0.0;',
+      'ALTER TABLE stocktake_items ADD COLUMN pack_sell REAL NOT NULL DEFAULT 0.0;',
+      'ALTER TABLE stocktake_items ADD COLUMN strip_cost REAL NOT NULL DEFAULT 0.0;',
+      'ALTER TABLE stocktake_items ADD COLUMN strip_sell REAL NOT NULL DEFAULT 0.0;',
+    ];
+    for (final alt in v20Alters) {
+      try {
+        await customStatement(alt);
+      } catch (_) {}
+    }
+
+    // توحيد صيغة created_at النصية القديمة إلى طابع زمني رقمي موحد (Unix Seconds) لضمان دقة التقارير والورديات
+    final tsTables = [
+      'sales', 'purchases', 'expenses', 'returns', 'vendor_payments', 'customer_payments', 'day_closings',
+    ];
+    for (final tbl in tsTables) {
+      try {
+        await customStatement(
+          "UPDATE $tbl SET created_at = CAST(strftime('%s', created_at) AS INTEGER) "
+          "WHERE typeof(created_at) = 'text' AND strftime('%s', created_at) IS NOT NULL;",
+        );
       } catch (_) {}
     }
 

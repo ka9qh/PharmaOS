@@ -5,6 +5,7 @@
 
 import 'package:drift/drift.dart' as drift;
 import '../../../core/database/app_database.dart';
+import '../../../core/services/app_refresh_bus.dart';
 import '../../../core/services/cloud_sync_service.dart';
 import '../../accounting/domain/entities/accounting_entities.dart';
 import '../../accounting/domain/repositories/general_ledger_repository.dart';
@@ -43,6 +44,8 @@ class LegacyBalanceEntity {
   final String? referenceNo;
   final String? notes;
   final bool isPostedToOpening;
+  final String? attachmentImagePath;
+  final int? archivedDocumentId;
   final DateTime createdAt;
 
   const LegacyBalanceEntity({
@@ -61,6 +64,8 @@ class LegacyBalanceEntity {
     this.referenceNo,
     this.notes,
     this.isPostedToOpening = false,
+    this.attachmentImagePath,
+    this.archivedDocumentId,
     required this.createdAt,
   });
 }
@@ -172,6 +177,8 @@ class OpeningBalancesRepository {
     String docType = 'opening_balance',
     String? referenceNo,
     String? notes,
+    String? attachmentImagePath,
+    int? archivedDocumentId,
   }) async {
     final rate = exchangeRate ?? await getRateForCurrency(currencyCode);
     final baseAmount = double.parse((amount * rate).toStringAsFixed(2));
@@ -183,8 +190,9 @@ class OpeningBalancesRepository {
     await _db.customStatement(
       'INSERT INTO legacy_balances '
       '(party_type, party_id, party_name, invoice_number, direction, amount, currency_code, '
-      'exchange_rate, base_amount, doc_date, doc_type, reference_no, notes, is_posted_to_opening, created_at) '
-      'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?);',
+      'exchange_rate, base_amount, doc_date, doc_type, reference_no, notes, is_posted_to_opening, '
+      'attachment_image_path, archived_document_id, created_at) '
+      'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?);',
       [
         partyType,
         partyId,
@@ -199,12 +207,16 @@ class OpeningBalancesRepository {
         docType,
         referenceNo,
         notes,
+        attachmentImagePath,
+        archivedDocumentId,
         nowTs,
       ],
     );
     final row = await _db.customSelect('SELECT last_insert_rowid() AS id;').getSingle();
-    CloudSyncService.scheduleSync(reason: 'legacy_balance_added');
-    return row.read<int>('id');
+    final insertedId = row.read<int>('id');
+    CloudSyncService.scheduleSync(reason: 'legacy_balance_added_$insertedId');
+    AppRefreshBus.notify('legacy_balance_added_$insertedId');
+    return insertedId;
   }
 
   Future<List<LegacyBalanceEntity>> getLegacyBalances({
@@ -244,9 +256,21 @@ class OpeningBalancesRepository {
         referenceNo: r.readNullable<String>('reference_no'),
         notes: r.readNullable<String>('notes'),
         isPostedToOpening: r.read<int>('is_posted_to_opening') == 1,
+        attachmentImagePath: r.readNullable<String>('attachment_image_path'),
+        archivedDocumentId: r.readNullable<int>('archived_document_id'),
         createdAt: DateTime.fromMillisecondsSinceEpoch(r.read<int>('created_at') * 1000),
       );
     }).toList();
+  }
+
+  Future<void> linkArchiveToLegacyBalance({
+    required int archiveId,
+    required int legacyBalanceId,
+  }) async {
+    await _db.customStatement(
+      'UPDATE archived_documents SET reference_id = ?, linked_table = \'legacy_balances\', linked_record_id = ? WHERE id = ?;',
+      [legacyBalanceId, legacyBalanceId, archiveId],
+    );
   }
 
   Future<void> deleteLegacyBalance(int id) async {

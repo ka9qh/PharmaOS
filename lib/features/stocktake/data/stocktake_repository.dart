@@ -1,6 +1,7 @@
 // مستودع الجرد المستقل (الجرد الافتتاحي والجرد السنوي) مع الحفظ التلقائي Auto-Save - PharmaOS
 import 'package:drift/drift.dart' as drift;
 import '../../../core/database/app_database.dart';
+import '../../../core/services/app_refresh_bus.dart';
 import '../../../core/services/cloud_sync_service.dart';
 import '../../../core/utils/unit_converter.dart';
 
@@ -178,12 +179,15 @@ class StocktakeRepository {
     final diffQty = actualQtyPills - systemQty;
     final lineTotal = double.parse((actualQtyPills * unitCostPerPill).toStringAsFixed(2));
 
-    // التحقق إن كان الصنف موجوداً في نفس الجلسة مع نفس رقم التشغيلة/الصلاحية للتحديث أو الإضافة
+    // التحقق إن كان الصنف موجوداً في نفس الجلسة مع نفس تاريخ الصلاحية ونفس رقم التشغيلة
+    // (يسمح بإدخال أكثر من كمية لنفس الصنف في نفس الجلسة إذا اختلف تاريخ الصلاحية أو التشغيلة!)
     final existing = await _db.customSelect(
-      'SELECT id FROM stocktake_items WHERE session_id = ? AND medicine_id = ? AND COALESCE(batch_no, \'\') = ? LIMIT 1;',
+      'SELECT id FROM stocktake_items WHERE session_id = ? AND medicine_id = ? '
+      'AND COALESCE(expiry_date, \'\') = ? AND COALESCE(batch_no, \'\') = ? LIMIT 1;',
       variables: [
         drift.Variable.withInt(sessionId),
         drift.Variable.withInt(medicineId),
+        drift.Variable.withString(expiryDate ?? ''),
         drift.Variable.withString(batchNo ?? ''),
       ],
     ).getSingleOrNull();
@@ -230,6 +234,22 @@ class StocktakeRepository {
     }
 
     await _recomputeSessionTotal(sessionId);
+  }
+
+  /// تعديل تعبئة الدواء (عدد الشرائط/الباكت وعدد الحبات/الشريط) مباشرة من شاشة الجرد وحفظها فوراً
+  Future<void> updateMedicinePackaging({
+    required int medicineId,
+    required int qtyPerPack,
+    required int qtyPerStrip,
+  }) async {
+    final safePack = qtyPerPack > 0 ? qtyPerPack : 1;
+    final safeStrip = qtyPerStrip > 0 ? qtyPerStrip : 1;
+    await _db.customStatement(
+      'UPDATE medicines SET qty_per_pack = ?, qty_per_strip = ? WHERE id = ?;',
+      [safePack, safeStrip, medicineId],
+    );
+    CloudSyncService.scheduleSync(reason: 'medicine_packaging_$medicineId');
+    AppRefreshBus.notify('medicine_packaging_$medicineId');
   }
 
   Future<void> deleteStocktakeItem(int itemId, int sessionId) async {
@@ -347,6 +367,7 @@ class StocktakeRepository {
     final totalCost = (totalRow.data['total_cost_value'] as num?)?.toDouble() ?? 0.0;
 
     CloudSyncService.scheduleSync(reason: 'stocktake_approved_$sessionId');
+    AppRefreshBus.notify('stocktake_approved_$sessionId');
     return totalCost;
   }
 }

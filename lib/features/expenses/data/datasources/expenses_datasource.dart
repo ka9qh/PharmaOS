@@ -4,6 +4,7 @@ import '../../../accounting/domain/repositories/general_ledger_repository.dart';
 import '../../../accounting/domain/entities/accounting_entities.dart';
 import '../../domain/entities/expenses_entity.dart';
 import '../../../../core/services/cloud_sync_service.dart';
+import '../../../../core/services/app_refresh_bus.dart';
 
 abstract class ExpensesDataSource {
   Future<ExpenseEntity> create({
@@ -101,6 +102,7 @@ class ExpensesDataSourceImpl implements ExpensesDataSource {
               paymentMethod: Value(paymentMethod ?? 'نقدي'),
               walletId: Value(walletId),
               recordedBy: Value(recordedBy),
+              createdAt: Value(DateTime.now()),
             ),
           );
           
@@ -146,6 +148,7 @@ class ExpensesDataSourceImpl implements ExpensesDataSource {
       final query = _baseQuery()..where(_db.expenses.id.equals(id));
       final single = await query.getSingle();
       CloudSyncService.scheduleSync(reason: 'expense_$id');
+      AppRefreshBus.notify('expense_$id');
       return _mapRow(single);
     });
   }

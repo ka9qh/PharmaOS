@@ -56,6 +56,7 @@ import '../features/owner_app/presentation/screens/owner_portal_screen.dart';
 import '../features/inventory/presentation/screens/inventory_reconciliation_screen.dart';
 import '../core/di/service_locator.dart';
 import '../core/services/shift_manager_service.dart';
+import '../core/services/app_refresh_bus.dart';
 import '../features/opening_balances/data/opening_balances_repository.dart';
 import '../features/stocktake/presentation/screens/stocktake_screen.dart';
 import '../features/opening_balances/presentation/screens/legacy_balances_screen.dart';
@@ -608,7 +609,9 @@ class _CashAndOwnerCapitalRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return FutureBuilder<List<double>>(
+    return ValueListenableBuilder<int>(
+      valueListenable: AppRefreshBus.version,
+      builder: (context, _, __) => FutureBuilder<List<double>>(
       future: _loadBalances(),
       builder: (context, snapshot) {
         final cash = (snapshot.data != null && snapshot.data!.isNotEmpty) ? snapshot.data![0] : 0.0;
@@ -637,6 +640,7 @@ class _CashAndOwnerCapitalRow extends StatelessWidget {
           ],
         );
       },
+      ),
     );
   }
 }

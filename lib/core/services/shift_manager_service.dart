@@ -503,7 +503,7 @@ class ShiftManagerService {
         active?.startTime ??
         lastClosing?.createdAt ??
         DateTime(DateTime.now().year, DateTime.now().month, DateTime.now().day, 0, 0);
-    final now = DateTime.now();
+    final now = DateTime.now().add(const Duration(seconds: 2));
 
     // 1. المبيعات (تشمل المكتملة والمسترجعة جزئياً/كلياً لأن المرتجع يُحسب منفصلاً، وتستثني الملغاة)
     final sales = await (db.select(db.sales)
