@@ -78,20 +78,22 @@ class DayClosingService {
   /// اليوم التقويمي)، أو بداية اليوم الحالي إذا لم يوجد أي إغلاق سابق إطلاقًا.
   Future<DateTime> _getCurrentPeriodStart() async {
     final lastClosing = await (_db.select(_db.dayClosings)
-          ..orderBy([(d) => OrderingTerm.desc(d.createdAt)])
+          ..orderBy([(d) => OrderingTerm.desc(d.id)])
           ..limit(1))
         .getSingleOrNull();
 
-    if (lastClosing != null) return lastClosing.createdAt;
-
     final now = DateTime.now();
+    if (lastClosing != null && !lastClosing.createdAt.isAfter(now.add(const Duration(seconds: 5)))) {
+      return lastClosing.createdAt;
+    }
+
     return DateTime(now.year, now.month, now.day);
   }
 
   /// وقت آخر إغلاق (لعرضه في الواجهة كمعلومة فقط - وليس لمنع أي شيء)
   Future<DateTime?> getLastClosingTime() async {
     final lastClosing = await (_db.select(_db.dayClosings)
-          ..orderBy([(d) => OrderingTerm.desc(d.createdAt)])
+          ..orderBy([(d) => OrderingTerm.desc(d.id)])
           ..limit(1))
         .getSingleOrNull();
     return lastClosing?.createdAt;

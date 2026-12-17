@@ -1,10 +1,13 @@
 // نافذة إدارة وبدء واستئناف اليومية والوردية - PharmaOS
 import 'dart:async';
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:intl/intl.dart' hide TextDirection;
 import '../../../../core/services/shift_manager_service.dart';
+import '../../../auth/presentation/providers/auth_provider.dart';
 import '../../../../core/services/official_date_time_service.dart';
 
-class ShiftStartDialog extends StatefulWidget {
+class ShiftStartDialog extends ConsumerStatefulWidget {
   final bool isDismissible;
   const ShiftStartDialog({super.key, this.isDismissible = true});
 
@@ -17,16 +20,17 @@ class ShiftStartDialog extends StatefulWidget {
   }
 
   @override
-  State<ShiftStartDialog> createState() => _ShiftStartDialogState();
+  ConsumerState<ShiftStartDialog> createState() => _ShiftStartDialogState();
 }
 
-class _ShiftStartDialogState extends State<ShiftStartDialog> with SingleTickerProviderStateMixin {
+class _ShiftStartDialogState extends ConsumerState<ShiftStartDialog> with SingleTickerProviderStateMixin {
   late TabController _tabController;
   final _cashierNameController = TextEditingController(text: 'الكاشير المناوب');
   final _countedCashController = TextEditingController();
   final _varianceReasonController = TextEditingController();
   final _notesController = TextEditingController();
 
+  ShiftOpeningPreview? _preview;
   double _expectedCash = 0.0;
   double _countedCash = 0.0;
   bool _isLoading = true;
@@ -50,15 +54,18 @@ class _ShiftStartDialogState extends State<ShiftStartDialog> with SingleTickerPr
 
   Future<void> _loadInitialData() async {
     setState(() => _isLoading = true);
-    final calculated = await ShiftManagerService.calculateSystemDrawerBalance();
+    final loggedUser = ref.read(authNotifierProvider).user?.fullName;
+    final preview = await ShiftManagerService.getOpeningPreview(loggedInUserName: loggedUser);
     final workersList = await ShiftManagerService.getAvailableWorkers();
     final unclosed = await ShiftManagerService.getUnclosedShifts();
 
     if (mounted) {
       setState(() {
-        _expectedCash = calculated;
-        _countedCash = calculated;
-        _countedCashController.text = calculated.toStringAsFixed(0);
+        _preview = preview;
+        _expectedCash = preview.expectedCashInDrawer;
+        _countedCash = preview.expectedCashInDrawer;
+        _countedCashController.text = preview.expectedCashInDrawer.toStringAsFixed(0);
+        _cashierNameController.text = preview.defaultCashierName;
         _workers = workersList;
         _unclosedShifts = unclosed;
         _isLoading = false;
@@ -290,6 +297,68 @@ class _ShiftStartDialogState extends State<ShiftStartDialog> with SingleTickerPr
                     ),
                   ],
                 ),
+                if (_preview != null) ...[
+                  const SizedBox(height: 12),
+                  Container(
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFF0F172A),
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: const Color(0xFF38BDF8).withValues(alpha: 0.28)),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            const Icon(Icons.history_toggle_off_rounded, color: Color(0xFF38BDF8), size: 16),
+                            const SizedBox(width: 6),
+                            Text(
+                              _preview!.previousClosingTime != null
+                                  ? 'ملخص آخر يومية مغلقة (${DateFormat('yyyy-MM-dd • hh:mm a').format(_preview!.previousClosingTime!)})'
+                                  : 'رصيد الافتتاح الأول (لا توجد يومية مغلقة سابقة)',
+                              style: const TextStyle(color: Color(0xFF38BDF8), fontWeight: FontWeight.bold, fontSize: 12),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 8),
+                        Wrap(
+                          spacing: 14,
+                          runSpacing: 6,
+                          children: [
+                            Text(
+                              'نقد الدرج المرحَّل السابق: ${_preview!.previousClosingCash.toStringAsFixed(0)} ر.ي',
+                              style: const TextStyle(color: Color(0xFF34D399), fontWeight: FontWeight.bold, fontSize: 12.5),
+                            ),
+                            Text(
+                              'مبيعات اليومية السابقة: ${_preview!.previousClosingSales.toStringAsFixed(0)} ر.ي',
+                              style: const TextStyle(color: Colors.white70, fontSize: 12),
+                            ),
+                            Text(
+                              'صافي أرباحها: ${_preview!.previousClosingProfit.toStringAsFixed(0)} ر.ي',
+                              style: const TextStyle(color: Colors.amberAccent, fontSize: 12),
+                            ),
+                            if (_preview!.cashSalesSinceClosing > 0)
+                              Text(
+                                'مبيعات نقدية بعد الإغلاق: +${_preview!.cashSalesSinceClosing.toStringAsFixed(0)} ر.ي',
+                                style: const TextStyle(color: Color(0xFF38BDF8), fontSize: 12),
+                              ),
+                            if (_preview!.ownerInjections > 0)
+                              Text(
+                                'تغذية / رصيد افتتاحي: +${_preview!.ownerInjections.toStringAsFixed(0)} ر.ي',
+                                style: const TextStyle(color: Color(0xFFA78BFA), fontSize: 12),
+                              ),
+                            if (_preview!.cashOutSinceClosing > 0)
+                              Text(
+                                'مصروفات وسدادات لاحقة: -${_preview!.cashOutSinceClosing.toStringAsFixed(0)} ر.ي',
+                                style: const TextStyle(color: Colors.orangeAccent, fontSize: 12),
+                              ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
                 const SizedBox(height: 14),
                 Row(
                   children: [

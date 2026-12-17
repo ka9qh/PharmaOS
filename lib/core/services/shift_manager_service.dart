@@ -7,6 +7,7 @@ import 'package:drift/drift.dart' as drift;
 import '../di/service_locator.dart';
 import '../database/app_database.dart';
 import 'cloud_sync_service.dart';
+import 'app_refresh_bus.dart';
 
 class ShiftEmployeeAttendance {
   final int workerId;
@@ -163,6 +164,32 @@ class LiveShiftStats {
   double get cashSalesAmount => totalCashSales;
 }
 
+class ShiftOpeningPreview {
+  final double previousClosingCash;
+  final DateTime? previousClosingTime;
+  final double previousClosingSales;
+  final double previousClosingProfit;
+  final double cashSalesSinceClosing;
+  final double cashInOtherSinceClosing;
+  final double cashOutSinceClosing;
+  final double ownerInjections;
+  final double expectedCashInDrawer;
+  final String defaultCashierName;
+
+  const ShiftOpeningPreview({
+    required this.previousClosingCash,
+    this.previousClosingTime,
+    required this.previousClosingSales,
+    required this.previousClosingProfit,
+    required this.cashSalesSinceClosing,
+    required this.cashInOtherSinceClosing,
+    required this.cashOutSinceClosing,
+    required this.ownerInjections,
+    required this.expectedCashInDrawer,
+    required this.defaultCashierName,
+  });
+}
+
 class ShiftClosingResult {
   final double actualCountedCash;
   final double expectedCash;
@@ -241,7 +268,10 @@ class ShiftManagerService {
   }) async {
     try {
       final entries = await (db.select(db.journalEntries)
-            ..where((j) => j.source.equals('OwnerCapitalInjection')))
+            ..where((j) =>
+                j.source.equals('OwnerCapitalInjection') |
+                j.source.equals('OwnerCapitalReconciliation') |
+                j.source.equals('OpeningBalance')))
           .get();
       if (entries.isEmpty) return 0.0;
 
@@ -269,16 +299,21 @@ class ShiftManagerService {
     }
   }
 
-  /// حساب الرصيد المتوقع حالياً في الصندوق/الدرج (استناداً لآخر إغلاق مسجل + الحركات النقدية الفعلية بعده)
-  static Future<double> calculateSystemDrawerBalance() async {
+  /// جلب ملخص تفصيلي حقيقي لافتتاح اليومية (آخر إغلاق + نقد الدرج المرحّل + الحركات النقدية اللاحقة + اسم الكاشير الحقيقي)
+  static Future<ShiftOpeningPreview> getOpeningPreview({String? loggedInUserName}) async {
     try {
       final db = sl<AppDatabase>();
+      // الترتيب بـ id DESC يضمن جلب آخر إغلاق فعلي دائماً حتى لو تغيرت ساعة الجهاز سابقاً
       final lastClosing = await (db.select(db.dayClosings)
-            ..orderBy([(d) => drift.OrderingTerm.desc(d.createdAt)])
+            ..orderBy([(d) => drift.OrderingTerm.desc(d.id)])
             ..limit(1))
           .getSingleOrNull();
 
-      final DateTime? since = lastClosing?.createdAt;
+      final now = DateTime.now();
+      DateTime? since = lastClosing?.createdAt;
+      if (since != null && since.isAfter(now.add(const Duration(minutes: 2)))) {
+        since = DateTime(now.year, now.month, now.day);
+      }
       final double baseCash = lastClosing?.cashInDrawer ?? 0.0;
 
       bool inWindow(DateTime dt) => since == null || !dt.isBefore(since);
@@ -314,7 +349,6 @@ class ShiftManagerService {
           .toList();
       final totalVendorPayments = cashVendorList.fold<double>(0.0, (acc, v) => acc + v.amount);
 
-      // خصم المشتريات النقدية المباشرة (غير توريد المخزون التلقائي وبدون تكرار الدفعات اللاحقة)
       final purchases = await db.select(db.purchases).get();
       final directCashPurchases = purchases
           .where((p) =>
@@ -364,21 +398,48 @@ class ShiftManagerService {
 
       final ownerInjections = await _sumOwnerCapitalInjections(db, since: since);
 
-      final netDrawer = baseCash +
-          ownerInjections +
-          cashSales +
-          cashCustPayments +
-          totalCashVendorReturns +
-          totalCashLegacyVendorReturns -
-          totalExpenses -
-          totalVendorPayments -
-          totalDirectPurchases -
-          totalCashSaleReturns;
-      return netDrawer > 0 ? netDrawer : 0.0;
+      final otherCashIn = cashCustPayments + totalCashVendorReturns + totalCashLegacyVendorReturns;
+      final totalCashOut = totalExpenses + totalVendorPayments + totalDirectPurchases + totalCashSaleReturns;
+      final netDrawer = baseCash + ownerInjections + cashSales + otherCashIn - totalCashOut;
+
+      String cashierName = (loggedInUserName ?? '').trim();
+      if (cashierName.isEmpty) {
+        final users = await (db.select(db.users)..where((u) => u.isActive.equals(true))..limit(1)).get();
+        cashierName = users.isNotEmpty ? users.first.fullName : 'مدير الصيدلية';
+      }
+
+      return ShiftOpeningPreview(
+        previousClosingCash: baseCash,
+        previousClosingTime: lastClosing?.createdAt,
+        previousClosingSales: lastClosing?.totalSales ?? 0.0,
+        previousClosingProfit: lastClosing?.netProfit ?? 0.0,
+        cashSalesSinceClosing: cashSales,
+        cashInOtherSinceClosing: otherCashIn,
+        cashOutSinceClosing: totalCashOut,
+        ownerInjections: ownerInjections,
+        expectedCashInDrawer: netDrawer > 0 ? double.parse(netDrawer.toStringAsFixed(2)) : 0.0,
+        defaultCashierName: cashierName,
+      );
     } catch (e) {
-      debugPrint('Error calculating drawer balance: $e');
-      return 0.0;
+      debugPrint('Error building shift opening preview: $e');
+      return ShiftOpeningPreview(
+        previousClosingCash: 0.0,
+        previousClosingSales: 0.0,
+        previousClosingProfit: 0.0,
+        cashSalesSinceClosing: 0.0,
+        cashInOtherSinceClosing: 0.0,
+        cashOutSinceClosing: 0.0,
+        ownerInjections: 0.0,
+        expectedCashInDrawer: 0.0,
+        defaultCashierName: loggedInUserName?.trim().isNotEmpty == true ? loggedInUserName!.trim() : 'مدير الصيدلية',
+      );
     }
+  }
+
+  /// حساب الرصيد المتوقع حالياً في الصندوق/الدرج (استناداً لآخر إغلاق مسجل بـ id DESC + الحركات النقدية الفعلية بعده)
+  static Future<double> calculateSystemDrawerBalance() async {
+    final preview = await getOpeningPreview();
+    return preview.expectedCashInDrawer;
   }
 
   /// جلب قائمة الموظفين النشطين لتحديد الحضور
@@ -387,8 +448,19 @@ class ShiftManagerService {
       final db = sl<AppDatabase>();
       final workers = await (db.select(db.workers)..where((w) => w.isActive.equals(true))).get();
       if (workers.isEmpty) {
+        final users = await (db.select(db.users)..where((u) => u.isActive.equals(true))).get();
+        if (users.isNotEmpty) {
+          return users
+              .map((u) => ShiftEmployeeAttendance(
+                    workerId: u.id,
+                    workerName: u.fullName,
+                    role: u.role == 'owner' ? 'مدير الصيدلية' : (u.role == 'pharmacist' ? 'صيدلي' : 'كاشير'),
+                    isPresent: true,
+                  ))
+              .toList();
+        }
         return [
-          const ShiftEmployeeAttendance(workerId: 1, workerName: 'الصيدلي العام', role: 'صيدلي مسؤول', isPresent: true),
+          const ShiftEmployeeAttendance(workerId: 1, workerName: 'مدير الصيدلية', role: 'صيدلي مسؤول', isPresent: true),
         ];
       }
       return workers
@@ -494,7 +566,7 @@ class ShiftManagerService {
     DayClosingRow? lastClosing;
     if (shiftStartOverride == null && active == null) {
       lastClosing = await (db.select(db.dayClosings)
-            ..orderBy([(d) => drift.OrderingTerm.desc(d.createdAt)])
+            ..orderBy([(d) => drift.OrderingTerm.desc(d.id)])
             ..limit(1))
           .getSingleOrNull();
     }
@@ -746,8 +818,10 @@ class ShiftManagerService {
         costOfGoodsSold: realCogs,
         netProfit: realNetProfit,
         cashInDrawer: actualCountedCash,
+        createdAt: drift.Value(DateTime.now()),
       ),
     );
+    AppRefreshBus.notify('shift_close');
 
     // 3. إزالة الوردية من الورديات المفتوحة
     final prefs = await SharedPreferences.getInstance();

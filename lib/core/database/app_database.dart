@@ -642,6 +642,19 @@ class AppDatabase extends _$AppDatabase {
       } catch (_) {}
     }
 
+    // إصلاح تلقائي لأي سجلات إغلاق تحمل تاريخاً مستقبلياً خاطئاً (بسبب تغيير ساعة الجهاز سابقاً)
+    try {
+      final safeNow = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+      await customStatement(
+        'UPDATE day_closings SET created_at = period_start WHERE created_at > ? AND period_start <= ?;',
+        [safeNow + 300, safeNow],
+      );
+      await customStatement(
+        'UPDATE day_closings SET created_at = ? WHERE created_at > ?;',
+        [safeNow, safeNow + 300],
+      );
+    } catch (_) {}
+
     // زراعة العملات الافتراضية للسوق اليمني إذا لم تكن موجودة
     final nowTs = DateTime.now().millisecondsSinceEpoch ~/ 1000;
     final defaultCurrencies = [
