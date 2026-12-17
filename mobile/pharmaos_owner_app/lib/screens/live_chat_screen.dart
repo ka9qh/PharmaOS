@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart' hide TextDirection;
 import '../models/models.dart';
+import '../services/owner_ai_service.dart';
 import '../services/owner_api_service.dart';
 import '../theme/owner_theme.dart';
 
@@ -139,6 +140,38 @@ class _LiveChatScreenState extends State<LiveChatScreen> {
                                         m.messageText,
                                         style: TextStyle(fontSize: 13.5, color: textColor),
                                       ),
+                                      if (OwnerAiService.parseIncomingReminder(m) != null) ...[
+                                        const SizedBox(height: 8),
+                                        Builder(builder: (_) {
+                                          final task = OwnerAiService.parseIncomingReminder(m)!;
+                                          return Wrap(
+                                            spacing: 6,
+                                            runSpacing: 6,
+                                            children: [
+                                              ElevatedButton.icon(
+                                                style: ElevatedButton.styleFrom(
+                                                  backgroundColor: const Color(0xFF059669),
+                                                  foregroundColor: Colors.white,
+                                                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                                                  visualDensity: VisualDensity.compact,
+                                                ),
+                                                icon: const Icon(Icons.chat_rounded, size: 15),
+                                                label: const Text('إرسال واتساب الآن', style: TextStyle(fontSize: 11.5)),
+                                                onPressed: () => OwnerAiService.launchWhatsApp(phone: task.phone, body: task.body),
+                                              ),
+                                              OutlinedButton.icon(
+                                                style: OutlinedButton.styleFrom(
+                                                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                                                  visualDensity: VisualDensity.compact,
+                                                ),
+                                                icon: const Icon(Icons.sms_outlined, size: 15),
+                                                label: const Text('إرسال SMS', style: TextStyle(fontSize: 11.5)),
+                                                onPressed: () => OwnerAiService.launchSms(phone: task.phone, body: task.body),
+                                              ),
+                                            ],
+                                          );
+                                        }),
+                                      ],
                                       const SizedBox(height: 4),
                                       Text(
                                         DateFormat('HH:mm').format(m.createdAt),

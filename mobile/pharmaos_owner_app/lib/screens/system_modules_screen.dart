@@ -6,6 +6,8 @@ import '../services/catalog_db_service.dart';
 import '../services/owner_api_service.dart';
 import '../theme/owner_theme.dart';
 import 'live_chat_screen.dart';
+import 'owner_ai_assistant_screen.dart';
+import 'owner_messaging_center_screen.dart';
 import 'remote_backup_reports_screen.dart';
 import 'remote_purchases_screen.dart';
 import 'settings_tab.dart';
@@ -35,6 +37,20 @@ class _SystemModulesScreenState extends State<SystemModulesScreen> {
   Widget build(BuildContext context) {
     final s = _stats;
     final items = [
+      (
+        'المساعد الذكي (Gemini AI)',
+        'تحليل مبيعاتك والديون والبدائل الدوائية فوراً',
+        Icons.auto_awesome_rounded,
+        const Color(0xFF0F766E),
+        () => Navigator.push(context, MaterialPageRoute(builder: (_) => OwnerAiAssistantScreen(config: widget.config))),
+      ),
+      (
+        'مركز الرسائل (واتساب وSMS)',
+        'استلام تذكيرات النظام وإرسالها من هاتفك مباشرة',
+        Icons.mark_chat_unread_outlined,
+        const Color(0xFF059669),
+        () => Navigator.push(context, MaterialPageRoute(builder: (_) => OwnerMessagingCenterScreen(config: widget.config))),
+      ),
       (
         'الفروع والأجهزة المرتبطة',
         widget.config.licenseType == 'multi_branch'

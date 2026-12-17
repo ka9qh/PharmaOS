@@ -8,6 +8,8 @@ import '../services/owner_api_service.dart';
 import '../theme/owner_theme.dart';
 import '../widgets/scope_filter_bar.dart';
 import 'live_chat_screen.dart';
+import 'owner_ai_assistant_screen.dart';
+import 'owner_messaging_center_screen.dart';
 import 'tele_pharmacy_tab.dart';
 
 class DashboardTab extends StatefulWidget {
@@ -94,6 +96,24 @@ class _DashboardTabState extends State<DashboardTab> {
           ],
         ),
         actions: [
+          IconButton(
+            tooltip: 'المساعد الذكي (AI)',
+            onPressed: () {
+              Navigator.of(context).push(
+                MaterialPageRoute(builder: (_) => OwnerAiAssistantScreen(config: widget.config)),
+              );
+            },
+            icon: const Icon(Icons.auto_awesome_rounded, color: OwnerTheme.primaryTeal),
+          ),
+          IconButton(
+            tooltip: 'مركز الرسائل والواتساب وSMS',
+            onPressed: () {
+              Navigator.of(context).push(
+                MaterialPageRoute(builder: (_) => OwnerMessagingCenterScreen(config: widget.config)),
+              );
+            },
+            icon: const Icon(Icons.mark_chat_unread_outlined),
+          ),
           IconButton(
             tooltip: 'مزامنة فورية مع النظام',
             onPressed: _syncingNow ? null : _requestDesktopSync,
