@@ -440,7 +440,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                         ),
                         SizedBox(height: 4),
                         Text(
-                          'م/عباد السويدي',
+                          'م/عباد السويدي • م/محمد الصلوي',
                           style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16, color: Color(0xFF0F172A)),
                         ),
                         SizedBox(height: 4),

@@ -4,6 +4,7 @@
 // والخصومات، وحساب الباقي، وجدول البدائل التفاعلي المباشر، والطباعة الفورية.
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
@@ -52,6 +53,15 @@ class PosScreen extends ConsumerStatefulWidget {
 class _PosScreenState extends ConsumerState<PosScreen> {
   final _barcodeController = TextEditingController();
   final _barcodeFocusNode = FocusNode();
+  final _rapidQtyController = TextEditingController(text: '1');
+  final _rapidQtyFocusNode = FocusNode();
+  MedicineEntity? _rapidSelectedMed;
+  int _rapidSelectedStock = 0;
+  String _rapidUnitName = 'باكت';
+  int _rapidUnitMultiplier = 1;
+  double _rapidUnitPrice = 0.0;
+  List<({MedicineEntity med, int stock})> _rapidSuggestions = [];
+  Timer? _rapidSearchDebounce;
   final _discountController = TextEditingController(text: '0');
   final _amountReceivedController = TextEditingController();
   final _referenceNumberController = TextEditingController();
@@ -141,8 +151,11 @@ class _PosScreenState extends ConsumerState<PosScreen> {
   void dispose() {
     ShiftManagerService.activeShiftNotifier.removeListener(_onActiveShiftChanged);
     _clockSub?.cancel();
+    _rapidSearchDebounce?.cancel();
     _barcodeController.dispose();
     _barcodeFocusNode.dispose();
+    _rapidQtyController.dispose();
+    _rapidQtyFocusNode.dispose();
     _discountController.dispose();
     _amountReceivedController.dispose();
     _referenceNumberController.dispose();
@@ -200,9 +213,162 @@ class _PosScreenState extends ConsumerState<PosScreen> {
     }
   }
 
+  void _onRapidSearchChanged(String raw) {
+    _rapidSearchDebounce?.cancel();
+    final q = raw.trim();
+    if (q.length < 2) {
+      if (_rapidSuggestions.isNotEmpty) {
+        setState(() => _rapidSuggestions = []);
+      }
+      return;
+    }
+    _rapidSearchDebounce = Timer(const Duration(milliseconds: 140), () async {
+      try {
+        final meds = await sl<MedicinesRepository>().getAll(searchQuery: q);
+        final top = meds.take(7).toList();
+        final invRepo = sl<InventoryRepository>();
+        final enriched = <({MedicineEntity med, int stock})>[];
+        for (final m in top) {
+          final st = await invRepo.getAvailableQuantity(m.id);
+          enriched.add((med: m, stock: st));
+        }
+        if (mounted && _barcodeController.text.trim() == q) {
+          setState(() => _rapidSuggestions = enriched);
+        }
+      } catch (_) {}
+    });
+  }
+
+  Future<void> _selectForRapidEntry(MedicineEntity med, {int? knownStock}) async {
+    final stock = knownStock ?? await sl<InventoryRepository>().getAvailableQuantity(med.id);
+    final pricing = UnitConverter.resolvePricing(
+      medicineType: med.medicineType,
+      unit: med.unit,
+      purchasePrice: med.purchasePrice,
+      sellingPrice: med.sellingPrice,
+      qtyPerCarton: med.qtyPerCarton,
+      qtyPerPack: med.qtyPerPack,
+      qtyPerStrip: med.qtyPerStrip,
+      cartonPurchasePrice: med.cartonPurchasePrice,
+      cartonSellingPrice: med.cartonSellingPrice,
+      packPurchasePrice: med.packPurchasePrice,
+      packSellingPrice: med.packSellingPrice,
+      stripPurchasePrice: med.stripPurchasePrice,
+      stripSellingPrice: med.stripSellingPrice,
+    );
+
+    String unitName;
+    int multiplier;
+    double unitPrice;
+    if (med.medicineType == 1 && pricing.packSell != null && pricing.packSell! > 0) {
+      unitName = 'باكت';
+      multiplier = pricing.qtyPerPack * pricing.qtyPerStrip;
+      unitPrice = pricing.packSell!;
+    } else if (med.medicineType == 2 && pricing.packSell != null && pricing.packSell! > 0) {
+      unitName = 'باكت';
+      multiplier = pricing.qtyPerPack;
+      unitPrice = pricing.packSell!;
+    } else {
+      unitName = pricing.effectiveUnitName;
+      multiplier = 1;
+      unitPrice = pricing.unitSell;
+    }
+
+    if (!mounted) return;
+    setState(() {
+      _rapidSelectedMed = med;
+      _rapidSelectedStock = stock;
+      _rapidUnitName = unitName;
+      _rapidUnitMultiplier = multiplier;
+      _rapidUnitPrice = unitPrice;
+      _rapidSuggestions = [];
+      _barcodeController.text = med.nameAr;
+      _rapidQtyController.text = '1';
+      _rapidQtyController.selection = TextSelection(
+        baseOffset: 0,
+        extentOffset: _rapidQtyController.text.length,
+      );
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) {
+        _rapidQtyFocusNode.requestFocus();
+        _rapidQtyController.selection = TextSelection(
+          baseOffset: 0,
+          extentOffset: _rapidQtyController.text.length,
+        );
+      }
+    });
+  }
+
+  void _setRapidUnit(String uName, int mult, double price) {
+    setState(() {
+      _rapidUnitName = uName;
+      _rapidUnitMultiplier = mult;
+      _rapidUnitPrice = price;
+    });
+    _rapidQtyFocusNode.requestFocus();
+    _rapidQtyController.selection = TextSelection(
+      baseOffset: 0,
+      extentOffset: _rapidQtyController.text.length,
+    );
+  }
+
+  void _commitRapidEntry() {
+    final med = _rapidSelectedMed;
+    if (med == null) return;
+    final qty = int.tryParse(_rapidQtyController.text.trim()) ?? 1;
+    if (qty <= 0) {
+      _rapidQtyFocusNode.requestFocus();
+      return;
+    }
+    ref.read(posNotifierProvider.notifier).addMedicineWithQuantity(
+          med,
+          qty,
+          _rapidUnitName,
+          _rapidUnitMultiplier,
+          _rapidUnitPrice,
+        );
+    setState(() {
+      _rapidSelectedMed = null;
+      _rapidSuggestions = [];
+      _barcodeController.clear();
+      _rapidQtyController.text = '1';
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _barcodeFocusNode.requestFocus();
+    });
+  }
+
+  void _cancelRapidEntry() {
+    setState(() {
+      _rapidSelectedMed = null;
+      _rapidSuggestions = [];
+      _barcodeController.clear();
+      _rapidQtyController.text = '1';
+    });
+    _barcodeFocusNode.requestFocus();
+  }
+
+  Future<void> _openSmartAlternativesForMedicine(MedicineEntity med) async {
+    final chosen = await SmartAlternativesDialog.show(
+      context,
+      targetMedicine: med,
+    );
+    if (chosen != null && mounted) {
+      await _selectForRapidEntry(chosen);
+    }
+  }
+
   Future<void> _submitBarcode(String value) async {
     final barcode = value.trim();
     if (barcode.isEmpty) return;
+
+    // إذا كان هناك اقتراحات ظاهرة، نختار الأول مباشرة بسرعة فائقة
+    if (_rapidSuggestions.isNotEmpty) {
+      final exact = _rapidSuggestions.where((s) => s.med.barcode == barcode).firstOrNull ?? _rapidSuggestions.first;
+      await _selectForRapidEntry(exact.med, knownStock: exact.stock);
+      return;
+    }
 
     // البحث الفوري المباشر عبر فهرس الباركود أولاً (مطابقة دقيقة لباركود الشركة)
     MedicineEntity? medicine = await sl<MedicinesRepository>().getByBarcode(barcode);
@@ -222,34 +388,14 @@ class _PosScreenState extends ConsumerState<PosScreen> {
       );
 
       if (boundMedicine != null && mounted) {
-        await showManualAddToCartDialog(
-          context,
-          initialMedicine: boundMedicine,
-          onAdd: (med, qty, unitName, multiplier, unitPrice) {
-            ref.read(posNotifierProvider.notifier).addMedicineWithQuantity(med, qty, unitName, multiplier, unitPrice);
-            _barcodeFocusNode.requestFocus();
-          },
-        );
+        await _selectForRapidEntry(boundMedicine);
       } else {
         _barcodeFocusNode.requestFocus();
       }
       return;
     }
 
-    _barcodeController.clear();
-
-    if (mounted) {
-      await showManualAddToCartDialog(
-        context,
-        initialMedicine: medicine,
-        onAdd: (med, qty, unitName, multiplier, unitPrice) {
-          ref.read(posNotifierProvider.notifier).addMedicineWithQuantity(med, qty, unitName, multiplier, unitPrice);
-          _barcodeFocusNode.requestFocus();
-        },
-      );
-    } else {
-      _barcodeFocusNode.requestFocus();
-    }
+    await _selectForRapidEntry(medicine);
   }
 
   void _showAddNewCustomerDialog() {
@@ -759,7 +905,23 @@ class _PosScreenState extends ConsumerState<PosScreen> {
 
     return Directionality(
       textDirection: TextDirection.rtl,
-      child: Scaffold(
+      child: CallbackShortcuts(
+        bindings: <ShortcutActivator, VoidCallback>{
+          const SingleActivator(LogicalKeyboardKey.f2): () {
+            _barcodeFocusNode.requestFocus();
+            _barcodeController.selection = TextSelection(
+              baseOffset: 0,
+              extentOffset: _barcodeController.text.length,
+            );
+          },
+          const SingleActivator(LogicalKeyboardKey.f9): () {
+            if (!state.isProcessing && state.items.isNotEmpty) {
+              _checkout();
+            }
+          },
+          const SingleActivator(LogicalKeyboardKey.escape): _cancelRapidEntry,
+        },
+        child: Scaffold(
         backgroundColor: const Color(0xFFF1F5F9),
         appBar: AppBar(
           leading: IconButton(
@@ -1032,41 +1194,188 @@ class _PosScreenState extends ConsumerState<PosScreen> {
             ),
             const Divider(height: 1, color: Color(0xFFE2E8F0)),
 
-            // شريط إدخال الباركود والبحث
+            // شريط الإدخال السريع الفوري (Keyboard/Enter-First Auto-Focus + اختصارات F2/F9/Esc)
             Container(
               color: Colors.white,
               padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-              child: Row(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  Expanded(
-                    child: TextField(
-                      controller: _barcodeController,
-                      focusNode: _barcodeFocusNode,
-                      autofocus: true,
-                      decoration: InputDecoration(
-                        prefixIcon: const Icon(Icons.qr_code_scanner, color: Colors.blue),
-                        hintText: 'امسح الباركود أو أدخله يدويًا ثم اضغط Enter...',
-                        border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
-                        filled: true,
-                        fillColor: const Color(0xFFF8FAFC),
-                        isDense: true,
-                        contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                  Row(
+                    children: [
+                      Expanded(
+                        flex: 4,
+                        child: TextField(
+                          controller: _barcodeController,
+                          focusNode: _barcodeFocusNode,
+                          autofocus: true,
+                          decoration: InputDecoration(
+                            prefixIcon: const Icon(Icons.qr_code_scanner, color: Colors.blue),
+                            hintText: 'ابحث باسم الدواء أو امسح الباركود ثم Enter... (F2 بحث • F9 حفظ الفاتورة • Esc إلغاء)',
+                            border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+                            filled: true,
+                            fillColor: const Color(0xFFF8FAFC),
+                            isDense: true,
+                            contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                          ),
+                          onChanged: _onRapidSearchChanged,
+                          onSubmitted: _submitBarcode,
+                        ),
                       ),
-                      onSubmitted: _submitBarcode,
-                    ),
+                      if (_rapidSelectedMed != null) ...[
+                        const SizedBox(width: 8),
+                        // اختيار الوحدة السريع (باكت / شريط / حبة)
+                        Builder(builder: (_) {
+                          final m = _rapidSelectedMed!;
+                          final pr = UnitConverter.resolvePricing(
+                            medicineType: m.medicineType,
+                            unit: m.unit,
+                            purchasePrice: m.purchasePrice,
+                            sellingPrice: m.sellingPrice,
+                            qtyPerCarton: m.qtyPerCarton,
+                            qtyPerPack: m.qtyPerPack,
+                            qtyPerStrip: m.qtyPerStrip,
+                            cartonPurchasePrice: m.cartonPurchasePrice,
+                            cartonSellingPrice: m.cartonSellingPrice,
+                            packPurchasePrice: m.packPurchasePrice,
+                            packSellingPrice: m.packSellingPrice,
+                            stripPurchasePrice: m.stripPurchasePrice,
+                            stripSellingPrice: m.stripSellingPrice,
+                          );
+                          final unitChoices = <({String name, int mult, double price})>[];
+                          if (m.medicineType == 1) {
+                            unitChoices.add((name: 'باكت', mult: pr.qtyPerPack * pr.qtyPerStrip, price: pr.packSell ?? pr.unitSell));
+                            unitChoices.add((name: 'شريط', mult: pr.qtyPerStrip, price: pr.stripSell ?? pr.unitSell));
+                            unitChoices.add((name: 'حبة', mult: 1, price: pr.unitSell));
+                          } else if (m.medicineType == 2) {
+                            unitChoices.add((name: 'باكت', mult: pr.qtyPerPack, price: pr.packSell ?? pr.unitSell));
+                            unitChoices.add((name: 'إبرة', mult: 1, price: pr.unitSell));
+                          } else {
+                            unitChoices.add((name: pr.effectiveUnitName, mult: 1, price: pr.unitSell));
+                          }
+                          return Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: unitChoices.map((u) {
+                              final sel = _rapidUnitName == u.name;
+                              return Padding(
+                                padding: const EdgeInsets.only(left: 4),
+                                child: ChoiceChip(
+                                  label: Text('${u.name} (${u.price.toStringAsFixed(0)})', style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.bold)),
+                                  selected: sel,
+                                  selectedColor: const Color(0xFF0EA5E9),
+                                  labelStyle: TextStyle(color: sel ? Colors.white : Colors.black87),
+                                  visualDensity: VisualDensity.compact,
+                                  onSelected: (_) => _setRapidUnit(u.name, u.mult, u.price),
+                                ),
+                              );
+                            }).toList(),
+                          );
+                        }),
+                        const SizedBox(width: 6),
+                        SizedBox(
+                          width: 90,
+                          child: TextField(
+                            controller: _rapidQtyController,
+                            focusNode: _rapidQtyFocusNode,
+                            keyboardType: TextInputType.number,
+                            textAlign: TextAlign.center,
+                            style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
+                            decoration: InputDecoration(
+                              labelText: 'الكمية',
+                              border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+                              isDense: true,
+                              contentPadding: const EdgeInsets.symmetric(horizontal: 8, vertical: 10),
+                            ),
+                            onSubmitted: (_) => _commitRapidEntry(),
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        FilledButton.icon(
+                          style: FilledButton.styleFrom(
+                            backgroundColor: const Color(0xFF059669),
+                            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+                          ),
+                          icon: const Icon(Icons.check, size: 18),
+                          label: const Text('تم (Enter)', style: TextStyle(fontWeight: FontWeight.bold)),
+                          onPressed: _commitRapidEntry,
+                        ),
+                        if (_rapidSelectedStock <= 0) ...[
+                          const SizedBox(width: 6),
+                          FilledButton.tonalIcon(
+                            style: FilledButton.styleFrom(
+                              backgroundColor: Colors.orange.shade100,
+                              foregroundColor: Colors.deepOrange.shade900,
+                            ),
+                            icon: const Icon(Icons.swap_horiz_rounded, size: 18),
+                            label: const Text('عرض البدائل المتوفرة', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12)),
+                            onPressed: () => _openSmartAlternativesForMedicine(_rapidSelectedMed!),
+                          ),
+                        ],
+                      ],
+                      const SizedBox(width: 8),
+                      IconButton.filledTonal(
+                        icon: const Icon(Icons.delete_outline_rounded),
+                        style: IconButton.styleFrom(
+                          foregroundColor: state.items.isNotEmpty ? Colors.red.shade700 : Colors.grey.shade600,
+                          backgroundColor: state.items.isNotEmpty ? Colors.red.shade50 : null,
+                        ),
+                        tooltip: 'إفراغ السلة',
+                        onPressed: state.items.isNotEmpty
+                            ? () => ref.read(posNotifierProvider.notifier).clearCart()
+                            : null,
+                      ),
+                    ],
                   ),
-                  const SizedBox(width: 8),
-                  IconButton.filledTonal(
-                    icon: const Icon(Icons.delete_outline_rounded),
-                    style: IconButton.styleFrom(
-                      foregroundColor: state.items.isNotEmpty ? Colors.red.shade700 : Colors.grey.shade600,
-                      backgroundColor: state.items.isNotEmpty ? Colors.red.shade50 : null,
+                  if (_rapidSuggestions.isNotEmpty)
+                    Container(
+                      margin: const EdgeInsets.only(top: 6),
+                      constraints: const BoxConstraints(maxHeight: 220),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFF8FAFC),
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(color: Colors.blue.shade200),
+                      ),
+                      child: ListView.separated(
+                        shrinkWrap: true,
+                        itemCount: _rapidSuggestions.length,
+                        separatorBuilder: (_, __) => const Divider(height: 1),
+                        itemBuilder: (_, idx) {
+                          final entry = _rapidSuggestions[idx];
+                          final m = entry.med;
+                          final stockText = UnitConverter.formatQuantity(
+                            totalPills: entry.stock,
+                            qtyPerCarton: m.qtyPerCarton,
+                            qtyPerPack: m.qtyPerPack,
+                            qtyPerStrip: m.qtyPerStrip,
+                            medicineType: m.medicineType,
+                          );
+                          return ListTile(
+                            dense: true,
+                            onTap: () => _selectForRapidEntry(m, knownStock: entry.stock),
+                            leading: Icon(
+                              entry.stock > 0 ? Icons.medication_rounded : Icons.warning_amber_rounded,
+                              color: entry.stock > 0 ? Colors.teal : Colors.orange.shade800,
+                              size: 20,
+                            ),
+                            title: Text(m.nameAr, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
+                            subtitle: Text(
+                              '${m.nameScientific ?? m.nameEn ?? ''} • الرصيد: $stockText',
+                              style: TextStyle(fontSize: 11, color: entry.stock > 0 ? Colors.blueGrey : Colors.red.shade700),
+                            ),
+                            trailing: entry.stock <= 0
+                                ? TextButton.icon(
+                                    icon: const Icon(Icons.swap_horiz, size: 16, color: Colors.deepOrange),
+                                    label: const Text('عرض البدائل المتوفرة', style: TextStyle(fontSize: 11, color: Colors.deepOrange, fontWeight: FontWeight.bold)),
+                                    onPressed: () => _openSmartAlternativesForMedicine(m),
+                                  )
+                                : Text(
+                                    '${(m.packSellingPrice ?? m.sellingPrice).toStringAsFixed(0)} ر.ي',
+                                    style: const TextStyle(fontWeight: FontWeight.bold, color: Color(0xFF059669)),
+                                  ),
+                          );
+                        },
+                      ),
                     ),
-                    tooltip: 'إفراغ السلة',
-                    onPressed: state.items.isNotEmpty
-                        ? () => ref.read(posNotifierProvider.notifier).clearCart()
-                        : null,
-                  ),
                 ],
               ),
             ),
@@ -1255,6 +1564,7 @@ class _PosScreenState extends ConsumerState<PosScreen> {
             );
           },
         ),
+      ),
       ),
     );
   }

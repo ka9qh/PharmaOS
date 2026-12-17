@@ -135,7 +135,7 @@ class AppDatabase extends _$AppDatabase {
   AppDatabase.forTesting(QueryExecutor executor) : super(executor);
 
   @override
-  int get schemaVersion => 18;
+  int get schemaVersion => 19;
 
   @override
   Future<void> _safeAddColumn(Migrator m, TableInfo table, GeneratedColumn col) async {
@@ -157,10 +157,12 @@ class AppDatabase extends _$AppDatabase {
           await _createPerformanceIndexes();
           await _createPermissionsTable();
           await _createPackagingTable();
+          await _createErpUpgradeTables();
         },
         beforeOpen: (OpeningDetails details) async {
           // علاج ذاتي وتلقائي لأي نقص في الأعمدة أو الجداول في قواعد البيانات الحالية
           await _selfHealSchema();
+          await _createErpUpgradeTables();
           await _createPerformanceIndexes();
         },
         onUpgrade: (Migrator m, int from, int to) async {
@@ -277,6 +279,9 @@ class AppDatabase extends _$AppDatabase {
             await _safeAddColumn(m, medicines, medicines.packSellingPrice);
             await _safeAddColumn(m, medicines, medicines.medicineType);
           }
+          if (from < 19) {
+            await _createErpUpgradeTables();
+          }
         },
       );
 
@@ -367,6 +372,19 @@ class AppDatabase extends _$AppDatabase {
 
       // Batches
       "ALTER TABLE batches ADD COLUMN warehouse_id INTEGER;",
+
+      // ERP v19 columns (Multi-Currency, Bonus, Smart Pricing, Reference Invoice)
+      "ALTER TABLE purchases ADD COLUMN currency_code TEXT DEFAULT 'YER_OLD';",
+      "ALTER TABLE purchases ADD COLUMN exchange_rate REAL DEFAULT 1.0;",
+      "ALTER TABLE purchases ADD COLUMN reference_invoice_id INTEGER;",
+      "ALTER TABLE purchases ADD COLUMN doc_type TEXT DEFAULT 'purchase';",
+      "ALTER TABLE purchases ADD COLUMN archived_image_path TEXT;",
+      "ALTER TABLE purchase_items ADD COLUMN bonus_qty INTEGER DEFAULT 0;",
+      "ALTER TABLE purchase_items ADD COLUMN discount_pct REAL DEFAULT 0.0;",
+      "ALTER TABLE purchase_items ADD COLUMN selling_price REAL DEFAULT 0.0;",
+      "ALTER TABLE purchase_items ADD COLUMN profit_margin_pct REAL DEFAULT 0.0;",
+      "ALTER TABLE returns ADD COLUMN reference_invoice_id INTEGER;",
+      "ALTER TABLE returns ADD COLUMN doc_type TEXT DEFAULT 'return';",
     ];
 
     for (final q in queries) {
@@ -442,6 +460,168 @@ class AppDatabase extends _$AppDatabase {
   /// الوحدات. راجع core/services/medicine_packaging_service.dart. جدول منفصل
   /// عمدًا (وليس أعمدة إضافية على medicines) لتفادي الحاجة لإعادة توليد
   /// app_database.g.dart في هذه الدفعة أيضًا - نفس منطق user_permissions.
+
+  /// إنشاء جداول ترقية ERP (schemaVersion 19) عبر Raw SQL الآمن دون كسر ملفات Drift المولدة
+  Future<void> _createErpUpgradeTables() async {
+    final statements = <String>[
+      '''CREATE TABLE IF NOT EXISTS stocktake_sessions (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        type TEXT NOT NULL DEFAULT 'opening',
+        status TEXT NOT NULL DEFAULT 'draft',
+        total_cost_value REAL NOT NULL DEFAULT 0.0,
+        notes TEXT,
+        created_at INTEGER NOT NULL,
+        approved_at INTEGER,
+        created_by INTEGER
+      );''',
+      '''CREATE TABLE IF NOT EXISTS stocktake_items (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        session_id INTEGER NOT NULL,
+        medicine_id INTEGER NOT NULL,
+        system_qty INTEGER NOT NULL DEFAULT 0,
+        actual_qty INTEGER NOT NULL DEFAULT 0,
+        unit_cost REAL NOT NULL DEFAULT 0.0,
+        selling_price REAL NOT NULL DEFAULT 0.0,
+        profit_margin_pct REAL NOT NULL DEFAULT 20.0,
+        expiry_date TEXT,
+        batch_no TEXT,
+        category_section TEXT,
+        diff_qty INTEGER NOT NULL DEFAULT 0,
+        line_total REAL NOT NULL DEFAULT 0.0,
+        FOREIGN KEY (session_id) REFERENCES stocktake_sessions(id) ON DELETE CASCADE
+      );''',
+      '''CREATE TABLE IF NOT EXISTS legacy_balances (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        party_type TEXT NOT NULL,
+        party_id INTEGER NOT NULL,
+        party_name TEXT NOT NULL DEFAULT '',
+        invoice_number TEXT,
+        direction TEXT NOT NULL,
+        amount REAL NOT NULL DEFAULT 0.0,
+        currency_code TEXT NOT NULL DEFAULT 'YER_OLD',
+        exchange_rate REAL NOT NULL DEFAULT 1.0,
+        base_amount REAL NOT NULL DEFAULT 0.0,
+        doc_date TEXT NOT NULL,
+        doc_type TEXT NOT NULL DEFAULT 'opening_balance',
+        reference_no TEXT,
+        notes TEXT,
+        is_posted_to_opening INTEGER NOT NULL DEFAULT 0,
+        created_at INTEGER NOT NULL
+      );''',
+      '''CREATE TABLE IF NOT EXISTS owner_capital_entries (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        entry_type TEXT NOT NULL,
+        inventory_total REAL NOT NULL DEFAULT 0.0,
+        receivables_total REAL NOT NULL DEFAULT 0.0,
+        payables_total REAL NOT NULL DEFAULT 0.0,
+        opening_cash REAL NOT NULL DEFAULT 0.0,
+        net_capital REAL NOT NULL DEFAULT 0.0,
+        currency_code TEXT NOT NULL DEFAULT 'YER_OLD',
+        notes TEXT,
+        created_at INTEGER NOT NULL,
+        created_by INTEGER
+      );''',
+      '''CREATE TABLE IF NOT EXISTS messages_log (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        party_type TEXT NOT NULL,
+        party_id INTEGER,
+        party_name TEXT NOT NULL DEFAULT '',
+        phone TEXT NOT NULL DEFAULT '',
+        channel TEXT NOT NULL DEFAULT 'whatsapp',
+        template_name TEXT NOT NULL DEFAULT '',
+        body TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'sent',
+        sent_at INTEGER NOT NULL
+      );''',
+      '''CREATE TABLE IF NOT EXISTS exchange_rates (
+        code TEXT PRIMARY KEY,
+        name_ar TEXT NOT NULL,
+        symbol TEXT NOT NULL,
+        rate_to_base REAL NOT NULL DEFAULT 1.0,
+        is_base INTEGER NOT NULL DEFAULT 0,
+        updated_at INTEGER NOT NULL
+      );''',
+      '''CREATE TABLE IF NOT EXISTS archived_documents (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        doc_type TEXT NOT NULL,
+        party_type TEXT,
+        party_id INTEGER,
+        party_name TEXT,
+        reference_id INTEGER,
+        reference_number TEXT,
+        file_path TEXT NOT NULL,
+        ai_summary TEXT,
+        created_at INTEGER NOT NULL
+      );''',
+      '''CREATE TABLE IF NOT EXISTS fixed_assets (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT NOT NULL,
+        category TEXT NOT NULL DEFAULT 'تجهيزات',
+        purchase_cost REAL NOT NULL DEFAULT 0.0,
+        current_value REAL NOT NULL DEFAULT 0.0,
+        purchase_date TEXT,
+        notes TEXT,
+        is_active INTEGER NOT NULL DEFAULT 1,
+        created_at INTEGER NOT NULL
+      );''',
+      '''CREATE TABLE IF NOT EXISTS cheques (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        cheque_number TEXT NOT NULL,
+        bank_name TEXT NOT NULL DEFAULT '',
+        party_type TEXT NOT NULL DEFAULT 'supplier',
+        party_id INTEGER,
+        party_name TEXT NOT NULL DEFAULT '',
+        direction TEXT NOT NULL DEFAULT 'outgoing',
+        amount REAL NOT NULL DEFAULT 0.0,
+        currency_code TEXT NOT NULL DEFAULT 'YER_OLD',
+        due_date TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'pending',
+        notes TEXT,
+        created_at INTEGER NOT NULL
+      );''',
+      '''CREATE TABLE IF NOT EXISTS quotations (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        quotation_number TEXT NOT NULL,
+        customer_id INTEGER,
+        customer_name TEXT NOT NULL DEFAULT '',
+        total_amount REAL NOT NULL DEFAULT 0.0,
+        currency_code TEXT NOT NULL DEFAULT 'YER_OLD',
+        status TEXT NOT NULL DEFAULT 'draft',
+        items_json TEXT NOT NULL DEFAULT '[]',
+        notes TEXT,
+        created_at INTEGER NOT NULL
+      );''',
+      'CREATE INDEX IF NOT EXISTS idx_stocktake_items_session ON stocktake_items(session_id);',
+      'CREATE INDEX IF NOT EXISTS idx_legacy_balances_party ON legacy_balances(party_type, party_id);',
+      'CREATE INDEX IF NOT EXISTS idx_messages_log_party ON messages_log(party_type, party_id);',
+      'CREATE INDEX IF NOT EXISTS idx_archived_docs_party ON archived_documents(party_type, party_id);',
+    ];
+
+    for (final sql in statements) {
+      try {
+        await customStatement(sql);
+      } catch (_) {}
+    }
+
+    // زراعة العملات الافتراضية للسوق اليمني إذا لم تكن موجودة
+    final nowTs = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    final defaultCurrencies = [
+      ("YER_OLD", "ريال يمني قديم", "ر.ي", 1.0, 1),
+      ("YER_NEW", "ريال يمني جديد", "ر.ي.ج", 1.0, 0),
+      ("SAR", "ريال سعودي", "ر.س", 140.0, 0),
+      ("USD", "دولار أمريكي", "\$", 530.0, 0),
+    ];
+    for (final c in defaultCurrencies) {
+      try {
+        await customStatement(
+          'INSERT OR IGNORE INTO exchange_rates (code, name_ar, symbol, rate_to_base, is_base, updated_at) '
+          'VALUES (?, ?, ?, ?, ?, ?);',
+          [c.$1, c.$2, c.$3, c.$4, c.$5, nowTs],
+        );
+      } catch (_) {}
+    }
+  }
+
   Future<void> _createPackagingTable() async {
     await customStatement('''
       CREATE TABLE IF NOT EXISTS medicine_packaging (

@@ -131,6 +131,10 @@ import '../../features/cash_register/data/repositories/cash_register_repository_
 import '../../features/cash_register/domain/repositories/cash_register_repository.dart';
 import '../../features/backup/data/repositories/backup_repository_impl.dart';
 import '../../features/backup/domain/repositories/backup_repository.dart';
+import '../../features/stocktake/data/stocktake_repository.dart';
+import '../../features/opening_balances/data/opening_balances_repository.dart';
+import '../../features/ai_scanner/data/ai_document_scanner_service.dart';
+import '../../features/messaging/data/messaging_service.dart';
 
 final GetIt sl = GetIt.instance;
 
@@ -454,6 +458,20 @@ Future<void> setupServiceLocator() async {
   // ---------------- Feature: General Ledger ----------------
   sl.registerLazySingleton<GeneralLedgerRepository>(
     () => GeneralLedgerRepositoryImpl(sl<AppDatabase>()),
+  );
+
+  // ---------------- ERP Upgrade Modules (Stocktake, Opening Balances, AI Scanner, Messaging) ----------------
+  sl.registerLazySingleton<StocktakeRepository>(
+    () => StocktakeRepository(sl<AppDatabase>()),
+  );
+  sl.registerLazySingleton<OpeningBalancesRepository>(
+    () => OpeningBalancesRepository(sl<AppDatabase>(), sl<GeneralLedgerRepository>()),
+  );
+  sl.registerLazySingleton<AiDocumentScannerService>(
+    () => AiDocumentScannerService(sl<AppDatabase>()),
+  );
+  sl.registerLazySingleton<MessagingService>(
+    () => MessagingService(sl<AppDatabase>()),
   );
 
   // ---------------- Core: Seeder ----------------

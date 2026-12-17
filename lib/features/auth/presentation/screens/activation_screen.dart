@@ -266,7 +266,7 @@ class _ActivationScreenState extends State<ActivationScreen> {
                   ),
                   const SizedBox(height: 16),
                   const Text(
-                    'للدعم الفني والتفعيل: م/عباد السويدي  +967776065503',
+                    'للدعم الفني والتفعيل: م/عباد السويدي • م/محمد الصلوي  +967776065503',
                     textAlign: TextAlign.center,
                     style: TextStyle(color: Colors.grey, fontSize: 12),
                   ),

@@ -117,7 +117,7 @@ class _LicensingScreenState extends ConsumerState<LicensingScreen> {
         bottomNavigationBar: const Padding(
           padding: EdgeInsets.all(16.0),
           child: Text(
-            'جميع الحقوق محفوظة © م/عباد السويدي\nللتواصل: +967776065503',
+            'جميع الحقوق محفوظة © م/عباد السويدي • م/محمد الصلوي\nللتواصل: +967776065503',
             textAlign: TextAlign.center,
             style: TextStyle(color: Colors.grey, fontSize: 12),
           ),

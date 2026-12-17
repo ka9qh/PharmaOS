@@ -11,6 +11,7 @@ import '../widgets/google_drive_oauth_dialog.dart';
 import '../../../../core/services/cloud_backup_service.dart';
 import '../../../../core/services/google_drive_service.dart';
 import '../../../../core/services/multi_destination_backup_service.dart';
+import '../../../../core/security/role_guard.dart';
 
 class BackupScreen extends ConsumerStatefulWidget {
   const BackupScreen({super.key});
@@ -226,6 +227,15 @@ class _BackupScreenState extends ConsumerState<BackupScreen> {
         );
       }
     }
+  }
+
+  void _requestRestoreWithPermission() {
+    RoleGuard.checkPermission(
+      context: context,
+      ref: ref,
+      permission: AppPermission.restoreBackup,
+      onGranted: _showRestoreDialog,
+    );
   }
 
   void _showRestoreDialog() {
@@ -540,7 +550,7 @@ class _BackupScreenState extends ConsumerState<BackupScreen> {
                     padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
                     shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
                   ),
-                  onPressed: _showRestoreDialog,
+                  onPressed: _requestRestoreWithPermission,
                 ),
               ],
             ),
@@ -677,7 +687,7 @@ class _BackupScreenState extends ConsumerState<BackupScreen> {
                     padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
                     shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
                   ),
-                  onPressed: _showRestoreDialog,
+                  onPressed: _requestRestoreWithPermission,
                 ),
                 TextButton.icon(
                   icon: const Icon(Icons.link_off, color: Colors.redAccent, size: 18),

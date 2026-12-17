@@ -54,6 +54,17 @@ import '../features/prescriptions/presentation/screens/prescriptions_screen.dart
 import '../features/prescriptions/presentation/screens/tele_consultation_dialog.dart';
 import '../features/owner_app/presentation/screens/owner_portal_screen.dart';
 import '../features/inventory/presentation/screens/inventory_reconciliation_screen.dart';
+import '../core/di/service_locator.dart';
+import '../core/services/shift_manager_service.dart';
+import '../features/opening_balances/data/opening_balances_repository.dart';
+import '../features/stocktake/presentation/screens/stocktake_screen.dart';
+import '../features/opening_balances/presentation/screens/legacy_balances_screen.dart';
+import '../features/opening_balances/presentation/screens/capital_reconciliation_screen.dart';
+import '../features/opening_balances/presentation/screens/exchange_rates_screen.dart';
+import '../features/ai_scanner/presentation/screens/ai_document_review_screen.dart';
+import '../features/messaging/presentation/screens/messaging_center_screen.dart';
+import '../features/reports/presentation/screens/erp_reports_hub_screen.dart';
+import '../features/erp_modules/presentation/screens/erp_advanced_modules_screen.dart';
 
 class DashboardScreen extends ConsumerWidget {
   const DashboardScreen({super.key});
@@ -266,7 +277,59 @@ class DashboardScreen extends ConsumerWidget {
                     ),
                   ],
                 ),
+                const SizedBox(height: 12),
+                // ---------------- فصل الصندوق النقدي عن ضمار المحل (رأس المال) ----------------
+                _CashAndOwnerCapitalRow(
+                  onOpenCash: () => _navigate(context, const DailyClosingScreen()),
+                  onOpenCapital: () => _navigate(context, const CapitalReconciliationScreen()),
+                ),
                 const SizedBox(height: 24),
+
+                // ---------------- الجرد السريع، ضمار المحل، والذكاء الاصطناعي (ERP) ----------------
+                const DashboardSectionHeader(title: 'الجرد السريع، الأرصدة القديمة، الذكاء الاصطناعي، والتقارير المتقدمة (ERP)'),
+                Wrap(children: [
+                  DashboardNavButton(
+                    icon: Icons.inventory_rounded,
+                    label: 'الجرد الافتتاحي والسنوي السريع',
+                    onTap: () => _navigate(context, const StocktakeScreen()),
+                  ),
+                  DashboardNavButton(
+                    icon: Icons.history_rounded,
+                    label: 'الديون القديمة والأرصدة الافتتاحية',
+                    onTap: () => _navigate(context, const LegacyBalancesScreen()),
+                  ),
+                  DashboardNavButton(
+                    icon: Icons.account_balance_rounded,
+                    label: 'مطابقة الجرد وضمار المحل',
+                    onTap: () => _navigate(context, const CapitalReconciliationScreen()),
+                  ),
+                  DashboardNavButton(
+                    icon: Icons.document_scanner_rounded,
+                    label: 'قارئ الفواتير والكشوفات (AI)',
+                    onTap: () => _navigate(context, const AiDocumentReviewScreen()),
+                  ),
+                  DashboardNavButton(
+                    icon: Icons.assessment_rounded,
+                    label: 'حزمة التقارير الشاملة (ERP)',
+                    onTap: () => _navigate(context, const ErpReportsHubScreen()),
+                  ),
+                  DashboardNavButton(
+                    icon: Icons.currency_exchange_rounded,
+                    label: 'أسعار الصرف وتعدد العملات',
+                    onTap: () => _navigate(context, const ExchangeRatesScreen()),
+                  ),
+                  DashboardNavButton(
+                    icon: Icons.chat_rounded,
+                    label: 'مركز الرسائل وتذكير التحصيل',
+                    onTap: () => _navigate(context, const MessagingCenterScreen()),
+                  ),
+                  DashboardNavButton(
+                    icon: Icons.warehouse_rounded,
+                    label: 'المستودعات والأصول والشيكات والعروض',
+                    onTap: () => _navigate(context, const ErpAdvancedModulesScreen()),
+                  ),
+                ]),
+                const SizedBox(height: 16),
 
                 // ---------------- أقسام النظام المصنفة ----------------
                 const DashboardSectionHeader(title: 'دليل الأدوية، المخزون، والشركات'),
@@ -498,7 +561,7 @@ class DashboardScreen extends ConsumerWidget {
                               style: TextStyle(fontSize: 12, color: Colors.grey),
                             ),
                             Text(
-                              'م/عباد السويدي',
+                              'م/عباد السويدي • م/محمد الصلوي',
                               style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12, color: Color(0xFF0F172A)),
                             ),
                             SizedBox(width: 14),
@@ -520,5 +583,60 @@ class DashboardScreen extends ConsumerWidget {
           ),
         ),
       );
+  }
+}
+class _CashAndOwnerCapitalRow extends StatelessWidget {
+  final VoidCallback onOpenCash;
+  final VoidCallback onOpenCapital;
+
+  const _CashAndOwnerCapitalRow({
+    required this.onOpenCash,
+    required this.onOpenCapital,
+  });
+
+  Future<List<double>> _loadBalances() async {
+    double cash = 0.0;
+    double ownerCapital = 0.0;
+    try {
+      cash = await ShiftManagerService.calculateSystemDrawerBalance();
+    } catch (_) {}
+    try {
+      ownerCapital = await sl<OpeningBalancesRepository>().getCurrentNetOwnerCapital();
+    } catch (_) {}
+    return [cash, ownerCapital];
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return FutureBuilder<List<double>>(
+      future: _loadBalances(),
+      builder: (context, snapshot) {
+        final cash = (snapshot.data != null && snapshot.data!.isNotEmpty) ? snapshot.data![0] : 0.0;
+        final ownerCapital = (snapshot.data != null && snapshot.data!.length > 1) ? snapshot.data![1] : 0.0;
+        return Row(
+          children: [
+            Expanded(
+              child: SummaryStatCard(
+                label: 'رصيد الصندوق النقدي (الدرج - منفصل)',
+                value: '${cash.toStringAsFixed(0)} ر.ي',
+                color: const Color(0xFF0284C7),
+                icon: Icons.point_of_sale_rounded,
+                onTap: onOpenCash,
+              ),
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: SummaryStatCard(
+                label: 'ضمار المحل (رأس المال المعتمد)',
+                value: '${ownerCapital.toStringAsFixed(0)} ر.ي',
+                color: const Color(0xFF7C3AED),
+                icon: Icons.account_balance_rounded,
+                onTap: onOpenCapital,
+              ),
+            ),
+          ],
+        );
+      },
+    );
   }
 }

@@ -3,6 +3,7 @@
 // تكلفة + رقم دفعة اختياري + تاريخ صلاحية اختياري). كل سطر يُنشئ Batch جديدة عند الحفظ.
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../providers/purchases_provider.dart';
@@ -14,6 +15,9 @@ import '../../../medicines/presentation/providers/medicines_provider.dart';
 import '../../../medicines/presentation/screens/medicine_form_screen.dart';
 import '../../../../core/widgets/multi_unit_quantity_widget.dart';
 import '../../../../core/services/onyx_treasury_guard.dart';
+import '../../../../core/utils/smart_pricing_engine.dart';
+import '../../../../core/utils/unit_converter.dart';
+import '../../../medicines/domain/entities/medicines_entity.dart';
 import '../../../auth/presentation/providers/auth_provider.dart';
 import 'ai_invoice_scanner_screen.dart';
 
@@ -52,6 +56,177 @@ class _PurchaseFormScreenState extends ConsumerState<PurchaseFormScreen> {
   bool _isSaving = false;
   String? _supplierError;
   String? _invoiceImagePath;
+
+  // الإدخال السريع والتسعير التلقائي بنسبة الربح (Rapid Auto-Focus + Smart Pricing)
+  final _rapidSearchCtrl = TextEditingController();
+  final _rapidSearchFocus = FocusNode();
+  final _rapidPacksCtrl = TextEditingController(text: '1');
+  final _rapidPacksFocus = FocusNode();
+  final _rapidBonusCtrl = TextEditingController(text: '0');
+  final _rapidBonusFocus = FocusNode();
+  final _rapidPackCostCtrl = TextEditingController();
+  final _rapidPackCostFocus = FocusNode();
+  final _rapidMarginCtrl = TextEditingController(text: '20');
+  final _rapidMarginFocus = FocusNode();
+  final _rapidPackSellCtrl = TextEditingController();
+  final _rapidPackSellFocus = FocusNode();
+  MedicineEntity? _rapidMed;
+  List<MedicineEntity> _rapidMatches = [];
+  double _defaultMarginPct = 20.0;
+
+  @override
+  void initState() {
+    super.initState();
+    SmartPricingEngine.getDefaultMarginPct().then((pct) {
+      if (mounted) {
+        setState(() {
+          _defaultMarginPct = pct;
+          _rapidMarginCtrl.text = pct.toStringAsFixed(pct % 1 == 0 ? 0 : 1);
+        });
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    _supplierInvoiceController.dispose();
+    _paidAmountController.dispose();
+    _rapidSearchCtrl.dispose();
+    _rapidSearchFocus.dispose();
+    _rapidPacksCtrl.dispose();
+    _rapidPacksFocus.dispose();
+    _rapidBonusCtrl.dispose();
+    _rapidBonusFocus.dispose();
+    _rapidPackCostCtrl.dispose();
+    _rapidPackCostFocus.dispose();
+    _rapidMarginCtrl.dispose();
+    _rapidMarginFocus.dispose();
+    _rapidPackSellCtrl.dispose();
+    _rapidPackSellFocus.dispose();
+    super.dispose();
+  }
+
+  void _selectRapidMedicine(MedicineEntity med) {
+    final pr = UnitConverter.resolvePricing(
+      medicineType: med.medicineType,
+      unit: med.unit,
+      purchasePrice: med.purchasePrice,
+      sellingPrice: med.sellingPrice,
+      qtyPerCarton: med.qtyPerCarton,
+      qtyPerPack: med.qtyPerPack,
+      qtyPerStrip: med.qtyPerStrip,
+      cartonPurchasePrice: med.cartonPurchasePrice,
+      cartonSellingPrice: med.cartonSellingPrice,
+      packPurchasePrice: med.packPurchasePrice,
+      packSellingPrice: med.packSellingPrice,
+      stripPurchasePrice: med.stripPurchasePrice,
+      stripSellingPrice: med.stripSellingPrice,
+    );
+    final packCost = pr.packPurchase ?? pr.unitPurchase;
+    final margin = double.tryParse(_rapidMarginCtrl.text) ?? _defaultMarginPct;
+    final suggestedSell = packCost > 0
+        ? SmartPricingEngine.calculateSellingPrice(cost: packCost, marginPct: margin)
+        : (pr.packSell ?? pr.unitSell);
+
+    setState(() {
+      _rapidMed = med;
+      _rapidMatches = [];
+      _rapidSearchCtrl.text = med.nameAr;
+      _rapidPacksCtrl.text = '1';
+      _rapidBonusCtrl.text = '0';
+      _rapidPackCostCtrl.text = packCost > 0 ? UnitConverter.formatPrice(packCost) : '';
+      _rapidPackSellCtrl.text = suggestedSell > 0 ? UnitConverter.formatPrice(suggestedSell) : '';
+    });
+    _focusAndSelect(_rapidPacksFocus, _rapidPacksCtrl);
+  }
+
+  void _focusAndSelect(FocusNode node, TextEditingController ctrl) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      node.requestFocus();
+      ctrl.selection = TextSelection(baseOffset: 0, extentOffset: ctrl.text.length);
+    });
+  }
+
+  void _recalcRapidSellFromCostOrMargin() {
+    final cost = double.tryParse(_rapidPackCostCtrl.text.trim()) ?? 0.0;
+    final margin = double.tryParse(_rapidMarginCtrl.text.trim()) ?? _defaultMarginPct;
+    if (cost > 0) {
+      final sell = SmartPricingEngine.calculateSellingPrice(cost: cost, marginPct: margin);
+      _rapidPackSellCtrl.text = UnitConverter.formatPrice(sell);
+    }
+    setState(() {});
+  }
+
+  void _recalcRapidMarginFromSell() {
+    final cost = double.tryParse(_rapidPackCostCtrl.text.trim()) ?? 0.0;
+    final sell = double.tryParse(_rapidPackSellCtrl.text.trim()) ?? 0.0;
+    if (cost > 0 && sell > 0) {
+      final margin = SmartPricingEngine.calculateMarginPct(cost: cost, sellingPrice: sell);
+      _rapidMarginCtrl.text = margin.toStringAsFixed(margin % 1 == 0 ? 0 : 1);
+    }
+    setState(() {});
+  }
+
+  void _commitRapidPurchaseLine() {
+    final med = _rapidMed;
+    if (med == null) return;
+    final paidPacks = (int.tryParse(_rapidPacksCtrl.text.trim()) ?? 0).clamp(0, 999999);
+    final bonusPacks = (int.tryParse(_rapidBonusCtrl.text.trim()) ?? 0).clamp(0, 999999);
+    final totalPacks = paidPacks + bonusPacks;
+    if (totalPacks <= 0) {
+      _focusAndSelect(_rapidPacksFocus, _rapidPacksCtrl);
+      return;
+    }
+
+    final packCost = double.tryParse(_rapidPackCostCtrl.text.trim()) ?? 0.0;
+    final packSell = double.tryParse(_rapidPackSellCtrl.text.trim()) ?? 0.0;
+    final pillsPerPack = UnitConverter.toTotalPills(
+      packs: 1,
+      qtyPerCarton: med.qtyPerCarton,
+      qtyPerPack: med.qtyPerPack,
+      qtyPerStrip: med.qtyPerStrip,
+      medicineType: med.medicineType,
+    ).clamp(1, 999999);
+
+    final line = _DraftLine()
+      ..medicineId = med.id
+      ..medicineName = med.nameAr
+      ..qtyPack = totalPacks
+      ..totalPills = totalPacks * pillsPerPack
+      ..qtyPerCarton = med.qtyPerCarton
+      ..qtyPerPack = med.qtyPerPack
+      ..qtyPerStrip = med.qtyPerStrip
+      ..medicineType = med.medicineType
+      ..costController.text = (paidPacks * packCost).toStringAsFixed(2)
+      ..sellingPriceController.text = (packSell / pillsPerPack).toStringAsFixed(2);
+
+    setState(() {
+      _lines.removeWhere((l) => l.medicineId == null);
+      _lines.insert(0, line);
+      _rapidMed = null;
+      _rapidMatches = [];
+      _rapidSearchCtrl.clear();
+      _rapidPacksCtrl.text = '1';
+      _rapidBonusCtrl.text = '0';
+      _rapidPackCostCtrl.clear();
+      _rapidPackSellCtrl.clear();
+    });
+    _focusAndSelect(_rapidSearchFocus, _rapidSearchCtrl);
+  }
+
+  void _resetRapidPurchaseStrip() {
+    setState(() {
+      _rapidMed = null;
+      _rapidMatches = [];
+      _rapidSearchCtrl.clear();
+      _rapidPacksCtrl.text = '1';
+      _rapidBonusCtrl.text = '0';
+      _rapidPackCostCtrl.clear();
+      _rapidPackSellCtrl.clear();
+    });
+    _rapidSearchFocus.requestFocus();
+  }
 
   double get _totalAmount => _lines.fold(0.0, (sum, l) {
         final cost = double.tryParse(l.costController.text) ?? 0;
@@ -207,7 +382,15 @@ class _PurchaseFormScreenState extends ConsumerState<PurchaseFormScreen> {
 
     return Directionality(
       textDirection: TextDirection.rtl,
-      child: Scaffold(
+      child: CallbackShortcuts(
+        bindings: <ShortcutActivator, VoidCallback>{
+          const SingleActivator(LogicalKeyboardKey.f2): () => _focusAndSelect(_rapidSearchFocus, _rapidSearchCtrl),
+          const SingleActivator(LogicalKeyboardKey.f9): () {
+            if (!_isSaving) _save();
+          },
+          const SingleActivator(LogicalKeyboardKey.escape): _resetRapidPurchaseStrip,
+        },
+        child: Scaffold(
         appBar: AppBar(
           title: const Text('فاتورة شراء جديدة'),
           actions: [
@@ -292,6 +475,256 @@ class _PurchaseFormScreenState extends ConsumerState<PurchaseFormScreen> {
                 decoration: const InputDecoration(labelText: 'رقم فاتورة المورد (اختياري)'),
               ),
               const SizedBox(height: 20),
+              // شريط الإدخال السريع والتسعير التلقائي بنسبة الربح + البونص (F2 / Enter / F9)
+              Container(
+                padding: const EdgeInsets.all(14),
+                margin: const EdgeInsets.only(bottom: 14),
+                decoration: BoxDecoration(
+                  color: Colors.teal.shade50,
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(color: Colors.teal.shade200),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        const Icon(Icons.bolt_rounded, color: Colors.teal, size: 20),
+                        const SizedBox(width: 6),
+                        const Text(
+                          'الإدخال السريع والتسعير التلقائي (F2 بحث • Enter إضافة سريعة • F9 حفظ)',
+                          style: TextStyle(fontWeight: FontWeight.bold, color: Colors.teal, fontSize: 13),
+                        ),
+                        const Spacer(),
+                        TextButton.icon(
+                          icon: const Icon(Icons.percent_rounded, size: 16),
+                          label: Text('نسبة الربح الافتراضية: ${_defaultMarginPct.toStringAsFixed(0)}%'),
+                          onPressed: () async {
+                            final ctrl = TextEditingController(text: _defaultMarginPct.toStringAsFixed(0));
+                            final saved = await showDialog<double>(
+                              context: context,
+                              builder: (dctx) => Directionality(
+                                textDirection: TextDirection.rtl,
+                                child: AlertDialog(
+                                  title: const Text('تحديد نسبة الربح الافتراضية %'),
+                                  content: TextField(
+                                    controller: ctrl,
+                                    keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                                    autofocus: true,
+                                    decoration: const InputDecoration(labelText: 'نسبة الربح المئوية %', suffixText: '%'),
+                                  ),
+                                  actions: [
+                                    TextButton(onPressed: () => Navigator.pop(dctx), child: const Text('إلغاء')),
+                                    FilledButton(
+                                      onPressed: () => Navigator.pop(dctx, double.tryParse(ctrl.text.trim())),
+                                      child: const Text('حفظ'),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            );
+                            ctrl.dispose();
+                            if (saved != null && saved >= 0 && mounted) {
+                              await SmartPricingEngine.setDefaultMarginPct(saved);
+                              setState(() {
+                                _defaultMarginPct = saved;
+                                _rapidMarginCtrl.text = saved.toStringAsFixed(saved % 1 == 0 ? 0 : 1);
+                              });
+                              _recalcRapidSellFromCostOrMargin();
+                            }
+                          },
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    Row(
+                      children: [
+                        Expanded(
+                          flex: 3,
+                          child: TextField(
+                            controller: _rapidSearchCtrl,
+                            focusNode: _rapidSearchFocus,
+                            autofocus: true,
+                            decoration: InputDecoration(
+                              labelText: 'ابحث عن الصنف أو امسح الباركود (F2)',
+                              prefixIcon: const Icon(Icons.search),
+                              filled: true,
+                              fillColor: Colors.white,
+                              isDense: true,
+                              border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+                            ),
+                            onChanged: (val) {
+                              final q = val.trim().toLowerCase();
+                              if (q.length < 2) {
+                                setState(() => _rapidMatches = []);
+                                return;
+                              }
+                              setState(() {
+                                _rapidMatches = medicines
+                                    .where((m) =>
+                                        m.nameAr.toLowerCase().contains(q) ||
+                                        (m.nameEn?.toLowerCase().contains(q) ?? false) ||
+                                        m.barcode.toLowerCase().contains(q))
+                                    .take(6)
+                                    .toList();
+                              });
+                            },
+                            onSubmitted: (_) {
+                              if (_rapidMatches.isNotEmpty) {
+                                _selectRapidMedicine(_rapidMatches.first);
+                              }
+                            },
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        SizedBox(
+                          width: 86,
+                          child: TextField(
+                            controller: _rapidPacksCtrl,
+                            focusNode: _rapidPacksFocus,
+                            keyboardType: TextInputType.number,
+                            textAlign: TextAlign.center,
+                            decoration: InputDecoration(
+                              labelText: 'الكمية',
+                              filled: true,
+                              fillColor: Colors.white,
+                              isDense: true,
+                              border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+                            ),
+                            onSubmitted: (_) => _focusAndSelect(_rapidBonusFocus, _rapidBonusCtrl),
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        SizedBox(
+                          width: 82,
+                          child: TextField(
+                            controller: _rapidBonusCtrl,
+                            focusNode: _rapidBonusFocus,
+                            keyboardType: TextInputType.number,
+                            textAlign: TextAlign.center,
+                            decoration: InputDecoration(
+                              labelText: 'بونص',
+                              filled: true,
+                              fillColor: Colors.white,
+                              isDense: true,
+                              border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+                            ),
+                            onSubmitted: (_) => _focusAndSelect(_rapidPackCostFocus, _rapidPackCostCtrl),
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        SizedBox(
+                          width: 110,
+                          child: TextField(
+                            controller: _rapidPackCostCtrl,
+                            focusNode: _rapidPackCostFocus,
+                            keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                            decoration: InputDecoration(
+                              labelText: 'شراء الباكت',
+                              filled: true,
+                              fillColor: Colors.white,
+                              isDense: true,
+                              border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+                            ),
+                            onChanged: (_) => _recalcRapidSellFromCostOrMargin(),
+                            onSubmitted: (_) => _focusAndSelect(_rapidMarginFocus, _rapidMarginCtrl),
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        SizedBox(
+                          width: 82,
+                          child: TextField(
+                            controller: _rapidMarginCtrl,
+                            focusNode: _rapidMarginFocus,
+                            keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                            textAlign: TextAlign.center,
+                            decoration: InputDecoration(
+                              labelText: 'الربح %',
+                              filled: true,
+                              fillColor: Colors.white,
+                              isDense: true,
+                              border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+                            ),
+                            onChanged: (_) => _recalcRapidSellFromCostOrMargin(),
+                            onSubmitted: (_) => _commitRapidPurchaseLine(),
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        SizedBox(
+                          width: 112,
+                          child: TextField(
+                            controller: _rapidPackSellCtrl,
+                            focusNode: _rapidPackSellFocus,
+                            keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                            decoration: InputDecoration(
+                              labelText: 'بيع الباكت',
+                              filled: true,
+                              fillColor: Colors.green.shade50,
+                              isDense: true,
+                              border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+                            ),
+                            onChanged: (_) => _recalcRapidMarginFromSell(),
+                            onSubmitted: (_) => _commitRapidPurchaseLine(),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        FilledButton.icon(
+                          style: FilledButton.styleFrom(
+                            backgroundColor: Colors.teal.shade700,
+                            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                          ),
+                          icon: const Icon(Icons.add_task_rounded, size: 18),
+                          label: const Text('تم'),
+                          onPressed: _commitRapidPurchaseLine,
+                        ),
+                      ],
+                    ),
+                    if (_rapidMed != null) ...[
+                      const SizedBox(height: 6),
+                      Builder(builder: (_) {
+                        final paid = int.tryParse(_rapidPacksCtrl.text) ?? 1;
+                        final bonus = int.tryParse(_rapidBonusCtrl.text) ?? 0;
+                        final cost = double.tryParse(_rapidPackCostCtrl.text) ?? 0;
+                        final sell = double.tryParse(_rapidPackSellCtrl.text) ?? 0;
+                        final effCost = SmartPricingEngine.calculateEffectiveUnitCostWithBonus(
+                          unitCost: cost,
+                          paidQty: paid,
+                          bonusQty: bonus,
+                        );
+                        final profitPerPack = (sell - effCost).clamp(0.0, double.infinity);
+                        return Text(
+                          'الصنف المختار: ${_rapidMed!.nameAr} • التكلفة الفعلية للباكت بعد البونص: ${effCost.toStringAsFixed(1)} ر.ي • صافي الربح/باكت: ${profitPerPack.toStringAsFixed(1)} ر.ي',
+                          style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.bold, color: Colors.teal.shade900),
+                        );
+                      }),
+                    ],
+                    if (_rapidMatches.isNotEmpty)
+                      Container(
+                        margin: const EdgeInsets.only(top: 6),
+                        constraints: const BoxConstraints(maxHeight: 180),
+                        decoration: BoxDecoration(
+                          color: Colors.white,
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(color: Colors.teal.shade200),
+                        ),
+                        child: ListView.separated(
+                          shrinkWrap: true,
+                          itemCount: _rapidMatches.length,
+                          separatorBuilder: (_, __) => const Divider(height: 1),
+                          itemBuilder: (_, idx) {
+                            final m = _rapidMatches[idx];
+                            return ListTile(
+                              dense: true,
+                              onTap: () => _selectRapidMedicine(m),
+                              title: Text(m.nameAr, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12.5)),
+                              subtitle: Text('${m.nameEn ?? ''} • شراء: ${(m.packPurchasePrice ?? m.purchasePrice).toStringAsFixed(0)} | بيع: ${(m.packSellingPrice ?? m.sellingPrice).toStringAsFixed(0)}', style: const TextStyle(fontSize: 11)),
+                            );
+                          },
+                        ),
+                      ),
+                  ],
+                ),
+              ),
               const Align(
                 alignment: Alignment.centerRight,
                 child: Text('أصناف الفاتورة', style: TextStyle(fontWeight: FontWeight.bold)),
@@ -480,6 +913,7 @@ class _PurchaseFormScreenState extends ConsumerState<PurchaseFormScreen> {
             ],
           ),
         ),
+      ),
       ),
     );
   }

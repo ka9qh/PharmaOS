@@ -207,7 +207,7 @@ class _AuthScreenState extends ConsumerState<AuthScreen> {
                     child: Column(
                       children: [
                         Text(
-                          'تطوير وهندسة: م/عباد السويدي',
+                          'تطوير وهندسة: م/عباد السويدي • م/محمد الصلوي',
                           style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12, color: Color(0xFF475569)),
                         ),
                         SizedBox(height: 2),
