@@ -217,6 +217,28 @@ class ShiftManagerService {
 
   static final ValueNotifier<ActiveShiftModel?> activeShiftNotifier = ValueNotifier<ActiveShiftModel?>(null);
 
+  /// هل التاريخان يقعان في نفس اليوم الميلادي؟
+  static bool isSameCalendarDay(DateTime a, DateTime b) =>
+      a.year == b.year && a.month == b.month && a.day == b.day;
+
+  /// هل سجل الإغلاق فارغ تماماً (إغلاق عرضي بدون مبيعات ولا مصروفات ولا نقد مرحّل)؟
+  static bool isEmptyZeroClosing(DayClosingRow d) =>
+      d.cashInDrawer.abs() < 0.01 &&
+      d.totalSales.abs() < 0.01 &&
+      d.totalReturns.abs() < 0.01 &&
+      d.totalExpenses.abs() < 0.01 &&
+      d.totalVendorPayments.abs() < 0.01;
+
+  /// جلب آخر إغلاق فعلي ذي معنى (يتجاوز الإغلاقات الصفرية العرضية الناتجة عن إغلاق وإعادة فتح البرنامج)
+  static Future<DayClosingRow?> getLastMeaningfulClosing(AppDatabase db) async {
+    final recent = await (db.select(db.dayClosings)
+          ..orderBy([(d) => drift.OrderingTerm.desc(d.id)])
+          ..limit(25))
+        .get();
+    if (recent.isEmpty) return null;
+    return recent.where((d) => !isEmptyZeroClosing(d)).firstOrNull ?? recent.first;
+  }
+
   /// استرجاع الوردية النشطة من الذاكرة أو التخزين
   static Future<ActiveShiftModel?> getActiveShift() async {
     if (activeShiftNotifier.value != null && !activeShiftNotifier.value!.isClosed) {
@@ -236,6 +258,79 @@ class ShiftManagerService {
       }
     }
     return null;
+  }
+
+  /// معالجة تلقائية ذكية للوردية المفتوحة في نفس اليوم:
+  /// - إن وُجدت وردية مفتوحة من نفس اليوم: تُستأنف فوراً بدون إزعاج المستخدم بنافذة «بدء يوم جديد»
+  /// - إن كانت الوردية المفتوحة بـ 0 ر.ي بسبب إغلاق عرضي سابق بينما يوجد نقد فعلي بالدرج قبلها، يتم إصلاح عهدتها تلقائياً
+  /// - إن وُجدت وردية غير مغلقة من نفس اليوم ضمن قائمة المعلقة، تُستأنف تلقائياً
+  static Future<ActiveShiftModel?> getOrAutoResumeTodayShift() async {
+    final now = DateTime.now();
+    final active = await getActiveShift();
+    if (active != null && isSameCalendarDay(active.startTime, now)) {
+      return await _autoHealZeroOpeningCashIfNeeded(active);
+    }
+
+    if (active == null) {
+      final unclosed = await getUnclosedShifts();
+      final todayUnclosed = unclosed.where((s) => isSameCalendarDay(s.startTime, now)).firstOrNull;
+      if (todayUnclosed != null) {
+        final resumed = await resumeShift(todayUnclosed.id);
+        if (resumed != null) {
+          return await _autoHealZeroOpeningCashIfNeeded(resumed);
+        }
+      }
+    }
+
+    return null;
+  }
+
+  /// إصلاح تلقائي لعهدة الافتتاح إن كانت مسجلة بصفر دون فارق مبرر بينما يوجد نقد فعلي مرحّل بالدرج قبل بدء الوردية
+  static Future<ActiveShiftModel> _autoHealZeroOpeningCashIfNeeded(ActiveShiftModel shift) async {
+    if (shift.countedOpeningCash.abs() >= 0.01 || shift.openingVariance.abs() >= 0.01) {
+      return shift;
+    }
+    try {
+      final db = sl<AppDatabase>();
+      final carriedBefore = await computeNetLedgerCash(
+        db,
+        until: shift.startTime,
+        exclusiveUntil: true,
+      );
+      if (carriedBefore <= 0.01) return shift;
+
+      final rounded = double.parse(carriedBefore.toStringAsFixed(2));
+      final healed = ActiveShiftModel(
+        id: shift.id,
+        shiftNumber: shift.shiftNumber,
+        startTime: shift.startTime,
+        cashierName: shift.cashierName,
+        expectedOpeningCash: rounded,
+        countedOpeningCash: rounded,
+        openingVariance: 0.0,
+        openingVarianceReason: shift.openingVarianceReason,
+        attendees: shift.attendees,
+        notes: shift.notes,
+        isClosed: shift.isClosed,
+        closedAt: shift.closedAt,
+      );
+
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(_prefActiveShiftKey, jsonEncode(healed.toJson()));
+      final unclosed = await getUnclosedShifts();
+      final idx = unclosed.indexWhere((s) => s.id == healed.id);
+      if (idx >= 0) {
+        unclosed[idx] = healed;
+        await prefs.setStringList(
+          _prefUnclosedShiftsKey,
+          unclosed.map((s) => jsonEncode(s.toJson())).toList(),
+        );
+      }
+      activeShiftNotifier.value = healed;
+      return healed;
+    } catch (_) {
+      return shift;
+    }
   }
 
   /// جلب قائمة الورديات غير المكتملة السابقة لاستئنافها
@@ -299,22 +394,134 @@ class ShiftManagerService {
     }
   }
 
-  /// جلب ملخص تفصيلي حقيقي لافتتاح اليومية (آخر إغلاق + نقد الدرج المرحّل + الحركات النقدية اللاحقة + اسم الكاشير الحقيقي)
+  /// حساب صافي النقد الحقيقي المتراكم من كافة القيود والحركات الفعلية (Single Source of Truth)
+  static Future<double> computeNetLedgerCash(
+    AppDatabase db, {
+    DateTime? since,
+    DateTime? until,
+    bool exclusiveSince = false,
+    bool exclusiveUntil = false,
+    bool includeOpeningVarianceExpenses = true,
+  }) async {
+    bool inRange(DateTime dt) {
+      if (since != null) {
+        if (exclusiveSince ? !dt.isAfter(since) : dt.isBefore(since)) return false;
+      }
+      if (until != null) {
+        if (exclusiveUntil ? !dt.isBefore(until) : dt.isAfter(until)) return false;
+      }
+      return true;
+    }
+
+    final sales = await db.select(db.sales).get();
+    final cashSales = sales
+        .where((s) =>
+            s.status != 'cancelled' &&
+            s.status != 'void' &&
+            inRange(s.createdAt) &&
+            _isCashMethod(s.paymentMethod))
+        .fold<double>(0.0, (acc, s) => acc + s.totalAmount);
+
+    final custPayments = await db.select(db.customerPayments).get();
+    final cashCustPayments = custPayments
+        .where((c) => inRange(c.createdAt) && _isCashMethod(c.paymentMethod))
+        .fold<double>(0.0, (acc, c) => acc + c.amount);
+
+    final expenses = await db.select(db.expenses).get();
+    final totalExpenses = expenses
+        .where((e) =>
+            inRange(e.createdAt) &&
+            _isCashMethod(e.paymentMethod) &&
+            (includeOpeningVarianceExpenses || e.category != 'فوارق وتسويات افتتاحية'))
+        .fold<double>(0.0, (acc, e) => acc + e.amount);
+
+    final vendorPayments = await db.select(db.vendorPayments).get();
+    final cashVendorList = vendorPayments
+        .where((v) =>
+            inRange(v.createdAt) &&
+            v.paymentMethod != 'مرتجع أدوية' &&
+            _isCashMethod(v.paymentMethod))
+        .toList();
+    final totalVendorPayments = cashVendorList.fold<double>(0.0, (acc, v) => acc + v.amount);
+
+    final purchases = await db.select(db.purchases).get();
+    final directCashPurchases = purchases
+        .where((p) =>
+            inRange(p.createdAt) &&
+            !(p.supplierInvoiceRef ?? '').trim().startsWith('توريد ') &&
+            p.paidAmount > 0 &&
+            _isCashMethod(p.paymentMethod))
+        .toList()
+      ..sort((a, b) => a.createdAt.compareTo(b.createdAt));
+
+    double totalDirectPurchases = 0.0;
+    final remainingVpBySupplier = <int, double>{};
+    for (final p in directCashPurchases) {
+      remainingVpBySupplier.putIfAbsent(
+        p.supplierId,
+        () => cashVendorList
+            .where((v) => v.supplierId == p.supplierId && !v.createdAt.isBefore(p.createdAt))
+            .fold<double>(0.0, (s, v) => s + v.amount),
+      );
+      final remVp = remainingVpBySupplier[p.supplierId] ?? 0.0;
+      final absorbed = remVp < p.paidAmount ? remVp : p.paidAmount;
+      remainingVpBySupplier[p.supplierId] = remVp - absorbed;
+      totalDirectPurchases += (p.paidAmount - absorbed);
+    }
+
+    final returns = await db.select(db.returns).get();
+    final totalCashSaleReturns = returns
+        .where((r) =>
+            r.saleId != null &&
+            inRange(r.createdAt) &&
+            (r.settlementMethod == 'refund' || r.settlementMethod == 'نقدي') &&
+            _isCashMethod(r.paymentMethod))
+        .fold<double>(0.0, (acc, r) => acc + r.totalAmount);
+
+    final totalCashVendorReturns = returns
+        .where((r) =>
+            r.purchaseId != null &&
+            inRange(r.createdAt) &&
+            r.settlementMethod == 'refund' &&
+            _isCashMethod(r.paymentMethod))
+        .fold<double>(0.0, (acc, r) => acc + r.totalAmount);
+
+    final prRows = await db.select(db.purchaseReturns).get();
+    final totalCashLegacyVendorReturns = prRows
+        .where((pr) => inRange(pr.createdAt) && _isCashMethod(pr.paymentMethod))
+        .fold<double>(0.0, (acc, pr) => acc + pr.totalAmount);
+
+    final ownerInjections = await _sumOwnerCapitalInjections(
+      db,
+      since: since,
+      until: until,
+    );
+
+    final net = ownerInjections +
+        cashSales +
+        cashCustPayments +
+        totalCashVendorReturns +
+        totalCashLegacyVendorReturns -
+        totalExpenses -
+        totalVendorPayments -
+        totalDirectPurchases -
+        totalCashSaleReturns;
+    return net > 0 ? double.parse(net.toStringAsFixed(2)) : 0.0;
+  }
+
+  /// جلب ملخص تفصيلي حقيقي لافتتاح اليومية (آخر إغلاق فعلي + نقد الدرج المرحّل + الحركات النقدية اللاحقة + اسم الكاشير الحقيقي)
   static Future<ShiftOpeningPreview> getOpeningPreview({String? loggedInUserName}) async {
     try {
       final db = sl<AppDatabase>();
-      // الترتيب بـ id DESC يضمن جلب آخر إغلاق فعلي دائماً حتى لو تغيرت ساعة الجهاز سابقاً
-      final lastClosing = await (db.select(db.dayClosings)
-            ..orderBy([(d) => drift.OrderingTerm.desc(d.id)])
-            ..limit(1))
-          .getSingleOrNull();
+      // الترتيب بـ id DESC وتجاوز الإغلاقات الصفرية العرضية يضمن عدم ضياع نقد الدرج الفعلي أبداً
+      final lastClosing = await getLastMeaningfulClosing(db);
 
       final now = DateTime.now();
       DateTime? since = lastClosing?.createdAt;
       if (since != null && since.isAfter(now.add(const Duration(minutes: 2)))) {
         since = DateTime(now.year, now.month, now.day);
       }
-      final double baseCash = lastClosing?.cashInDrawer ?? 0.0;
+      double baseCash = lastClosing?.cashInDrawer ?? 0.0;
 
       // الحركات التي حدثت بعد وقت آخر إغلاق فقط (strictly after) لمنع تكرار حساب حركات أُغلقت بالفعل ضمن baseCash
       bool inWindow(DateTime dt) => since == null || dt.isAfter(since);
@@ -401,7 +608,18 @@ class ShiftManagerService {
 
       final otherCashIn = cashCustPayments + totalCashVendorReturns + totalCashLegacyVendorReturns;
       final totalCashOut = totalExpenses + totalVendorPayments + totalDirectPurchases + totalCashSaleReturns;
-      final netDrawer = baseCash + ownerInjections + cashSales + otherCashIn - totalCashOut;
+      double netDrawer = baseCash + ownerInjections + cashSales + otherCashIn - totalCashOut;
+
+      // حماية محاسبية إضافية: إن كان آخر إغلاق صفرياً بينما يوجد نقد حقيقي في دفتر الصندوق لم يُسحب، نعرض النقد الفعلي
+      if (netDrawer < 0.01) {
+        final cumulativeCash = await computeNetLedgerCash(db);
+        if (cumulativeCash > 0.01) {
+          netDrawer = cumulativeCash;
+          if (baseCash < 0.01) {
+            baseCash = cumulativeCash;
+          }
+        }
+      }
 
       String cashierName = (loggedInUserName ?? '').trim();
       if (cashierName.isEmpty) {
@@ -560,16 +778,19 @@ class ShiftManagerService {
   static Future<LiveShiftStats> getLiveStats({DateTime? shiftStartOverride}) =>
       calculateLiveShiftStats(shiftStartOverride: shiftStartOverride);
 
-  static Future<LiveShiftStats> calculateLiveShiftStats({DateTime? shiftStartOverride}) async {
-    final active = activeShiftNotifier.value ?? await getActiveShift();
+  static Future<LiveShiftStats> calculateLiveShiftStats({
+    DateTime? shiftStartOverride,
+    double? openingCashOverride,
+  }) async {
+    ActiveShiftModel? active = activeShiftNotifier.value ?? await getActiveShift();
+    if (active != null && shiftStartOverride == null && openingCashOverride == null) {
+      active = await _autoHealZeroOpeningCashIfNeeded(active);
+    }
     final db = sl<AppDatabase>();
 
     DayClosingRow? lastClosing;
     if (shiftStartOverride == null && active == null) {
-      lastClosing = await (db.select(db.dayClosings)
-            ..orderBy([(d) => drift.OrderingTerm.desc(d.id)])
-            ..limit(1))
-          .getSingleOrNull();
+      lastClosing = await getLastMeaningfulClosing(db);
     }
 
     final start = shiftStartOverride ??
@@ -686,7 +907,7 @@ class ShiftManagerService {
 
     // 6. النقد المتوقع في الدرج (شاملاً أي تغذيات صندوق من المدير / جاري المالك)
     final ownerInjections = await _sumOwnerCapitalInjections(db, since: start, until: now);
-    final openingCash = active?.countedOpeningCash ?? lastClosing?.cashInDrawer ?? 0.0;
+    final openingCash = openingCashOverride ?? active?.countedOpeningCash ?? lastClosing?.cashInDrawer ?? 0.0;
     final expectedCashInDrawer = openingCash +
         ownerInjections +
         cashSales +
@@ -749,6 +970,37 @@ class ShiftManagerService {
       openingCash: openingCash,
       expectedCashInDrawer: expectedCashInDrawer > 0 ? expectedCashInDrawer : 0.0,
       topSellingItems: topItems,
+    );
+  }
+
+  /// إحصاءات اليوم بالكامل (من 00:00 اليوم حتى الآن + النقد المرحّل من الأيام السابقة)
+  /// تضمن تطابق 100% بين «مبيعات اليوم» و«درج الصيدلية» دون أي تضارب عند فتح أكثر من وردية بنفس اليوم
+  static Future<LiveShiftStats> calculateTodayFullStats() async {
+    final db = sl<AppDatabase>();
+    final now = DateTime.now();
+    final startOfToday = DateTime(now.year, now.month, now.day);
+
+    // النقد المرحّل من قبل بداية اليوم (قبل الساعة 00:00 اليوم)
+    double carriedBeforeToday = await computeNetLedgerCash(
+      db,
+      until: startOfToday,
+      exclusiveUntil: true,
+    );
+
+    // إذا كان هناك إغلاق حقيقي من قبل اليوم برصيد أعلى/محدد أو عهدة افتتاحية أضيفت يدوياً عند بداية اليوم
+    final prevDayClosings = await (db.select(db.dayClosings)
+          ..where((d) => d.createdAt.isSmallerThanValue(startOfToday))
+          ..orderBy([(d) => drift.OrderingTerm.desc(d.id)])
+          ..limit(10))
+        .get();
+    final prevMeaningful = prevDayClosings.where((d) => !isEmptyZeroClosing(d)).firstOrNull;
+    if (prevMeaningful != null && prevMeaningful.cashInDrawer > carriedBeforeToday) {
+      carriedBeforeToday = prevMeaningful.cashInDrawer;
+    }
+
+    return calculateLiveShiftStats(
+      shiftStartOverride: startOfToday,
+      openingCashOverride: carriedBeforeToday,
     );
   }
 

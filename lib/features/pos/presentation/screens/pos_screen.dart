@@ -167,22 +167,30 @@ class _PosScreenState extends ConsumerState<PosScreen> {
   }
 
   Future<void> _checkAndPromptShift({bool forceDialog = false}) async {
-    final active = await ShiftManagerService.getActiveShift();
-    if (active == null || forceDialog) {
-      if (!mounted) return;
-      final newShift = await ShiftStartDialog.show(context, isDismissible: active != null);
-      if (mounted && newShift != null) {
-        setState(() {
-          _activeShift = newShift;
-        });
-        ref.read(posNotifierProvider.notifier).refreshStats();
-      }
-    } else {
+    // 1. فحص ذكي لليومية المفتوحة في نفس اليوم (مع الإصلاح التلقائي لرصيد العهدة المرحّل)
+    final todayActive = await ShiftManagerService.getOrAutoResumeTodayShift();
+    if (todayActive != null && !forceDialog) {
       if (mounted) {
         setState(() {
-          _activeShift = active;
+          _activeShift = todayActive;
         });
       }
+      return;
+    }
+
+    // 2. إذا لم توجد يومية لليوم (يوم جديد أو طلب المستخدم فتح شاشة الإدارة يدوياً) نعرض نافذة بدء/استئناف اليومية
+    final anyActive = todayActive ?? await ShiftManagerService.getActiveShift();
+    if (!mounted) return;
+    final newShift = await ShiftStartDialog.show(context, isDismissible: anyActive != null);
+    if (mounted && newShift != null) {
+      setState(() {
+        _activeShift = newShift;
+      });
+      ref.read(posNotifierProvider.notifier).refreshStats();
+    } else if (mounted && anyActive != null) {
+      setState(() {
+        _activeShift = anyActive;
+      });
     }
   }
 
@@ -1084,13 +1092,16 @@ class _PosScreenState extends ConsumerState<PosScreen> {
               onPressed: () async {
                 await PreExitShiftClosingDialog.show(
                   context,
+                  isAppExitMode: false,
                   onProceedToBackupAndExit: () {
-                    Navigator.of(context, rootNavigator: true).pop();
-                    _checkAndPromptShift(forceDialog: true);
+                    if (mounted) {
+                      _checkAndPromptShift(forceDialog: true);
+                    }
                   },
                 );
                 if (mounted) {
-                  final currentShift = await ShiftManagerService.getActiveShift();
+                  final currentShift = await ShiftManagerService.getOrAutoResumeTodayShift() ??
+                      await ShiftManagerService.getActiveShift();
                   setState(() => _activeShift = currentShift);
                   ref.read(posNotifierProvider.notifier).refreshStats();
                 }

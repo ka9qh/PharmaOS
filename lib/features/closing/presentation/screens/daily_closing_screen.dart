@@ -47,7 +47,8 @@ class _DailyClosingScreenState extends State<DailyClosingScreen> with SingleTick
 
   Future<void> _initShiftStartAndLoad() async {
     try {
-      final active = await ShiftManagerService.getActiveShift();
+      final active = await ShiftManagerService.getOrAutoResumeTodayShift() ??
+          await ShiftManagerService.getActiveShift();
       if (active != null && mounted) {
         _shiftStartTime = active.startTime;
         _cashierNameController.text = active.cashierName;

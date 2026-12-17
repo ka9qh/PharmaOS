@@ -5,5 +5,5 @@ abstract class CashRegisterRepository {
   Future<void> addWallet(String name);
   Future<void> deleteWallet(int id);
   Future<double> getCashBalance();
-  Future<List<TransactionEntity>> getTransactions({int? walletId});
+  Future<List<TransactionEntity>> getTransactions({int? walletId, bool fullDay = false});
 }

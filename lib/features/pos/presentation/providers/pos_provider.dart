@@ -261,10 +261,12 @@ class PosNotifier extends Notifier<PosCartState> {
     try {
       final totalSales = await GetTodaySalesTotalUseCase(sl<SalesRepository>()).call();
       final totalReturns = await sl<ReturnsRepository>().getTodayReturnsTotal();
-      final activeShift = await ShiftManagerService.getActiveShift();
+      // استخدام الوردية النشطة (مع الإصلاح التلقائي للعهدة) أو إحصاءات اليوم الكاملة لضمان تطابق الدرج مع المبيعات دائماً
+      final activeShift = await ShiftManagerService.getOrAutoResumeTodayShift() ??
+          await ShiftManagerService.getActiveShift();
       final double cashInDrawer = activeShift != null
           ? (await ShiftManagerService.getLiveStats()).expectedCashInDrawer
-          : await ShiftManagerService.calculateSystemDrawerBalance();
+          : (await ShiftManagerService.calculateTodayFullStats()).expectedCashInDrawer;
       state = state.copyWith(
         todaySalesTotal: totalSales,
         todayReturnsTotal: totalReturns,

@@ -15,6 +15,7 @@ import 'package:pharmaos/core/services/shift_manager_service.dart';
 import 'package:pharmaos/core/services/stock_alert_service.dart';
 import 'package:pharmaos/core/utils/smart_pricing_engine.dart';
 import 'package:pharmaos/features/accounting/data/repositories/general_ledger_repository_impl.dart';
+import 'package:pharmaos/features/cash_register/data/datasources/cash_register_datasource.dart';
 import 'package:pharmaos/features/expenses/data/datasources/expenses_datasource.dart';
 import 'package:pharmaos/features/inventory/data/datasources/inventory_datasource.dart';
 import 'package:pharmaos/features/inventory/data/repositories/inventory_repository_impl.dart';
@@ -230,6 +231,98 @@ void main() {
       // 7. SmartPricingEngine & Messaging check
       expect(SmartPricingEngine.calculateSellingPrice(cost: 500, marginPct: 20), 600.0);
       expect(WhatsAppUrlMessagingProvider.normalizeYemeniPhone('777123456'), '967777123456');
+    });
+
+    test('Same-day shift persistence, empty-closing immunity & real cash drawer consistency (399.36 YER regression)', () async {
+      // Clear any active shift state
+      ShiftManagerService.activeShiftNotifier.value = null;
+      SharedPreferences.setMockInitialValues({});
+
+      // 1. Seed medicine + batch + cash sale of 399.36 earlier today
+      await db.customStatement(
+        "INSERT INTO medicines (sku, barcode, name_ar, name_en, medicine_type, qty_per_pack, qty_per_strip, selling_price, purchase_price) "
+        "VALUES ('SKU-CASH-1', '629990002', 'أمول إكسترا', 'Amol Extra', 1, 1, 10, 39.936, 33.28);",
+      );
+      final medId = (await db.customSelect("SELECT id FROM medicines WHERE sku = 'SKU-CASH-1';").getSingle()).read<int>('id');
+      final saleTime = DateTime.now().subtract(const Duration(minutes: 20));
+      await db.into(db.sales).insert(SalesCompanion.insert(
+        invoiceNumber: 'INV-20261217-0001',
+        totalAmount: 399.36,
+        paymentMethod: const drift.Value('نقدي'),
+        status: const drift.Value('completed'),
+        createdAt: drift.Value(saleTime),
+      ));
+
+      // 2. Real closing (#1) with 399.36 in drawer, followed by an accidental empty zero-cash closing (#2)
+      await db.into(db.dayClosings).insert(DayClosingsCompanion.insert(
+        date: saleTime.add(const Duration(minutes: 2)),
+        periodStart: saleTime.subtract(const Duration(minutes: 10)),
+        totalSales: 399.36,
+        totalReturns: 0,
+        totalExpenses: 0,
+        totalVendorPayments: 0,
+        costOfGoodsSold: 332.8,
+        netProfit: 66.56,
+        cashInDrawer: 399.36,
+        createdAt: drift.Value(saleTime.add(const Duration(minutes: 2))),
+      ));
+      await db.into(db.dayClosings).insert(DayClosingsCompanion.insert(
+        date: saleTime.add(const Duration(minutes: 10)),
+        periodStart: saleTime.add(const Duration(minutes: 5)),
+        totalSales: 0,
+        totalReturns: 0,
+        totalExpenses: 0,
+        totalVendorPayments: 0,
+        costOfGoodsSold: 0,
+        netProfit: 0,
+        cashInDrawer: 0,
+        createdAt: drift.Value(saleTime.add(const Duration(minutes: 10))),
+      ));
+
+      // Opening preview & drawer balance MUST skip the empty zero closing and show 399.36!
+      final preview = await ShiftManagerService.getOpeningPreview();
+      expect(preview.previousClosingCash, 399.36);
+      expect(preview.previousClosingSales, 399.36);
+      expect(preview.expectedCashInDrawer, 399.36);
+      expect(await ShiftManagerService.calculateSystemDrawerBalance(), 399.36);
+
+      // 3. Simulate an active shift started today with stale 0 opening cash (before fix)
+      final staleShift = await ShiftManagerService.startNewShift(
+        expectedOpeningCash: 0.0,
+        countedOpeningCash: 0.0,
+        cashierName: 'مدير النظام',
+        customStartTime: saleTime.add(const Duration(minutes: 12)),
+      );
+      expect(staleShift.countedOpeningCash, 0.0);
+
+      // Same-day auto-resume MUST detect same day AND auto-heal opening cash to 399.36!
+      final resumed = await ShiftManagerService.getOrAutoResumeTodayShift();
+      expect(resumed, isNotNull);
+      expect(resumed!.countedOpeningCash, 399.36);
+
+      final liveStats = await ShiftManagerService.calculateLiveShiftStats();
+      expect(liveStats.expectedCashInDrawer, 399.36);
+
+      final todayStats = await ShiftManagerService.calculateTodayFullStats();
+      expect(todayStats.totalCashSales, 399.36);
+      expect(todayStats.expectedCashInDrawer, 399.36);
+
+      // Cash drawer full-day movements list MUST include INV-20261217-0001 (+399.36)
+      final cashDs = CashRegisterDataSourceImpl(db);
+      final fullDayTxs = await cashDs.getTransactions(walletId: null, fullDay: true);
+      expect(fullDayTxs.any((t) => t.description.contains('INV-20261217-0001') && t.amount == 399.36), isTrue);
+
+      // 4. Simulate an active shift from YESTERDAY -> MUST NOT silently resume as today
+      final yesterdayShift = await ShiftManagerService.startNewShift(
+        expectedOpeningCash: 399.36,
+        countedOpeningCash: 399.36,
+        cashierName: 'مدير النظام',
+        customStartTime: DateTime.now().subtract(const Duration(days: 1)),
+      );
+      expect(ShiftManagerService.isSameCalendarDay(yesterdayShift.startTime, DateTime.now()), isFalse);
+      final shouldBeNull = await ShiftManagerService.getOrAutoResumeTodayShift();
+      expect(shouldBeNull, isNull);
+      expect(medId, greaterThan(0));
     });
   });
 }

@@ -1,6 +1,5 @@
 import '../../../../core/database/app_database.dart';
 import '../../../../core/services/shift_manager_service.dart';
-import 'package:drift/drift.dart';
 
 abstract class CashRegisterDataSource {
   Future<List<WalletRow>> getWallets();
@@ -8,7 +7,7 @@ abstract class CashRegisterDataSource {
   Future<void> deleteWallet(int id);
   
   // Fetch transactions for cash (walletId = null) or a specific wallet
-  Future<List<TransactionData>> getTransactions({int? walletId});
+  Future<List<TransactionData>> getTransactions({int? walletId, bool fullDay = false});
 }
 
 class TransactionData {
@@ -58,7 +57,7 @@ class CashRegisterDataSourceImpl implements CashRegisterDataSource {
   }
 
   @override
-  Future<List<TransactionData>> getTransactions({int? walletId}) async {
+  Future<List<TransactionData>> getTransactions({int? walletId, bool fullDay = false}) async {
     final transactions = <TransactionData>[];
 
     bool matchesWallet(int? wId, String? method) {
@@ -68,39 +67,59 @@ class CashRegisterDataSourceImpl implements CashRegisterDataSource {
       return wId == walletId;
     }
 
-    // للصندوق النقدي: نبدأ من عهدة الوردية النشطة (أو رصيد إغلاق آخر وردية)
-    // ونحسب الحركات النقدية التي تلت نقطة البداية فقط.
+    // للصندوق النقدي:
+    // - إذا كان fullDay = true: نعرض كافة حركات اليوم منذ 00:00 + الرصيد المرحّل من قبل اليوم (مطابق تماماً لمبيعات اليوم والدرج)
+    // - وإلا: نبدأ من عهدة الوردية النشطة (بعد التحقق/الإصلاح التلقائي) أو آخر إغلاق فعلي ذي معنى
     DateTime? cashWindowStart;
     if (walletId == null) {
-      final activeShift = await ShiftManagerService.getActiveShift();
-      if (activeShift != null) {
-        cashWindowStart = activeShift.startTime;
-        if (activeShift.countedOpeningCash > 0) {
+      if (fullDay) {
+        final now = DateTime.now();
+        final startOfToday = DateTime(now.year, now.month, now.day);
+        cashWindowStart = startOfToday;
+        final carriedBeforeToday = await ShiftManagerService.computeNetLedgerCash(
+          db,
+          until: startOfToday,
+          exclusiveUntil: true,
+        );
+        if (carriedBeforeToday > 0.01) {
           transactions.add(TransactionData(
-            id: -1,
-            description: 'العهدة النقدية الافتتاحية للوردية #${activeShift.shiftNumber}',
-            amount: activeShift.countedOpeningCash,
-            date: activeShift.startTime,
+            id: -3,
+            description: 'الرصيد النقدي المرحّل من الأيام السابقة',
+            amount: carriedBeforeToday,
+            date: startOfToday,
             type: 'IN',
             source: 'opening_float',
           ));
         }
       } else {
-        final lastClosing = await (db.select(db.dayClosings)
-              ..orderBy([(d) => OrderingTerm.desc(d.createdAt)])
-              ..limit(1))
-            .getSingleOrNull();
-        if (lastClosing != null) {
-          cashWindowStart = lastClosing.createdAt;
-          if (lastClosing.cashInDrawer > 0) {
+        final activeShift = await ShiftManagerService.getOrAutoResumeTodayShift() ??
+            await ShiftManagerService.getActiveShift();
+        if (activeShift != null) {
+          cashWindowStart = activeShift.startTime;
+          if (activeShift.countedOpeningCash > 0) {
             transactions.add(TransactionData(
-              id: -2,
-              description: 'رصيد إغلاق آخر وردية مسجلة (#${lastClosing.id})',
-              amount: lastClosing.cashInDrawer,
-              date: lastClosing.createdAt,
+              id: -1,
+              description: 'العهدة النقدية المرحّلة/الافتتاحية للوردية #${activeShift.shiftNumber}',
+              amount: activeShift.countedOpeningCash,
+              date: activeShift.startTime,
               type: 'IN',
               source: 'opening_float',
             ));
+          }
+        } else {
+          final lastClosing = await ShiftManagerService.getLastMeaningfulClosing(db);
+          if (lastClosing != null) {
+            cashWindowStart = lastClosing.createdAt;
+            if (lastClosing.cashInDrawer > 0) {
+              transactions.add(TransactionData(
+                id: -2,
+                description: 'رصيد إغلاق آخر وردية مسجلة (#${lastClosing.id})',
+                amount: lastClosing.cashInDrawer,
+                date: lastClosing.createdAt,
+                type: 'IN',
+                source: 'opening_float',
+              ));
+            }
           }
         }
       }

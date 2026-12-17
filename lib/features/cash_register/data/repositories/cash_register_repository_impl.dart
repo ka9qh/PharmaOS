@@ -40,8 +40,8 @@ class CashRegisterRepositoryImpl implements CashRegisterRepository {
   }
 
   @override
-  Future<List<TransactionEntity>> getTransactions({int? walletId}) async {
-    final txs = await _dataSource.getTransactions(walletId: walletId);
+  Future<List<TransactionEntity>> getTransactions({int? walletId, bool fullDay = false}) async {
+    final txs = await _dataSource.getTransactions(walletId: walletId, fullDay: fullDay);
     return txs
         .map((t) => TransactionEntity(
               id: t.id,

@@ -7,17 +7,26 @@ import '../../domain/services/daily_closing_service.dart';
 
 class PreExitShiftClosingDialog extends StatefulWidget {
   final VoidCallback onProceedToBackupAndExit;
+  final bool isAppExitMode;
 
   const PreExitShiftClosingDialog({
     super.key,
     required this.onProceedToBackupAndExit,
+    this.isAppExitMode = true,
   });
 
-  static Future<void> show(BuildContext context, {required VoidCallback onProceedToBackupAndExit}) async {
+  static Future<void> show(
+    BuildContext context, {
+    required VoidCallback onProceedToBackupAndExit,
+    bool isAppExitMode = true,
+  }) async {
     return showDialog<void>(
       context: context,
       barrierDismissible: false,
-      builder: (ctx) => PreExitShiftClosingDialog(onProceedToBackupAndExit: onProceedToBackupAndExit),
+      builder: (ctx) => PreExitShiftClosingDialog(
+        onProceedToBackupAndExit: onProceedToBackupAndExit,
+        isAppExitMode: isAppExitMode,
+      ),
     );
   }
 
@@ -50,7 +59,8 @@ class _PreExitShiftClosingDialogState extends State<PreExitShiftClosingDialog> {
 
   Future<void> _loadShiftData() async {
     setState(() => _isLoading = true);
-    final active = await ShiftManagerService.getActiveShift();
+    final active = await ShiftManagerService.getOrAutoResumeTodayShift() ??
+        await ShiftManagerService.getActiveShift();
     final stats = await ShiftManagerService.calculateLiveShiftStats();
 
     if (mounted) {
@@ -62,6 +72,12 @@ class _PreExitShiftClosingDialogState extends State<PreExitShiftClosingDialog> {
         _isLoading = false;
       });
     }
+  }
+
+  /// خروج مؤقت من البرنامج مع إبقاء اليومية الحالية مفتوحة للعودة بنفس اليوم بدون تصفير أو فتح يومية جديدة
+  void _quickTemporaryExitKeepShift() {
+    Navigator.pop(context);
+    widget.onProceedToBackupAndExit();
   }
 
   @override
@@ -231,6 +247,29 @@ class _PreExitShiftClosingDialogState extends State<PreExitShiftClosingDialog> {
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
+                            if (widget.isAppExitMode) ...[
+                              Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                                decoration: BoxDecoration(
+                                  color: const Color(0xFF0284C7).withValues(alpha: 0.14),
+                                  borderRadius: BorderRadius.circular(12),
+                                  border: Border.all(color: const Color(0xFF38BDF8).withValues(alpha: 0.45)),
+                                ),
+                                child: const Row(
+                                  children: [
+                                    Icon(Icons.lightbulb_outline_rounded, color: Color(0xFF38BDF8), size: 20),
+                                    SizedBox(width: 10),
+                                    Expanded(
+                                      child: Text(
+                                        'إذا كنت ستغلق البرنامج مؤقتاً وتعود للعمل في نفس اليوم، اختر «خروج مؤقت (نفس اليومية)» لتبقى يوميتك ورصيد الدرج مستمرين تلقائياً دون فتح يومية جديدة.',
+                                        style: TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.w600),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              const SizedBox(height: 14),
+                            ],
                             // 1. بطاقات الإحصاءات الأساسية للوردية
                             Row(
                               children: [
@@ -492,43 +531,65 @@ class _PreExitShiftClosingDialogState extends State<PreExitShiftClosingDialog> {
                     bottomRight: Radius.circular(24),
                   ),
                 ),
-                child: Row(
+                child: Wrap(
+                  spacing: 10,
+                  runSpacing: 10,
+                  alignment: WrapAlignment.spaceBetween,
+                  crossAxisAlignment: WrapCrossAlignment.center,
                   children: [
                     OutlinedButton.icon(
                       style: OutlinedButton.styleFrom(
                         foregroundColor: Colors.white70,
                         side: const BorderSide(color: Colors.white24),
-                        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+                        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
                         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
                       ),
                       icon: const Icon(Icons.arrow_back_rounded, size: 18),
-                      label: const Text('إلغاء والعودة للنظام'),
+                      label: const Text('إلغاء'),
                       onPressed: _isClosing ? null : () => Navigator.pop(context),
                     ),
-                    const SizedBox(width: 10),
                     FilledButton.tonalIcon(
                       style: FilledButton.styleFrom(
-                        backgroundColor: const Color(0xFF0284C7).withValues(alpha: 0.15),
-                        foregroundColor: const Color(0xFF38BDF8),
-                        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+                        backgroundColor: const Color(0xFF334155),
+                        foregroundColor: Colors.white,
+                        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
                         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
                       ),
                       icon: const Icon(Icons.print_outlined, size: 18),
-                      label: const Text('طباعة تقرير Z-Report حراري 🖨️'),
+                      label: const Text('طباعة Z-Report 🖨️'),
                       onPressed: _isClosing ? null : _printThermalZReport,
                     ),
-                    const Spacer(),
+                    if (widget.isAppExitMode)
+                      FilledButton.icon(
+                        style: FilledButton.styleFrom(
+                          backgroundColor: const Color(0xFF0284C7),
+                          foregroundColor: Colors.white,
+                          padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 13),
+                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                        ),
+                        icon: const Icon(Icons.pause_circle_outline_rounded, size: 20),
+                        label: const Text(
+                          'خروج مؤقت (نفس اليومية)',
+                          style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.bold),
+                        ),
+                        onPressed: _isClosing ? null : _quickTemporaryExitKeepShift,
+                      ),
                     FilledButton.icon(
                       style: FilledButton.styleFrom(
                         backgroundColor: const Color(0xFF059669),
                         foregroundColor: Colors.white,
-                        padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 14),
+                        padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 13),
                         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
                       ),
                       icon: _isClosing
                           ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2))
                           : const Icon(Icons.check_circle_rounded, size: 20),
-                      label: const Text('تأكيد الإغلاق وتأمين النسخ والخروج 🔒', style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold)),
+                      label: Text(
+                        widget.isAppExitMode
+                            ? 'تقفيل الوردية نهائياً والخروج 🔒'
+                            : 'تأكيد تقفيل اليومية نهائياً 🔒',
+                        style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.bold),
+                      ),
                       onPressed: _isClosing ? null : _confirmAndClose,
                     ),
                   ],

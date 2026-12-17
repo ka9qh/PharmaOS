@@ -22,9 +22,15 @@ class CashDrawerBreakdownDialog extends StatefulWidget {
 
 class _CashDrawerBreakdownDialogState extends State<CashDrawerBreakdownDialog> {
   bool _isLoading = true;
-  LiveShiftStats? _stats;
+  bool _showFullDay = true; // افتراضياً نعرض ملخص اليوم بالكامل ليطابق «مبيعات اليوم» و«درج الصيدلية» بلا أي تضارب
+  LiveShiftStats? _todayStats;
+  LiveShiftStats? _shiftStats;
   ActiveShiftModel? _shift;
-  List<dynamic> _recentTransactions = [];
+  List<dynamic> _todayTransactions = [];
+  List<dynamic> _shiftTransactions = [];
+
+  LiveShiftStats? get _stats => _showFullDay ? _todayStats : _shiftStats;
+  List<dynamic> get _recentTransactions => _showFullDay ? _todayTransactions : _shiftTransactions;
 
   @override
   void initState() {
@@ -35,15 +41,20 @@ class _CashDrawerBreakdownDialogState extends State<CashDrawerBreakdownDialog> {
   Future<void> _loadData() async {
     setState(() => _isLoading = true);
     try {
-      final shift = await ShiftManagerService.getActiveShift();
-      final stats = await ShiftManagerService.getLiveStats();
-      final txs = await sl<CashRegisterRepository>().getTransactions(walletId: null);
+      final shift = await ShiftManagerService.getOrAutoResumeTodayShift() ??
+          await ShiftManagerService.getActiveShift();
+      final todayStats = await ShiftManagerService.calculateTodayFullStats();
+      final shiftStats = await ShiftManagerService.getLiveStats();
+      final todayTxs = await sl<CashRegisterRepository>().getTransactions(walletId: null, fullDay: true);
+      final shiftTxs = await sl<CashRegisterRepository>().getTransactions(walletId: null, fullDay: false);
 
       if (mounted) {
         setState(() {
           _shift = shift;
-          _stats = stats;
-          _recentTransactions = txs.take(15).toList();
+          _todayStats = todayStats;
+          _shiftStats = shiftStats;
+          _todayTransactions = todayTxs.take(25).toList();
+          _shiftTransactions = shiftTxs.take(25).toList();
           _isLoading = false;
         });
       }
@@ -117,9 +128,68 @@ class _CashDrawerBreakdownDialogState extends State<CashDrawerBreakdownDialog> {
                           ),
                         ],
                       ),
-                      const SizedBox(height: 16),
+                      const SizedBox(height: 12),
                       const Divider(height: 1, color: Color(0xFFE2E8F0)),
-                      const SizedBox(height: 16),
+                      const SizedBox(height: 12),
+
+                      // محول العرض الذكي: اليوم بالكامل مقابل الوردية الحالية فقط
+                      Container(
+                        padding: const EdgeInsets.all(4),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFF1F5F9),
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        child: Row(
+                          children: [
+                            Expanded(
+                              child: InkWell(
+                                borderRadius: BorderRadius.circular(8),
+                                onTap: () => setState(() => _showFullDay = true),
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(vertical: 8),
+                                  decoration: BoxDecoration(
+                                    color: _showFullDay ? const Color(0xFF0284C7) : Colors.transparent,
+                                    borderRadius: BorderRadius.circular(8),
+                                  ),
+                                  alignment: Alignment.center,
+                                  child: Text(
+                                    'ملخص اليوم بالكامل (تطابق فوري مع مبيعات اليوم)',
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.bold,
+                                      color: _showFullDay ? Colors.white : const Color(0xFF475569),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 6),
+                            Expanded(
+                              child: InkWell(
+                                borderRadius: BorderRadius.circular(8),
+                                onTap: () => setState(() => _showFullDay = false),
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(vertical: 8),
+                                  decoration: BoxDecoration(
+                                    color: !_showFullDay ? const Color(0xFF0F172A) : Colors.transparent,
+                                    borderRadius: BorderRadius.circular(8),
+                                  ),
+                                  alignment: Alignment.center,
+                                  child: Text(
+                                    _shift != null ? 'الوردية الحالية (#${_shift!.shiftNumber}) فقط' : 'الفترة الحالية فقط',
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.bold,
+                                      color: !_showFullDay ? Colors.white : const Color(0xFF475569),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: 12),
 
                       // Formula Cards Grid
                       if (_stats != null) ...[
@@ -127,17 +197,17 @@ class _CashDrawerBreakdownDialogState extends State<CashDrawerBreakdownDialog> {
                           children: [
                             Expanded(
                               child: _buildMetricTile(
-                                label: 'العهدة الافتتاحية',
+                                label: _showFullDay ? 'الرصيد المرحّل قبل اليوم' : 'العهدة الافتتاحية للوردية',
                                 amount: _stats!.openingCash,
                                 icon: Icons.lock_open,
                                 color: const Color(0xFF6366F1),
-                                badgeText: 'رصيد البداية',
+                                badgeText: _showFullDay ? 'مرحّل سابق' : 'رصيد البداية',
                               ),
                             ),
                             const SizedBox(width: 10),
                             Expanded(
                               child: _buildMetricTile(
-                                label: 'المبيعات النقدية (+)',
+                                label: _showFullDay ? 'المبيعات النقدية اليوم (+)' : 'مبيعات الوردية النقدية (+)',
                                 amount: _stats!.totalCashSales,
                                 icon: Icons.arrow_downward,
                                 color: const Color(0xFF10B981),
