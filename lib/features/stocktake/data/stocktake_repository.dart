@@ -236,6 +236,48 @@ class StocktakeRepository {
     await _recomputeSessionTotal(sessionId);
   }
 
+  /// تعديل سطر صنف مجرود بالمعرّف مباشرة (الكمية، الصلاحية، التشغيلة، القسم، التكلفة، والبيع)
+  Future<void> updateStocktakeItemById({
+    required int itemId,
+    required int sessionId,
+    required int medicineId,
+    required int actualQtyPills,
+    required double unitCostPerPill,
+    double sellingPricePerPill = 0.0,
+    double profitMarginPct = 20.0,
+    String? expiryDate,
+    String? batchNo,
+    String? categorySection,
+  }) async {
+    final sysRow = await _db.customSelect(
+      'SELECT COALESCE(SUM(quantity), 0) AS qty FROM batches WHERE medicine_id = ? AND quantity > 0;',
+      variables: [drift.Variable.withInt(medicineId)],
+    ).getSingle();
+    final systemQty = (sysRow.data['qty'] as num?)?.toInt() ?? 0;
+    final diffQty = actualQtyPills - systemQty;
+    final lineTotal = double.parse((actualQtyPills * unitCostPerPill).toStringAsFixed(2));
+
+    await _db.customStatement(
+      'UPDATE stocktake_items SET system_qty = ?, actual_qty = ?, unit_cost = ?, selling_price = ?, '
+      'profit_margin_pct = ?, expiry_date = ?, batch_no = ?, category_section = ?, diff_qty = ?, line_total = ? '
+      'WHERE id = ?;',
+      [
+        systemQty,
+        actualQtyPills,
+        unitCostPerPill,
+        sellingPricePerPill,
+        profitMarginPct,
+        expiryDate,
+        batchNo ?? '',
+        categorySection ?? 'أدوية',
+        diffQty,
+        lineTotal,
+        itemId,
+      ],
+    );
+    await _recomputeSessionTotal(sessionId);
+  }
+
   /// تعديل تعبئة الدواء (عدد الشرائط/الباكت وعدد الحبات/الشريط) مباشرة من شاشة الجرد وحفظها فوراً
   Future<void> updateMedicinePackaging({
     required int medicineId,

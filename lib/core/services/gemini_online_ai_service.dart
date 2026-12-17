@@ -28,7 +28,16 @@ class GeminiOnlineAiService {
   static String get _defaultApiKey => _officialApiKeys.first;
   static const String _geminiApiKeyPref = 'gemini_api_key_v1';
   static const String _geminiModel = 'gemini-3.8-flash';
-  static const List<String> _supportedModels = [_geminiModel, 'gemini-flash-latest', 'gemini-3.7-flash'];
+  // سلسلة النماذج الحية المُختَبرة فعلياً على المفاتيح (مع تبديل فوري عند الضغط 429/503)
+  static const List<String> supportedModels = [
+    _geminiModel,
+    'gemini-3.5-flash-lite',
+    'gemini-3.7-flash',
+    'gemini-4-carbon',
+    'gemini-4-neon',
+    'gemini-flash-latest',
+  ];
+  static const List<String> _supportedModels = supportedModels;
 
   // استرجاع جميع المفاتيح المرشحة مع تقديم المفتاح المخصص إن وجد
   static Future<List<String>> getAllCandidateKeys() async {
@@ -431,5 +440,91 @@ class GeminiOnlineAiService {
     // الانتقال الذكي للمحرك الصيدلاني المحلي في حال تعذر السحابة أو انقطاع الإنترنت
     final chatService = sl<PharmacistChatService>();
     return await chatService.answer(prompt);
+  }
+
+  /// دالة موحدة وسريعة لاستدعاء Gemini بصيغة JSON (تُستخدم في قارئ الفواتير + الوكيل الذكي + الديون القديمة)
+  /// تدور تلقائياً عبر النماذج الحية والمفاتيح الـ 4 وتتجاوز فوراً أي خطأ 404/429/503 دون تعليق.
+  static Future<({String? text, String? usedModel, String? error})> generateStructuredJson({
+    required String prompt,
+    List<String> imagesBase64 = const [],
+    double temperature = 0.1,
+    Duration timeoutPerAttempt = const Duration(seconds: 22),
+  }) async {
+    final candidateKeys = await getAllCandidateKeys();
+    if (candidateKeys.isEmpty) {
+      return (text: null, usedModel: null, error: 'مفتاح Gemini API غير مضبوط في الإعدادات.');
+    }
+
+    final parts = <Map<String, dynamic>>[
+      {'text': prompt},
+      for (final b64 in imagesBase64)
+        {
+          'inline_data': {
+            'mime_type': 'image/jpeg',
+            'data': b64,
+          }
+        },
+    ];
+
+    final requestBody = jsonEncode({
+      'contents': [
+        {'role': 'user', 'parts': parts}
+      ],
+      'generationConfig': {
+        'responseMimeType': 'application/json',
+        'temperature': temperature,
+      },
+    });
+
+    String? lastError;
+    // البدء بأسرع وأدق النماذج الحية (3.5-flash-lite أسرع للرؤية، و3.8-flash الأدق)
+    final modelOrder = imagesBase64.isNotEmpty
+        ? ['gemini-3.8-flash', 'gemini-3.5-flash-lite', 'gemini-3.7-flash', 'gemini-4-carbon', 'gemini-flash-latest']
+        : ['gemini-3.8-flash', 'gemini-3.5-flash-lite', 'gemini-3.7-flash', 'gemini-4-carbon', 'gemini-4-neon', 'gemini-flash-latest'];
+
+    for (final model in modelOrder) {
+      bool modelNotFound = false;
+      for (final apiKey in candidateKeys) {
+        try {
+          final url = Uri.parse(
+            'https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent?key=$apiKey',
+          );
+          final response = await http
+              .post(
+                url,
+                headers: {'Content-Type': 'application/json'},
+                body: requestBody,
+              )
+              .timeout(timeoutPerAttempt);
+
+          if (response.statusCode == 200) {
+            final data = jsonDecode(response.body) as Map<String, dynamic>;
+            final text = data['candidates']?[0]?['content']?['parts']?[0]?['text']?.toString();
+            if (text != null && text.trim().isNotEmpty) {
+              return (text: text.trim(), usedModel: model, error: null);
+            }
+          } else if (response.statusCode == 404) {
+            lastError = 'النموذج $model غير متاح حالياً (404)';
+            modelNotFound = true;
+            break; // انتقل فوراً للنموذج التالي
+          } else if (response.statusCode == 429 || response.statusCode == 503) {
+            lastError = 'ضغط مؤقت على المفتاح (${response.statusCode}) — جاري التبديل للمفتاح التالي';
+            continue; // انتقل فوراً للمفتاح التالي
+          } else {
+            lastError = 'HTTP ${response.statusCode} على $model';
+          }
+        } catch (e) {
+          lastError = 'انتهت المهلة أو تعذر الاتصال على $model: $e';
+          break; // لو النموذج بطيء/علق جرّب النموذج الأسرع التالي فوراً
+        }
+      }
+      if (modelNotFound) continue;
+    }
+
+    return (
+      text: null,
+      usedModel: null,
+      error: lastError ?? 'تعذر الاتصال بخدمة Gemini AI. تأكد من الاتصال بالإنترنت.',
+    );
   }
 }

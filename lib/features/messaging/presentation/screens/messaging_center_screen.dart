@@ -1,11 +1,9 @@
-// مركز الرسائل والتواصل + الوكيل الذكي للتحصيل (Gemini AI Agent) + شرح ربط الرقم - PharmaOS
+// مركز الرسائل والتواصل + الوكيل الذكي للتحصيل (Gemini 3.8/3.5 Live) + الربط الحقيقي برقم الصيدلية أو هاتف المدير - PharmaOS
 import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:http/http.dart' as http;
 import 'package:intl/intl.dart' hide TextDirection;
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:url_launcher/url_launcher.dart';
 
 import '../../../../core/database/app_database.dart';
 import '../../../../core/di/service_locator.dart';
@@ -63,15 +61,17 @@ class _MessagingCenterScreenState extends ConsumerState<MessagingCenterScreen> w
   int _selectedTemplateIdx = 0;
   final _templateBodyCtrl = TextEditingController(text: MessagingService.defaultTemplates.first.body);
 
-  // الوكيل الذكي للتحصيل (Gemini AI)
+  // الوكيل الذكي للتحصيل (Gemini AI Live)
   bool _generatingAi = false;
   String? _aiAgentStatus;
   final List<_AiSmartSuggestion> _aiSuggestions = [];
 
-  // إعدادات ربط رقم الصيدلية (WhatsApp Cloud API الاختيارية)
+  // إعدادات ربط رقم الصيدلية الحقيقي (WhatsApp Desktop | هاتف المدير عبر السحابة | WhatsApp Cloud API)
+  String _dispatchMode = 'whatsapp_desktop';
   final _waPhoneCtrl = TextEditingController();
   final _waPhoneIdCtrl = TextEditingController();
   final _waTokenCtrl = TextEditingController();
+  bool _testingConnection = false;
 
   void _onBusRefresh() {
     if (mounted) _loadData();
@@ -105,22 +105,39 @@ class _MessagingCenterScreenState extends ConsumerState<MessagingCenterScreen> w
     final prefs = await SharedPreferences.getInstance();
     if (!mounted) return;
     setState(() {
-      _waPhoneCtrl.text = prefs.getString('pharmacy_whatsapp_number') ?? '';
-      _waPhoneIdCtrl.text = prefs.getString('whatsapp_cloud_phone_id') ?? '';
-      _waTokenCtrl.text = prefs.getString('whatsapp_cloud_token') ?? '';
+      _dispatchMode = prefs.getString(MessagingService.prefModeKey) ?? 'whatsapp_desktop';
+      _waPhoneCtrl.text = prefs.getString(MessagingService.prefPharmacyNumberKey) ?? '';
+      _waPhoneIdCtrl.text = prefs.getString(MessagingService.prefCloudPhoneIdKey) ?? '';
+      _waTokenCtrl.text = prefs.getString(MessagingService.prefCloudTokenKey) ?? '';
     });
   }
 
   Future<void> _saveSettings() async {
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setString('pharmacy_whatsapp_number', _waPhoneCtrl.text.trim());
-    await prefs.setString('whatsapp_cloud_phone_id', _waPhoneIdCtrl.text.trim());
-    await prefs.setString('whatsapp_cloud_token', _waTokenCtrl.text.trim());
+    await prefs.setString(MessagingService.prefModeKey, _dispatchMode);
+    await prefs.setString(MessagingService.prefPharmacyNumberKey, _waPhoneCtrl.text.trim());
+    await prefs.setString(MessagingService.prefCloudPhoneIdKey, _waPhoneIdCtrl.text.trim());
+    await prefs.setString(MessagingService.prefCloudTokenKey, _waTokenCtrl.text.trim());
     if (mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('تم حفظ إعدادات ربط الرقم بنجاح ✓'), backgroundColor: Colors.teal),
+        const SnackBar(content: Text('تم حفظ إعدادات وقناة ربط الرقم بنجاح ✓'), backgroundColor: Colors.teal),
       );
     }
+  }
+
+  Future<void> _testLinkNow() async {
+    await _saveSettings();
+    setState(() => _testingConnection = true);
+    final res = await sl<MessagingService>().testConnection();
+    if (!mounted) return;
+    setState(() => _testingConnection = false);
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(res.message),
+        backgroundColor: res.success ? const Color(0xFF059669) : Colors.red.shade700,
+        duration: const Duration(seconds: 5),
+      ),
+    );
   }
 
   Future<void> _loadData() async {
@@ -129,7 +146,6 @@ class _MessagingCenterScreenState extends ConsumerState<MessagingCenterScreen> w
       final db = sl<AppDatabase>();
       final now = DateTime.now();
 
-      // جلب جميع العملاء مع رصيدهم الفعلي وأقدم فاتورة غير مسددة
       final custRows = await db.customSelect(
         'SELECT c.id, c.name, COALESCE(c.phone, \'\') AS phone, '
         '(COALESCE((SELECT SUM(s.total_amount) FROM sales s WHERE s.customer_id = c.id AND s.payment_method = \'آجل\' AND s.status NOT IN (\'cancelled\', \'void\')), 0) '
@@ -140,7 +156,6 @@ class _MessagingCenterScreenState extends ConsumerState<MessagingCenterScreen> w
         'FROM customers c WHERE c.is_active = 1 ORDER BY bal DESC, c.name ASC;',
       ).get();
 
-      // جلب جميع الموردين مع رصيدهم الفعلي
       final supRows = await db.customSelect(
         'SELECT s.id, s.name, COALESCE(s.contact_info, \'\') AS phone, '
         '(COALESCE((SELECT SUM(p.total_amount - p.paid_amount) FROM purchases p WHERE p.supplier_id = s.id), 0) '
@@ -189,13 +204,11 @@ class _MessagingCenterScreenState extends ConsumerState<MessagingCenterScreen> w
     }
   }
 
-  Future<void> _sendWhatsAppToParty(_PartyContactRow p, {String? customBody}) async {
-    if (p.phone.trim().isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('لا يوجد رقم هاتف مسجل لـ ${p.name}'), backgroundColor: Colors.orange),
-      );
-      return;
-    }
+  Future<void> _sendToParty(
+    _PartyContactRow p, {
+    String? customBody,
+    String? forceChannel,
+  }) async {
     final dateStr = DateFormat('yyyy-MM-dd').format(DateTime.now());
     final body = customBody ??
         MessagingService.renderTemplate(
@@ -205,43 +218,24 @@ class _MessagingCenterScreenState extends ConsumerState<MessagingCenterScreen> w
           currency: 'ر.ي',
           date: dateStr,
         );
-    final ok = await sl<MessagingService>().sendAndLog(
+    final res = await sl<MessagingService>().dispatchMessage(
       partyType: p.partyType,
       partyId: p.partyId,
       partyName: p.name,
       phone: p.phone,
       templateName: customBody != null ? 'الوكيل الذكي (Gemini AI)' : MessagingService.defaultTemplates[_selectedTemplateIdx].name,
       body: body,
+      forceChannel: forceChannel,
     );
     await _loadData();
     if (mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text(ok ? 'تم فتح محادثة واتساب مع ${p.name} وتوثيقها بالسجل ✓' : 'تعذر فتح واتساب لـ ${p.name}'),
-          backgroundColor: ok ? Colors.teal : Colors.orange,
+          content: Text(res.message),
+          backgroundColor: res.success ? Colors.teal : Colors.orange.shade800,
+          duration: const Duration(seconds: 4),
         ),
       );
-    }
-  }
-
-  Future<void> _sendSmsToParty(_PartyContactRow p) async {
-    final cleanPhone = WhatsAppUrlMessagingProvider.normalizeYemeniPhone(p.phone);
-    if (cleanPhone.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('لا يوجد رقم هاتف صالح لـ ${p.name}'), backgroundColor: Colors.orange),
-      );
-      return;
-    }
-    final body = MessagingService.renderTemplate(
-      _templateBodyCtrl.text,
-      name: p.name,
-      balance: p.balance.abs(),
-      currency: 'ر.ي',
-      date: DateFormat('yyyy-MM-dd').format(DateTime.now()),
-    );
-    final uri = Uri.parse('sms:+$cleanPhone?body=${Uri.encodeComponent(body)}');
-    if (await canLaunchUrl(uri)) {
-      await launchUrl(uri);
     }
   }
 
@@ -254,12 +248,12 @@ class _MessagingCenterScreenState extends ConsumerState<MessagingCenterScreen> w
       return;
     }
     for (final p in targets) {
-      await _sendWhatsAppToParty(p);
+      await _sendToParty(p);
       await Future.delayed(const Duration(milliseconds: 500));
     }
   }
 
-  /// تشغيل الوكيل الذكي للتحصيل باستخدام نفس مفتاح Gemini API المستخدم في المساعد الصيدلي
+  /// تشغيل الوكيل الذكي للتحصيل عبر محرك Gemini الموحد الحي (3.8-flash / 3.5-flash-lite / 3.7-flash / 4-carbon)
   Future<void> _runAiCollectionAgent() async {
     final debtors = _allParties.where((p) => p.balance > 0).take(12).toList();
     if (debtors.isEmpty) {
@@ -276,7 +270,6 @@ class _MessagingCenterScreenState extends ConsumerState<MessagingCenterScreen> w
       _aiSuggestions.clear();
     });
 
-    final keys = await GeminiOnlineAiService.getAllCandidateKeys();
     final summaryInput = debtors
         .map((d) => {
               'id': '${d.partyType}_${d.partyId}',
@@ -301,47 +294,29 @@ ${jsonEncode(summaryInput)}
 }
 ''';
 
-    Map<String, String> generated = {};
-    if (keys.isNotEmpty) {
-      for (final key in keys) {
-        try {
-          final uri = Uri.parse(
-            'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=$key',
-          );
-          final res = await http
-              .post(
-                uri,
-                headers: {'Content-Type': 'application/json'},
-                body: jsonEncode({
-                  'contents': [
-                    {
-                      'parts': [
-                        {'text': prompt}
-                      ]
-                    }
-                  ],
-                  'generationConfig': {'responseMimeType': 'application/json', 'temperature': 0.3},
-                }),
-              )
-              .timeout(const Duration(seconds: 25));
+    final aiRes = await GeminiOnlineAiService.generateStructuredJson(
+      prompt: prompt,
+      temperature: 0.3,
+      timeoutPerAttempt: const Duration(seconds: 20),
+    );
 
-          if (res.statusCode == 200) {
-            final root = jsonDecode(res.body) as Map<String, dynamic>;
-            final text = root['candidates']?.firstOrNull?['content']?['parts']?.firstOrNull?['text']?.toString() ?? '';
-            final decoded = jsonDecode(text) as Map<String, dynamic>;
-            final arr = decoded['reminders'] as List? ?? [];
-            for (final item in arr) {
-              if (item is Map) {
-                generated[item['id'].toString()] = item['message'].toString();
-              }
-            }
-            if (generated.isNotEmpty) break;
+    final generated = <String, String>{};
+    if (aiRes.text != null && aiRes.text!.isNotEmpty) {
+      try {
+        var cleaned = aiRes.text!.trim();
+        final sIdx = cleaned.indexOf('{');
+        final eIdx = cleaned.lastIndexOf('}');
+        if (sIdx >= 0 && eIdx > sIdx) cleaned = cleaned.substring(sIdx, eIdx + 1);
+        final decoded = jsonDecode(cleaned) as Map<String, dynamic>;
+        final arr = decoded['reminders'] as List? ?? [];
+        for (final item in arr) {
+          if (item is Map) {
+            generated[item['id'].toString()] = item['message'].toString();
           }
-        } catch (_) {}
-      }
+        }
+      } catch (_) {}
     }
 
-    // تعبئة المقترحات (مع بديل ذكي فوري إن تعذر الاتصال بالإنترنت)
     final todayStr = DateFormat('yyyy-MM-dd').format(DateTime.now());
     final built = <_AiSmartSuggestion>[];
     for (final d in debtors) {
@@ -357,8 +332,8 @@ ${jsonEncode(summaryInput)}
       _generatingAi = false;
       _aiSuggestions.addAll(built);
       _aiAgentStatus = generated.isNotEmpty
-          ? 'تم توليد ${built.length} إشعار تذكير ذكي عبر Gemini AI — راجع واضغط «موافقة وإرسال» ✓'
-          : 'تم توليد ${built.length} تذكير ذكي محلياً (لم يتوفر اتصال بـ Gemini) — راجع واضغط «موافقة وإرسال»';
+          ? 'تم توليد ${built.length} إشعار تذكير ذكي عبر (${aiRes.usedModel}) — راجع واضغط «موافقة وإرسال» ✓'
+          : 'تم توليد ${built.length} تذكير ذكي محلياً (${aiRes.error ?? 'بدون اتصال'}) — راجع واضغط «موافقة وإرسال»';
     });
   }
 
@@ -386,7 +361,7 @@ ${jsonEncode(summaryInput)}
             tabs: [
               Tab(icon: const Icon(Icons.people_alt_outlined), text: 'العملاء والموردون (${_allParties.length})'),
               Tab(icon: const Icon(Icons.auto_awesome_rounded), text: 'الوكيل الذكي للتحصيل ($debtorsCount)'),
-              const Tab(icon: Icon(Icons.settings_phone_rounded), text: 'إعداد وشرح ربط الرقم'),
+              const Tab(icon: Icon(Icons.settings_phone_rounded), text: 'ربط رقم الصيدلية / هاتف المدير'),
               Tab(icon: const Icon(Icons.history_rounded), text: 'سجل الرسائل (${_logs.length})'),
             ],
           ),
@@ -449,7 +424,6 @@ ${jsonEncode(summaryInput)}
                     selected: _partyFilter == 'overdue',
                     onSelected: (_) => setState(() => _partyFilter = 'overdue'),
                   ),
-                  const SizedBox(width: 8),
                   ...List.generate(MessagingService.defaultTemplates.length, (i) {
                     final t = MessagingService.defaultTemplates[i];
                     return ChoiceChip(
@@ -500,7 +474,7 @@ ${jsonEncode(summaryInput)}
                         ),
                         title: Row(
                           children: [
-                            Text(p.name, style: const TextStyle(fontWeight: FontWeight.bold)),
+                            Flexible(child: Text(p.name, style: const TextStyle(fontWeight: FontWeight.bold), overflow: TextOverflow.ellipsis)),
                             const SizedBox(width: 8),
                             Chip(
                               label: Text(p.partyType == 'customer' ? 'عميل' : 'مورد', style: const TextStyle(fontSize: 11)),
@@ -524,14 +498,19 @@ ${jsonEncode(summaryInput)}
                           children: [
                             FilledButton.icon(
                               style: FilledButton.styleFrom(backgroundColor: const Color(0xFF16A34A)),
-                              icon: const Icon(Icons.chat_rounded, size: 16),
-                              label: const Text('تذكير واتساب'),
-                              onPressed: () => _sendWhatsAppToParty(p),
+                              icon: const Icon(Icons.chat_rounded, size: 15),
+                              label: const Text('واتساب'),
+                              onPressed: () => _sendToParty(p),
                             ),
                             OutlinedButton.icon(
-                              icon: const Icon(Icons.sms_outlined, size: 16),
+                              icon: const Icon(Icons.phone_android_rounded, size: 15),
+                              label: const Text('عبر هاتف المدير'),
+                              onPressed: () => _sendToParty(p, forceChannel: 'owner_phone'),
+                            ),
+                            OutlinedButton.icon(
+                              icon: const Icon(Icons.sms_outlined, size: 15),
                               label: const Text('SMS'),
-                              onPressed: () => _sendSmsToParty(p),
+                              onPressed: () => _sendToParty(p, forceChannel: 'sms'),
                             ),
                           ],
                         ),
@@ -566,7 +545,7 @@ ${jsonEncode(summaryInput)}
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       const Text(
-                        'الوكيل الذكي للتحصيل (Gemini AI Messaging Agent)',
+                        'الوكيل الذكي للتحصيل (Gemini 3.8 / 3.5 AI Agent)',
                         style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 15),
                       ),
                       const SizedBox(height: 4),
@@ -620,17 +599,18 @@ ${jsonEncode(summaryInput)}
                                   Icon(sug.sent ? Icons.check_circle : Icons.notifications_active_rounded,
                                       color: sug.sent ? Colors.green : Colors.amber.shade800),
                                   const SizedBox(width: 8),
-                                  Text(
-                                    '${p.name} (${p.partyType == 'customer' ? 'عميل' : 'مورد'}) — الرصيد: ${_fmt.format(p.balance)} ر.ي',
-                                    style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
+                                  Expanded(
+                                    child: Text(
+                                      '${p.name} (${p.partyType == 'customer' ? 'عميل' : 'مورد'}) — الرصيد: ${_fmt.format(p.balance)} ر.ي',
+                                      style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
+                                    ),
                                   ),
-                                  const Spacer(),
                                   FilledButton.icon(
                                     style: FilledButton.styleFrom(backgroundColor: sug.sent ? Colors.grey : const Color(0xFF059669)),
                                     icon: const Icon(Icons.check_rounded, size: 17),
-                                    label: Text(sug.sent ? 'تم الإرسال ✓' : 'موافقة وإرسال عبر واتساب'),
+                                    label: Text(sug.sent ? 'تم الإرسال ✓' : 'موافقة وإرسال'),
                                     onPressed: () async {
-                                      await _sendWhatsAppToParty(p, customBody: sug.messageCtrl.text.trim());
+                                      await _sendToParty(p, customBody: sug.messageCtrl.text.trim());
                                       if (mounted) setState(() => sug.sent = true);
                                     },
                                   ),
@@ -670,65 +650,84 @@ ${jsonEncode(summaryInput)}
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  const Row(
-                    children: [
-                      Icon(Icons.verified_rounded, color: Colors.green, size: 24),
-                      SizedBox(width: 8),
-                      Text('الطريقة الأولى (مفعّلة ومجانية 100% — عبر WhatsApp Desktop أو Web)', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15)),
-                    ],
-                  ),
-                  const SizedBox(height: 10),
                   const Text(
-                    '1️⃣ ثبّت تطبيق WhatsApp Desktop على هذا الجهاز (أو سجّل الدخول في web.whatsapp.com برقم الصيدلية الرسمي).\n'
-                    '2️⃣ عند الضغط على زر «تذكير واتساب» بجانب أي عميل أو مورد، يقوم النظام تلقائياً بتصحيح الرقم اليمني (إضافة 967+) وفتح المحادثة بالنص والرصيد جاهزاً.\n'
-                    '3️⃣ اضغط Enter في واتساب ليصل التذكير فوراً من رقم صيدليتك الرسمي، ويُوثّق الإرسال تلقائياً في سجل الرسائل.',
-                    style: TextStyle(height: 1.7, fontSize: 13),
+                    'اختر قناة الإرسال الافتراضية المرتبطة برقم الصيدلية:',
+                    style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
+                  ),
+                  const SizedBox(height: 12),
+                  SegmentedButton<String>(
+                    segments: const [
+                      ButtonSegment(value: 'whatsapp_desktop', label: Text('واتساب الكمبيوتر (فوري)'), icon: Icon(Icons.laptop_windows)),
+                      ButtonSegment(value: 'owner_phone', label: Text('هاتف المدير (تطبيق PharmaOS)'), icon: Icon(Icons.phone_android)),
+                      ButtonSegment(value: 'whatsapp_cloud_api', label: Text('WhatsApp Cloud API (آلي)'), icon: Icon(Icons.cloud_done)),
+                    ],
+                    selected: {_dispatchMode},
+                    onSelectionChanged: (s) => setState(() => _dispatchMode = s.first),
+                  ),
+                  const SizedBox(height: 14),
+                  TextField(
+                    controller: _waPhoneCtrl,
+                    decoration: const InputDecoration(
+                      labelText: 'رقم واتساب / هاتف الصيدلية الرسمي (مثال: 776065503 أو 967776065503)',
+                      border: OutlineInputBorder(),
+                    ),
+                  ),
+                  if (_dispatchMode == 'whatsapp_cloud_api') ...[
+                    const SizedBox(height: 10),
+                    TextField(
+                      controller: _waPhoneIdCtrl,
+                      decoration: const InputDecoration(labelText: 'WhatsApp Cloud Phone Number ID', border: OutlineInputBorder()),
+                    ),
+                    const SizedBox(height: 10),
+                    TextField(
+                      controller: _waTokenCtrl,
+                      obscureText: true,
+                      decoration: const InputDecoration(labelText: 'WhatsApp Cloud Permanent Access Token', border: OutlineInputBorder()),
+                    ),
+                  ],
+                  const SizedBox(height: 14),
+                  Wrap(
+                    spacing: 10,
+                    runSpacing: 8,
+                    children: [
+                      FilledButton.icon(
+                        icon: const Icon(Icons.save_rounded),
+                        label: const Text('حفظ إعدادات الربط'),
+                        onPressed: _saveSettings,
+                      ),
+                      FilledButton.tonalIcon(
+                        icon: _testingConnection
+                            ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
+                            : const Icon(Icons.verified_user_outlined),
+                        label: const Text('فحص وتجربة الربط الفعلي الآن'),
+                        onPressed: _testingConnection ? null : _testLinkNow,
+                      ),
+                    ],
                   ),
                 ],
               ),
             ),
           ),
-          const SizedBox(height: 14),
-          Card(
+          const SizedBox(height: 12),
+          const Card(
             child: Padding(
-              padding: const EdgeInsets.all(16),
+              padding: EdgeInsets.all(16),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  const Row(
-                    children: [
-                      Icon(Icons.cloud_sync_rounded, color: Colors.indigo, size: 24),
-                      SizedBox(width: 8),
-                      Text('الطريقة الثانية (اختياري — ربط WhatsApp Cloud API الرسمي من Meta)', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15)),
-                    ],
-                  ),
-                  const SizedBox(height: 8),
-                  const Text(
-                    '1️⃣ أنشئ تطبيقاً على developers.facebook.com وأضف منتج WhatsApp Business.\n'
-                    '2️⃣ انسخ معرّف رقم الهاتف (Phone Number ID) ومفتاح الوصول (Permanent Access Token) وألصقهما أدناه للحفظ الآمن.',
-                    style: TextStyle(height: 1.6, fontSize: 12.5, color: Colors.blueGrey),
-                  ),
-                  const SizedBox(height: 12),
-                  TextField(
-                    controller: _waPhoneCtrl,
-                    decoration: const InputDecoration(labelText: 'رقم واتساب الصيدلية الرسمي (مثال: 967776065503)', border: OutlineInputBorder()),
-                  ),
-                  const SizedBox(height: 10),
-                  TextField(
-                    controller: _waPhoneIdCtrl,
-                    decoration: const InputDecoration(labelText: 'WhatsApp Cloud Phone Number ID (اختياري)', border: OutlineInputBorder()),
-                  ),
-                  const SizedBox(height: 10),
-                  TextField(
-                    controller: _waTokenCtrl,
-                    obscureText: true,
-                    decoration: const InputDecoration(labelText: 'WhatsApp Cloud API Token (اختياري)', border: OutlineInputBorder()),
-                  ),
-                  const SizedBox(height: 12),
-                  FilledButton.icon(
-                    icon: const Icon(Icons.save_rounded),
-                    label: const Text('حفظ إعدادات ربط الرقم'),
-                    onPressed: _saveSettings,
+                  Text('الخطة العملية لربط الرقم الحقيقي للصيدلية (3 خيارات شغالة 100%):', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15)),
+                  SizedBox(height: 10),
+                  Text(
+                    '1️⃣ واتساب الكمبيوتر (WhatsApp Desktop / Web — مجاني وفوري):\n'
+                    '   • ثبّت WhatsApp Desktop على كمبيوتر الصيدلية (أو افتح web.whatsapp.com) وامسح الباركود برقم الصيدلية الرسمي مرة واحدة فقط.\n'
+                    '   • فور الضغط على «واتساب» بجانب أي عميل أو مورد، يفتح النظام المحادثة بالرقم اليمني (+967) والرصيد والنص جاهزاً للإرسال مباشرة من رقم الصيدلية.\n\n'
+                    '2️⃣ عبر هاتف المدير (تطبيق PharmaOS Owner — مثالي عندما تكون الشريحة في جوال المدير):\n'
+                    '   • اختر «هاتف المدير» أعلاه (أو اضغط زر «عبر هاتف المدير» بجانب أي عميل).\n'
+                    '   • يرسل النظام بطاقة تذكير فورية عبر السحابة إلى «تطبيق المدير» على هاتفك تحتوي الرقم والرابط المباشر لتضغط إرسال من شريحتك/واتسابك بلمسة واحدة.\n\n'
+                    '3️⃣ الإرسال الآلي المباشر (WhatsApp Business Cloud API من Meta):\n'
+                    '   • أنشئ حساب مطور على developers.facebook.com، أضف رقم الصيدلية، وأدخل Phone Number ID + Access Token أعلاه.\n'
+                    '   • عند تفعيله، يرسل النظام الرسائل مباشرة في الخلفية عبر خوادم Meta الرسمية دون فتح متصفح.',
+                    style: TextStyle(height: 1.7, fontSize: 13),
                   ),
                 ],
               ),
@@ -753,7 +752,7 @@ ${jsonEncode(summaryInput)}
           child: ListTile(
             leading: const Icon(Icons.mark_chat_read_outlined, color: Colors.teal),
             title: Text('${log.partyName} (${log.phone}) — ${log.templateName}', style: const TextStyle(fontWeight: FontWeight.bold)),
-            subtitle: Text('${log.body}\n${DateFormat('yyyy-MM-dd HH:mm').format(log.sentAt)}'),
+            subtitle: Text('${log.body}\nالقناة: ${log.channel} • ${DateFormat('yyyy-MM-dd HH:mm').format(log.sentAt)}'),
             trailing: Chip(label: Text(log.status)),
           ),
         );

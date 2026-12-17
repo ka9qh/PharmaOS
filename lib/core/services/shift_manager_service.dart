@@ -316,7 +316,8 @@ class ShiftManagerService {
       }
       final double baseCash = lastClosing?.cashInDrawer ?? 0.0;
 
-      bool inWindow(DateTime dt) => since == null || !dt.isBefore(since);
+      // الحركات التي حدثت بعد وقت آخر إغلاق فقط (strictly after) لمنع تكرار حساب حركات أُغلقت بالفعل ضمن baseCash
+      bool inWindow(DateTime dt) => since == null || dt.isAfter(since);
 
       final sales = await db.select(db.sales).get();
       final cashSales = sales

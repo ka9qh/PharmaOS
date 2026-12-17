@@ -456,6 +456,284 @@ class _StocktakeScreenState extends ConsumerState<StocktakeScreen> with SingleTi
     }
   }
 
+  /// ربط أو قراءة باركود الشركة للصنف المحدد اختيارياً مباشرة من شاشة الجرد
+  Future<void> _bindBarcodeDialog(MedicineEntity med) async {
+    final codeCtrl = TextEditingController(text: med.barcode);
+    final codeFocus = FocusNode();
+    final saved = await showDialog<bool>(
+      context: context,
+      builder: (ctx) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          codeFocus.requestFocus();
+          codeCtrl.selection = TextSelection(baseOffset: 0, extentOffset: codeCtrl.text.length);
+        });
+        return Directionality(
+          textDirection: TextDirection.rtl,
+          child: AlertDialog(
+            title: Row(
+              children: [
+                const Icon(Icons.qr_code_scanner_rounded, color: Colors.teal),
+                const SizedBox(width: 8),
+                Expanded(child: Text('ربط باركود الصنف (اختياري) — ${med.nameAr}')),
+              ],
+            ),
+            content: SizedBox(
+              width: 440,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text(
+                    'مرّر علبة الدواء أمام قارئ الباركود الآن أو اكتب باركود الشركة يدوياً واضغط Enter ليُعتمد فوراً في البيع والجرد:',
+                    style: TextStyle(fontSize: 12.5, color: Colors.blueGrey),
+                  ),
+                  const SizedBox(height: 12),
+                  TextField(
+                    controller: codeCtrl,
+                    focusNode: codeFocus,
+                    autofocus: true,
+                    style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16, fontFamily: 'monospace'),
+                    decoration: const InputDecoration(
+                      labelText: 'باركود الشركة / الصنف',
+                      prefixIcon: Icon(Icons.qr_code_2_rounded, color: Colors.teal),
+                      border: OutlineInputBorder(),
+                    ),
+                    onSubmitted: (_) => Navigator.pop(ctx, true),
+                  ),
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('إلغاء')),
+              FilledButton.icon(
+                style: FilledButton.styleFrom(backgroundColor: Colors.teal),
+                icon: const Icon(Icons.check),
+                label: const Text('حفظ الباركود'),
+                onPressed: () => Navigator.pop(ctx, true),
+              ),
+            ],
+          ),
+        );
+      },
+    );
+
+    if (saved == true && codeCtrl.text.trim().isNotEmpty) {
+      final newBarcode = codeCtrl.text.trim();
+      await sl<MedicinesRepository>().updateBarcode(med.id, newBarcode, forceOverride: true);
+      final refreshed = await sl<MedicinesRepository>().getById(med.id);
+      if (mounted) {
+        if (refreshed != null && _selectedMed?.id == med.id) {
+          setState(() => _selectedMed = refreshed);
+        }
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('تم ربط الباركود ($newBarcode) بالدواء "${med.nameAr}" بنجاح ✓'), backgroundColor: Colors.teal),
+        );
+      }
+    }
+    codeCtrl.dispose();
+    codeFocus.dispose();
+  }
+
+  /// تعديل سطر صنف تم جرده مسبقاً (الكمية، الصلاحية بالتقويم، التشغيلة، القسم، التكلفة والبيع)
+  Future<void> _editExistingRowDialog(StocktakeItemEntity item) async {
+    final session = _activeSession;
+    if (session == null || session.status != 'draft') return;
+
+    final pillsPerPack = UnitConverter.toTotalPills(
+      packs: 1,
+      qtyPerPack: item.qtyPerPack,
+      qtyPerStrip: item.qtyPerStrip,
+      medicineType: item.medicineType,
+    ).clamp(1, 999999);
+    final qStrip = (item.qtyPerStrip != null && item.qtyPerStrip! > 0) ? item.qtyPerStrip! : 1;
+
+    final initPacks = item.actualQty ~/ pillsPerPack;
+    final remAfterPacks = item.actualQty % pillsPerPack;
+    final initStrips = item.medicineType == 1 ? (remAfterPacks ~/ qStrip) : 0;
+    final initPills = item.medicineType == 1 ? (remAfterPacks % qStrip) : remAfterPacks;
+
+    final packsCtrl = TextEditingController(text: '$initPacks');
+    final stripsCtrl = TextEditingController(text: '$initStrips');
+    final pillsCtrl = TextEditingController(text: '$initPills');
+    final batchCtrl = TextEditingController(text: item.batchNo ?? '');
+    final packCostCtrl = TextEditingController(text: (item.unitCost * pillsPerPack).toStringAsFixed(2));
+    final marginCtrl = TextEditingController(text: item.profitMarginPct.toStringAsFixed(1));
+    final packSellCtrl = TextEditingController(text: (item.sellingPrice * pillsPerPack).toStringAsFixed(2));
+    DateTime expDate = DateTime.tryParse(item.expiryDate ?? '') ?? DateTime.now().add(const Duration(days: 365));
+    String sec = _sections.contains(item.categorySection) ? item.categorySection! : 'أدوية';
+
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setD) => Directionality(
+          textDirection: TextDirection.rtl,
+          child: AlertDialog(
+            title: Text('تعديل الصنف المجرود — ${item.medicineName}'),
+            content: SizedBox(
+              width: 500,
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Row(
+                      children: [
+                        Expanded(child: TextField(controller: packsCtrl, keyboardType: TextInputType.number, textAlign: TextAlign.center, decoration: const InputDecoration(labelText: 'باكت', border: OutlineInputBorder(), isDense: true))),
+                        const SizedBox(width: 8),
+                        Expanded(child: TextField(controller: stripsCtrl, keyboardType: TextInputType.number, textAlign: TextAlign.center, decoration: const InputDecoration(labelText: 'شريط', border: OutlineInputBorder(), isDense: true))),
+                        const SizedBox(width: 8),
+                        Expanded(child: TextField(controller: pillsCtrl, keyboardType: TextInputType.number, textAlign: TextAlign.center, decoration: const InputDecoration(labelText: 'حبة', border: OutlineInputBorder(), isDense: true))),
+                      ],
+                    ),
+                    const SizedBox(height: 10),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: InkWell(
+                            onTap: () async {
+                              final picked = await showDatePicker(
+                                context: ctx,
+                                initialDate: expDate,
+                                firstDate: DateTime(2020),
+                                lastDate: DateTime(2040),
+                              );
+                              if (picked != null) setD(() => expDate = picked);
+                            },
+                            child: InputDecorator(
+                              decoration: const InputDecoration(
+                                labelText: 'تاريخ الصلاحية (اختر)',
+                                border: OutlineInputBorder(),
+                                isDense: true,
+                                suffixIcon: Icon(Icons.calendar_month_rounded, color: Colors.teal),
+                              ),
+                              child: Text(DateFormat('yyyy-MM-dd').format(expDate), style: const TextStyle(fontWeight: FontWeight.bold)),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: TextField(controller: batchCtrl, decoration: const InputDecoration(labelText: 'رقم التشغيلة', border: OutlineInputBorder(), isDense: true)),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 10),
+                    DropdownButtonFormField<String>(
+                      value: sec,
+                      isExpanded: true,
+                      decoration: const InputDecoration(labelText: 'القسم', border: OutlineInputBorder(), isDense: true),
+                      items: _sections.map((s) => DropdownMenuItem(value: s, child: Text(s, overflow: TextOverflow.ellipsis))).toList(),
+                      onChanged: (v) => setD(() => sec = v ?? 'أدوية'),
+                    ),
+                    const SizedBox(height: 10),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: TextField(
+                            controller: packCostCtrl,
+                            keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                            decoration: const InputDecoration(labelText: 'تكلفة الباكت', border: OutlineInputBorder(), isDense: true),
+                            onChanged: (v) {
+                              final c = double.tryParse(v) ?? 0;
+                              final m = double.tryParse(marginCtrl.text) ?? 20;
+                              if (c > 0) {
+                                packSellCtrl.text = SmartPricingEngine.calculateSellingPrice(cost: c, marginPct: m).toStringAsFixed(2);
+                              }
+                            },
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        SizedBox(
+                          width: 85,
+                          child: TextField(
+                            controller: marginCtrl,
+                            keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                            decoration: const InputDecoration(labelText: 'ربح %', border: OutlineInputBorder(), isDense: true),
+                            onChanged: (v) {
+                              final m = double.tryParse(v) ?? 0;
+                              final c = double.tryParse(packCostCtrl.text) ?? 0;
+                              if (c > 0) {
+                                packSellCtrl.text = SmartPricingEngine.calculateSellingPrice(cost: c, marginPct: m).toStringAsFixed(2);
+                              }
+                            },
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: TextField(
+                            controller: packSellCtrl,
+                            keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                            decoration: const InputDecoration(labelText: 'بيع الباكت', border: OutlineInputBorder(), isDense: true),
+                            onChanged: (v) {
+                              final s = double.tryParse(v) ?? 0;
+                              final c = double.tryParse(packCostCtrl.text) ?? 0;
+                              if (c > 0 && s > 0) {
+                                marginCtrl.text = SmartPricingEngine.calculateMarginPct(cost: c, sellingPrice: s).toStringAsFixed(1);
+                              }
+                            },
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            actions: [
+              TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('إلغاء')),
+              FilledButton.icon(
+                style: FilledButton.styleFrom(backgroundColor: const Color(0xFF059669)),
+                icon: const Icon(Icons.save_rounded),
+                label: const Text('حفظ التعديلات'),
+                onPressed: () => Navigator.pop(ctx, true),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+
+    if (ok == true) {
+      final newTotalPills = UnitConverter.toTotalPills(
+        packs: int.tryParse(packsCtrl.text.trim()) ?? 0,
+        strips: int.tryParse(stripsCtrl.text.trim()) ?? 0,
+        pills: int.tryParse(pillsCtrl.text.trim()) ?? 0,
+        qtyPerPack: item.qtyPerPack,
+        qtyPerStrip: item.qtyPerStrip,
+        medicineType: item.medicineType,
+      );
+      if (newTotalPills > 0) {
+        final newPackCost = double.tryParse(packCostCtrl.text.trim()) ?? 0;
+        final newPackSell = double.tryParse(packSellCtrl.text.trim()) ?? 0;
+        final newMargin = double.tryParse(marginCtrl.text.trim()) ?? 20;
+        await sl<StocktakeRepository>().updateStocktakeItemById(
+          itemId: item.id,
+          sessionId: session.id,
+          medicineId: item.medicineId,
+          actualQtyPills: newTotalPills,
+          unitCostPerPill: newPackCost / pillsPerPack,
+          sellingPricePerPill: newPackSell / pillsPerPack,
+          profitMarginPct: newMargin,
+          expiryDate: DateFormat('yyyy-MM-dd').format(expDate),
+          batchNo: batchCtrl.text.trim(),
+          categorySection: sec,
+        );
+        await _loadData();
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text('تم تحديث بيانات الصنف "${item.medicineName}" بنجاح ✓'), backgroundColor: Colors.teal),
+          );
+        }
+      }
+    }
+
+    packsCtrl.dispose();
+    stripsCtrl.dispose();
+    pillsCtrl.dispose();
+    batchCtrl.dispose();
+    packCostCtrl.dispose();
+    marginCtrl.dispose();
+    packSellCtrl.dispose();
+  }
+
   Future<void> _saveRapidItem({bool duplicateForAnotherExpiry = false}) async {
     final session = _activeSession;
     final med = _selectedMed;
@@ -896,6 +1174,21 @@ class _StocktakeScreenState extends ConsumerState<StocktakeScreen> with SingleTi
                           ),
                           onPressed: _editPackagingInline,
                         ),
+                        FilledButton.tonalIcon(
+                          icon: const Icon(Icons.qr_code_2_rounded, size: 16),
+                          label: Text(
+                            _selectedMed!.barcode.isNotEmpty
+                                ? 'باركود الصنف: ${_selectedMed!.barcode} (تغيير)'
+                                : '+ ربط باركود الصنف (اختياري)',
+                            style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
+                          ),
+                          style: FilledButton.styleFrom(
+                            visualDensity: VisualDensity.compact,
+                            backgroundColor: Colors.white,
+                            foregroundColor: Colors.indigo.shade800,
+                          ),
+                          onPressed: () => _bindBarcodeDialog(_selectedMed!),
+                        ),
                         const Text(
                           '💡 يمكنك إدخال نفس الصنف أكثر من مرة بتواريخ صلاحية مختلفة (كل تاريخ يُحفظ كدفعة مستقلة)',
                           style: TextStyle(fontSize: 11, color: Colors.blueGrey),
@@ -1115,6 +1408,13 @@ class _StocktakeScreenState extends ConsumerState<StocktakeScreen> with SingleTi
                                 ? Row(
                                     mainAxisSize: MainAxisSize.min,
                                     children: [
+                                      Tooltip(
+                                        message: 'تعديل الصنف المجرود',
+                                        child: IconButton(
+                                          icon: const Icon(Icons.edit_outlined, color: Colors.blue, size: 18),
+                                          onPressed: () => _editExistingRowDialog(item),
+                                        ),
+                                      ),
                                       Tooltip(
                                         message: 'تكرار الصنف بكمية وتاريخ صلاحية آخر',
                                         child: IconButton(

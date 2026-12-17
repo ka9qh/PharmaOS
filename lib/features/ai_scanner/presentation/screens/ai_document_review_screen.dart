@@ -613,7 +613,7 @@ class _AiDocumentReviewScreenState extends ConsumerState<AiDocumentReviewScreen>
                       children: [
                         CircularProgressIndicator(),
                         SizedBox(height: 14),
-                        Text('جاري ضغط الصورة وتحليلها سريعاً عبر Gemini 2.5 Flash...', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15)),
+                        Text('جاري ضغط الصورة وتحليلها سريعاً عبر Gemini AI (3.8 / 3.5)...', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15)),
                         SizedBox(height: 6),
                         Text('الحد الأقصى للانتظار 30 ثانية — يتم استخراج الأصناف والكشوفات والتواريخ والأرصدة تلقائياً', style: TextStyle(fontSize: 12, color: Colors.blueGrey)),
                       ],

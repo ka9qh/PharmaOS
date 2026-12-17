@@ -71,7 +71,7 @@ class _RolesScreenState extends ConsumerState<RolesScreen> {
                           child: Text(user.fullName[0]),
                         ),
                         title: Text(user.fullName),
-                        subtitle: Text('الدور: ${RoleGuard.roleFromString(user.role).name} - ${user.username}'),
+                        subtitle: Text('الدور: ${user.role.name} - ${user.username}'),
                         trailing: const Icon(Icons.security),
                         onTap: () {
                           _showPermissionsDialog(context, user);
@@ -105,7 +105,7 @@ class UserPermissionsDialog extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final overridesAsync = ref.watch(rolesProvider(user.id));
-    final baseRole = RoleGuard.roleFromString(user.role);
+    final baseRole = user.role;
     final defaults = RoleGuard.defaultsFor(baseRole);
 
     return Directionality(

@@ -2,9 +2,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'dart:typed_data';
 import 'package:flutter/foundation.dart';
-import 'package:http/http.dart' as http;
 import 'package:image/image.dart' as img;
 import 'package:intl/intl.dart';
 import 'package:path/path.dart' as p;
@@ -156,12 +154,6 @@ class AiDocumentScannerService {
   final AppDatabase _db;
   AiDocumentScannerService(this._db);
 
-  static const List<String> _visionModels = [
-    'gemini-2.5-flash',
-    'gemini-2.0-flash',
-    'gemini-flash-latest',
-  ];
-
   static String _normalizeCurrency(String? raw) {
     final c = (raw ?? '').trim().toUpperCase();
     if (c.contains('SAR') || c.contains('سعودي')) return 'SAR';
@@ -308,7 +300,7 @@ class AiDocumentScannerService {
     }).toList();
   }
 
-  /// تحليل صورة أو عدة صور بسرعة عالية عبر Gemini 2.5 Flash مع ضغط الصورة و JSON منضبط و Timeout 30s
+  /// تحليل صورة أو عدة صور بسرعة عالية عبر سلسلة نماذج Gemini الحية (3.8-flash / 3.5-flash-lite / 3.7-flash / 4-carbon) مع ضغط الصورة وتبديل المفاتيح التلقائي
   Future<AiDocumentScanResult> analyzeImages(List<File> files, {double defaultMarginPct = 20.0}) async {
     if (files.isEmpty) {
       return const AiDocumentScanResult(
@@ -318,17 +310,6 @@ class AiDocumentScannerService {
       );
     }
 
-    final keys = await GeminiOnlineAiService.getAllCandidateKeys();
-    if (keys.isEmpty) {
-      return const AiDocumentScanResult(
-        documentType: 'purchase_invoice',
-        partyName: '',
-        errorMessage: 'مفتاح Gemini API غير مضبوط في الإعدادات.',
-      );
-    }
-
-    // 1. ضغط الصور بالتوازي قبل الإرسال لتسريع التحليل خلال ثوانٍ
-    final parts = <Map<String, dynamic>>[];
     const prompt = '''
 أنت محاسب صيدليات يمني خبير ومحلل مستندات طبية ومالية.
 حلل صور المستند المرفق بدقة عالية واكتشف نوعه تلقائياً:
@@ -374,18 +355,12 @@ class AiDocumentScannerService {
 }
 ''';
 
-    parts.add({'text': prompt});
-
+    final imagesB64 = <String>[];
     for (final file in files) {
       try {
         final rawBytes = await file.readAsBytes();
         final compressed = await compute(_compressImageForVision, rawBytes);
-        parts.add({
-          'inline_data': {
-            'mime_type': 'image/jpeg',
-            'data': base64Encode(compressed),
-          }
-        });
+        imagesB64.add(base64Encode(compressed));
       } catch (e) {
         return AiDocumentScanResult(
           documentType: 'purchase_invoice',
@@ -395,56 +370,21 @@ class AiDocumentScannerService {
       }
     }
 
-    String? lastError;
-    for (final apiKey in keys) {
-      for (final model in _visionModels) {
-        try {
-          final uri = Uri.parse(
-            'https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent?key=$apiKey',
-          );
-          final body = jsonEncode({
-            'contents': [
-              {'parts': parts}
-            ],
-            'generationConfig': {
-              'responseMimeType': 'application/json',
-              'temperature': 0.1,
-            },
-          });
+    final aiRes = await GeminiOnlineAiService.generateStructuredJson(
+      prompt: prompt,
+      imagesBase64: imagesB64,
+      temperature: 0.1,
+      timeoutPerAttempt: const Duration(seconds: 22),
+    );
 
-          final response = await http
-              .post(
-                uri,
-                headers: {'Content-Type': 'application/json'},
-                body: body,
-              )
-              .timeout(const Duration(seconds: 30));
-
-          if (response.statusCode == 200) {
-            final root = jsonDecode(response.body) as Map<String, dynamic>;
-            final candidates = root['candidates'] as List?;
-            final text = candidates?.firstOrNull?['content']?['parts']?.firstOrNull?['text']?.toString();
-            if (text != null && text.trim().isNotEmpty) {
-              return _parseJsonResponse(text, defaultMarginPct: defaultMarginPct);
-            }
-          } else {
-            lastError = 'HTTP ${response.statusCode}: ${response.body.length > 140 ? response.body.substring(0, 140) : response.body}';
-            if (response.statusCode == 400 || response.statusCode == 404) {
-              continue; // جرب النموذج التالي
-            }
-          }
-        } on TimeoutException {
-          lastError = 'انتهت مهلة التحليل (30 ثانية). تحقق من سرعة الإنترنت أو أعد المحاولة.';
-        } catch (e) {
-          lastError = 'تعذر الاتصال بخدمة Gemini AI: $e';
-        }
-      }
+    if (aiRes.text != null && aiRes.text!.isNotEmpty) {
+      return _parseJsonResponse(aiRes.text!, defaultMarginPct: defaultMarginPct);
     }
 
     return AiDocumentScanResult(
       documentType: 'purchase_invoice',
       partyName: '',
-      errorMessage: lastError ?? 'تعذر تحليل الصورة بالذكاء الاصطناعي. تأكد من الاتصال بالإنترنت ومفتاح Gemini API.',
+      errorMessage: aiRes.error ?? 'تعذر تحليل الصورة بالذكاء الاصطناعي. تأكد من الاتصال بالإنترنت ومفتاح Gemini API.',
     );
   }
 
