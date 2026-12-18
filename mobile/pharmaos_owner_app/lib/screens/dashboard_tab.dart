@@ -1,7 +1,7 @@
 // لوحة التحكم الرئيسية الشاملة للمدير (تصميم بسيط وفاتح + جداول نظام كاملة)
 import 'dart:async';
 import 'package:flutter/material.dart';
-import 'package:intl/intl.dart';
+import 'package:intl/intl.dart' hide TextDirection;
 import '../models/models.dart';
 import '../services/catalog_db_service.dart';
 import '../services/owner_api_service.dart';
@@ -31,6 +31,7 @@ class _DashboardTabState extends State<DashboardTab> {
   CatalogStats? _catalogStats;
   bool _loading = true;
   bool _syncingNow = false;
+  bool _zeroingDrawer = false;
   Timer? _autoRefreshTimer;
 
   final _fmt = NumberFormat('#,##0.##', 'en');
@@ -75,6 +76,103 @@ class _DashboardTabState extends State<DashboardTab> {
     await Future.delayed(const Duration(seconds: 2));
     await _loadData(silent: true);
     if (mounted) setState(() => _syncingNow = false);
+  }
+
+  Future<void> _confirmRemoteZeroDrawer(DashboardSummary s) async {
+    final reasonCtrl = TextEditingController(
+      text: 'توريد نقدية الدرج للخزنة الرئيسية (بأمر المدير عبر الهاتف)',
+    );
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => Directionality(
+        textDirection: TextDirection.rtl,
+        child: AlertDialog(
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+          title: const Row(
+            children: [
+              Icon(Icons.cleaning_services_rounded, color: OwnerTheme.dangerRed),
+              SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  'تصفير درج الصيدلية عن بُعد',
+                  style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800),
+                ),
+              ),
+            ],
+          ),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: OwnerTheme.primaryTealSoft,
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: Text(
+                  'النقد الحالي بالدرج: ${_fmt.format(s.cashInDrawer)} ر.ي\nسيتم تصفير الدرج إلى 0 ر.ي وتوريد المبلغ للخزنة دون التأثير على إجمالي المبيعات أو صافي الأرباح.',
+                  style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600, height: 1.45),
+                ),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: reasonCtrl,
+                decoration: const InputDecoration(
+                  labelText: 'البيان / سبب التصفير',
+                  border: OutlineInputBorder(),
+                ),
+                maxLines: 2,
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('إلغاء'),
+            ),
+            ElevatedButton.icon(
+              onPressed: () => Navigator.pop(ctx, true),
+              style: ElevatedButton.styleFrom(
+                backgroundColor: OwnerTheme.dangerRed,
+                foregroundColor: Colors.white,
+              ),
+              icon: const Icon(Icons.check_circle_outline, size: 18),
+              label: const Text('تأكيد تصفير الدرج'),
+            ),
+          ],
+        ),
+      ),
+    );
+    final reason = reasonCtrl.text.trim();
+    reasonCtrl.dispose();
+    if (confirmed != true || !mounted) return;
+
+    setState(() => _zeroingDrawer = true);
+    final ok = await OwnerApiService.sendRemoteCommand(
+      cfg: widget.config,
+      commandType: 'zero_cash_drawer',
+      payload: {
+        'reason': reason.isEmpty ? 'تصفير الدرج وتوريد للخزنة' : reason,
+      },
+    );
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          ok
+              ? 'تم إرسال أمر تصفير درج الصيدلية للنظام بنجاح — جارٍ تحديث الرصيد...'
+              : 'تعذر إرسال الأمر للسحابة، تحقق من الاتصال بالإنترنت.',
+        ),
+        backgroundColor: ok ? OwnerTheme.successGreen : OwnerTheme.dangerRed,
+      ),
+    );
+    if (ok) {
+      await Future.delayed(const Duration(seconds: 3));
+      await _loadData(silent: true);
+    }
+    if (mounted) setState(() => _zeroingDrawer = false);
   }
 
   @override
@@ -160,6 +258,10 @@ class _DashboardTabState extends State<DashboardTab> {
                   ),
                   const SizedBox(height: 12),
                   if (s != null) ...[
+                    if (s.alertBatches.isNotEmpty || s.expiringSoonCount > 0) ...[
+                      _buildUrgentExpiryBanner(s),
+                      const SizedBox(height: 10),
+                    ],
                     _buildShiftDrawerBanner(s),
                     const SizedBox(height: 12),
                     _buildKpiGrid(s, cat),
@@ -213,48 +315,132 @@ class _DashboardTabState extends State<DashboardTab> {
     );
   }
 
+  Widget _buildUrgentExpiryBanner(DashboardSummary s) {
+    final expiredCount = s.alertBatches.where((b) => b.isExpired).length;
+    final soonCount = s.alertBatches.where((b) => !b.isExpired).length;
+    final totalUrgent = s.alertBatches.isNotEmpty ? s.alertBatches.length : s.expiringSoonCount;
+    final hasExpired = expiredCount > 0;
+    final bannerColor = hasExpired ? OwnerTheme.dangerRed : OwnerTheme.accentAmber;
+
+    return InkWell(
+      onTap: () => widget.onSwitchTab(1),
+      borderRadius: BorderRadius.circular(12),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+        decoration: BoxDecoration(
+          color: bannerColor.withOpacity(0.10),
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(color: bannerColor.withOpacity(0.45)),
+        ),
+        child: Row(
+          children: [
+            Icon(
+              hasExpired ? Icons.error_outline_rounded : Icons.warning_amber_rounded,
+              color: bannerColor,
+              size: 22,
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    hasExpired
+                        ? 'تنبيه عاجل: يوجد $expiredCount دفعة منتهية الصلاحية!'
+                        : 'تنبيه صلاحية: يوجد $totalUrgent صنف/دفعة قريبة الانتهاء',
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w800,
+                      color: bannerColor,
+                    ),
+                  ),
+                  if (soonCount > 0 || hasExpired)
+                    Text(
+                      'منتهي: $expiredCount • قريب الانتهاء (≤ 90 يوم): $soonCount — اضغط للمراجعة والارتجاع',
+                      style: const TextStyle(fontSize: 11, color: OwnerTheme.textSecondary),
+                    ),
+                ],
+              ),
+            ),
+            Icon(Icons.chevron_left_rounded, color: bannerColor),
+          ],
+        ),
+      ),
+    );
+  }
+
   Widget _buildShiftDrawerBanner(DashboardSummary s) {
     final sh = s.activeShift;
     return Container(
       padding: const EdgeInsets.all(14),
       decoration: OwnerTheme.cardDecoration(),
-      child: Row(
+      child: Column(
         children: [
-          Container(
-            padding: const EdgeInsets.all(10),
-            decoration: BoxDecoration(
-              color: OwnerTheme.primaryTealSoft,
-              borderRadius: BorderRadius.circular(10),
-            ),
-            child: const Icon(Icons.point_of_sale_outlined, color: OwnerTheme.primaryTeal),
-          ),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  sh == null || sh.isClosed
-                      ? 'صندوق الصيدلية (الدرج الحالي)'
-                      : 'الوردية #${sh.shiftNumber} • ${sh.cashierName}',
-                  style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14),
+          Row(
+            children: [
+              Container(
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: OwnerTheme.primaryTealSoft,
+                  borderRadius: BorderRadius.circular(10),
                 ),
-                const SizedBox(height: 2),
-                Text(
-                  'نقدي: ${_fmt.format(s.cashInDrawer)} ر.ي  •  محفظة: ${_fmt.format(s.walletSalesToday)}  •  آجل: ${_fmt.format(s.creditSalesToday)}',
-                  style: const TextStyle(fontSize: 11.5, color: OwnerTheme.textSecondary),
+                child: const Icon(Icons.point_of_sale_outlined, color: OwnerTheme.primaryTeal),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      sh == null || sh.isClosed
+                          ? 'صندوق الصيدلية (الدرج الحالي)'
+                          : 'الوردية #${sh.shiftNumber} • ${sh.cashierName}',
+                      style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      'نقدي: ${_fmt.format(s.cashInDrawer)} ر.ي  •  محفظة: ${_fmt.format(s.walletSalesToday)}  •  آجل: ${_fmt.format(s.creditSalesToday)}',
+                      style: const TextStyle(fontSize: 11.5, color: OwnerTheme.textSecondary),
+                    ),
+                  ],
                 ),
-              ],
-            ),
+              ),
+              Text(
+                '${_fmt.format(s.cashInDrawer)}\nر.ي',
+                textAlign: TextAlign.center,
+                style: const TextStyle(
+                  fontWeight: FontWeight.w800,
+                  fontSize: 15,
+                  color: OwnerTheme.primaryTeal,
+                ),
+              ),
+            ],
           ),
-          Text(
-            '${_fmt.format(s.cashInDrawer)}\nر.ي',
-            textAlign: TextAlign.center,
-            style: const TextStyle(
-              fontWeight: FontWeight.w800,
-              fontSize: 15,
-              color: OwnerTheme.primaryTeal,
-            ),
+          const SizedBox(height: 10),
+          Row(
+            children: [
+              Expanded(
+                child: OutlinedButton.icon(
+                  onPressed: _zeroingDrawer ? null : () => _confirmRemoteZeroDrawer(s),
+                  icon: _zeroingDrawer
+                      ? const SizedBox(
+                          width: 14,
+                          height: 14,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.cleaning_services_rounded, size: 16),
+                  label: const Text(
+                    'تصفير الدرج (توريد للخزنة)',
+                    style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
+                  ),
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: OwnerTheme.dangerRed,
+                    side: BorderSide(color: OwnerTheme.dangerRed.withOpacity(0.45)),
+                    padding: const EdgeInsets.symmetric(vertical: 8),
+                  ),
+                ),
+              ),
+            ],
           ),
         ],
       ),

@@ -14,8 +14,13 @@ import '../../domain/entities/settings_entity.dart';
 import 'dashboard_layout_manager_screen.dart';
 import 'medicine_import_screen.dart';
 import '../../../hardware/presentation/screens/hardware_management_screen.dart';
+import '../../../../core/di/service_locator.dart';
+import '../../../../core/errors/app_exceptions.dart';
+import '../../../../core/security/role_guard.dart';
 import '../../../../core/services/screenshot_service.dart';
 import '../../../../core/services/ai_floating_settings_service.dart';
+import '../../../auth/presentation/providers/auth_provider.dart';
+import '../../../users/domain/repositories/users_repository.dart';
 import '../widgets/update_checker_card.dart';
 import '../widgets/cloud_sync_card.dart';
 import '../widgets/secure_activation_tokens_card.dart';
@@ -42,6 +47,16 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   
   bool _taxEnabled = false;
   final _taxRateController = TextEditingController();
+
+  // قسم بيانات دخول المدير (للمدير فقط)
+  final _adminCurrentPassCtrl = TextEditingController();
+  final _adminNewUsernameCtrl = TextEditingController();
+  final _adminNewPassCtrl = TextEditingController();
+  final _adminConfirmPassCtrl = TextEditingController();
+  bool _adminUsernameInitialized = false;
+  bool _savingAdminCreds = false;
+  bool _obscureAdminCurrent = true;
+  bool _obscureAdminNew = true;
   
   bool _initialized = false;
   String? _nameError, _reorderError;
@@ -72,7 +87,82 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     _savePathController.dispose();
     _absenceDeductionController.dispose();
     _taxRateController.dispose();
+    _adminCurrentPassCtrl.dispose();
+    _adminNewUsernameCtrl.dispose();
+    _adminNewPassCtrl.dispose();
+    _adminConfirmPassCtrl.dispose();
     super.dispose();
+  }
+
+  Future<void> _saveOwnAdminCredentials() async {
+    final currentUser = ref.read(authNotifierProvider).user;
+    if (currentUser == null || !RoleGuard.isAdminRole(currentUser.role)) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('مرفوض أمنياً: تعديل بيانات دخول المدير متاح للمدير فقط.'), backgroundColor: Colors.red),
+      );
+      return;
+    }
+
+    final currentPass = _adminCurrentPassCtrl.text;
+    final newUser = _adminNewUsernameCtrl.text.trim();
+    final newPass = _adminNewPassCtrl.text.trim();
+    final confirmPass = _adminConfirmPassCtrl.text.trim();
+
+    if (currentPass.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('يرجى إدخال كلمة المرور الحالية أولاً للتحقق الأمني.'), backgroundColor: Colors.red),
+      );
+      return;
+    }
+    if (newUser.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('اسم المستخدم لا يمكن أن يكون فارغاً.'), backgroundColor: Colors.red),
+      );
+      return;
+    }
+    if (newPass.isNotEmpty && newPass != confirmPass) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('كلمة المرور الجديدة وتأكيدها غير متطابقتين.'), backgroundColor: Colors.red),
+      );
+      return;
+    }
+
+    setState(() => _savingAdminCreds = true);
+    try {
+      final updated = await sl<UsersRepository>().updateOwnAdminCredentials(
+        actingUserId: currentUser.id,
+        currentPassword: currentPass,
+        newUsername: newUser,
+        newPassword: newPass.isEmpty ? null : newPass,
+      );
+      ref.read(authNotifierProvider.notifier).updateCurrentUserSession(username: updated.username);
+      _adminCurrentPassCtrl.clear();
+      _adminNewPassCtrl.clear();
+      _adminConfirmPassCtrl.clear();
+      if (mounted) {
+        setState(() => _savingAdminCreds = false);
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('تم تحديث بيانات دخول المدير (${updated.username}) وتحديث الجلسة الحالية بنجاح ✓'),
+            backgroundColor: const Color(0xFF059669),
+          ),
+        );
+      }
+    } on AppException catch (e) {
+      if (mounted) {
+        setState(() => _savingAdminCreds = false);
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(e.message), backgroundColor: Colors.red),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() => _savingAdminCreds = false);
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('تعذر تحديث البيانات: $e'), backgroundColor: Colors.red),
+        );
+      }
+    }
   }
 
   Future<void> _save() async {
@@ -316,6 +406,93 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                       ),
                     ],
                   ),
+                  if (ref.watch(authNotifierProvider).user != null &&
+                      RoleGuard.isAdminRole(ref.watch(authNotifierProvider).user!.role)) ...[
+                    Builder(
+                      builder: (context) {
+                        final adminUser = ref.watch(authNotifierProvider).user!;
+                        if (!_adminUsernameInitialized) {
+                          _adminNewUsernameCtrl.text = adminUser.username;
+                          _adminUsernameInitialized = true;
+                        }
+                        return SettingsSectionCard(
+                          title: 'بيانات دخول المدير (اسم المستخدم وكلمة المرور) — للمدير فقط 🔐',
+                          children: [
+                            const Text(
+                              'قسم محمي يظهر للمدير فقط. يتطلب إدخال كلمة المرور الحالية قبل تعديل اسم المستخدم أو كلمة المرور، ويُحدّث الجلسة فوراً ويوثّق العملية في سجل الرقابة دون حفظ كلمة المرور كنص صريح.',
+                              style: TextStyle(color: Colors.blueGrey, fontSize: 12),
+                            ),
+                            const SizedBox(height: 12),
+                            TextField(
+                              controller: _adminCurrentPassCtrl,
+                              obscureText: _obscureAdminCurrent,
+                              decoration: InputDecoration(
+                                labelText: 'كلمة المرور الحالية (إلزامي للتحقق) *',
+                                border: const OutlineInputBorder(),
+                                isDense: true,
+                                prefixIcon: const Icon(Icons.lock_outline, size: 18),
+                                suffixIcon: IconButton(
+                                  icon: Icon(_obscureAdminCurrent ? Icons.visibility_off : Icons.visibility, size: 18),
+                                  onPressed: () => setState(() => _obscureAdminCurrent = !_obscureAdminCurrent),
+                                ),
+                              ),
+                            ),
+                            const SizedBox(height: 10),
+                            TextField(
+                              controller: _adminNewUsernameCtrl,
+                              decoration: const InputDecoration(
+                                labelText: 'اسم مستخدم المدير (username)',
+                                border: OutlineInputBorder(),
+                                isDense: true,
+                                prefixIcon: Icon(Icons.person_outline, size: 18),
+                              ),
+                            ),
+                            const SizedBox(height: 10),
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: TextField(
+                                    controller: _adminNewPassCtrl,
+                                    obscureText: _obscureAdminNew,
+                                    decoration: InputDecoration(
+                                      labelText: 'كلمة المرور الجديدة (اختياري)',
+                                      border: const OutlineInputBorder(),
+                                      isDense: true,
+                                      suffixIcon: IconButton(
+                                        icon: Icon(_obscureAdminNew ? Icons.visibility_off : Icons.visibility, size: 18),
+                                        onPressed: () => setState(() => _obscureAdminNew = !_obscureAdminNew),
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(width: 10),
+                                Expanded(
+                                  child: TextField(
+                                    controller: _adminConfirmPassCtrl,
+                                    obscureText: _obscureAdminNew,
+                                    decoration: const InputDecoration(
+                                      labelText: 'تأكيد كلمة المرور الجديدة',
+                                      border: OutlineInputBorder(),
+                                      isDense: true,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 12),
+                            FilledButton.icon(
+                              style: FilledButton.styleFrom(backgroundColor: const Color(0xFF7C3AED)),
+                              icon: _savingAdminCreds
+                                  ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
+                                  : const Icon(Icons.admin_panel_settings_rounded, size: 18),
+                              label: const Text('تحديث بيانات دخول المدير وحفظها بأمان'),
+                              onPressed: _savingAdminCreds ? null : _saveOwnAdminCredentials,
+                            ),
+                          ],
+                        );
+                      },
+                    ),
+                  ],
                   SettingsSectionCard(
                     title: 'إدارة بنية الأجهزة والفروع ورموز الاقتران',
                     children: [

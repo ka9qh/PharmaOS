@@ -12,6 +12,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../providers/users_provider.dart';
 import '../controllers/users_controller.dart';
 import '../widgets/users_widget.dart';
+import '../../domain/entities/users_entity.dart';
 import 'user_permissions_screen.dart';
 import '../../../auth/presentation/providers/auth_provider.dart';
 import '../../../../core/security/role_guard.dart';
@@ -103,11 +104,147 @@ class UsersScreen extends ConsumerWidget {
     );
   }
 
+  Future<void> _showChangePasswordDialog(
+    BuildContext context,
+    WidgetRef ref,
+    UserAccountEntity targetUser,
+    int actingAdminId,
+  ) async {
+    final newPassCtrl = TextEditingController();
+    final confirmPassCtrl = TextEditingController();
+    bool obscureNew = true;
+    bool obscureConfirm = true;
+    bool saving = false;
+    String? errorText;
+
+    await showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDlg) => Directionality(
+          textDirection: TextDirection.rtl,
+          child: AlertDialog(
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+            title: Row(
+              children: [
+                const Icon(Icons.key_rounded, color: Color(0xFF7C3AED)),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text('تغيير كلمة مرور المستخدم (للمدير فقط)', style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold)),
+                      Text('${targetUser.fullName} (${targetUser.username})', style: const TextStyle(fontSize: 12, color: Colors.blueGrey)),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+            content: SizedBox(
+              width: 400,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  TextField(
+                    controller: newPassCtrl,
+                    obscureText: obscureNew,
+                    autofocus: true,
+                    decoration: InputDecoration(
+                      labelText: 'كلمة المرور الجديدة *',
+                      border: const OutlineInputBorder(),
+                      isDense: true,
+                      suffixIcon: IconButton(
+                        icon: Icon(obscureNew ? Icons.visibility_off : Icons.visibility, size: 18),
+                        onPressed: () => setDlg(() => obscureNew = !obscureNew),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: confirmPassCtrl,
+                    obscureText: obscureConfirm,
+                    decoration: InputDecoration(
+                      labelText: 'تأكيد كلمة المرور الجديدة *',
+                      border: const OutlineInputBorder(),
+                      isDense: true,
+                      suffixIcon: IconButton(
+                        icon: Icon(obscureConfirm ? Icons.visibility_off : Icons.visibility, size: 18),
+                        onPressed: () => setDlg(() => obscureConfirm = !obscureConfirm),
+                      ),
+                    ),
+                  ),
+                  if (errorText != null) ...[
+                    const SizedBox(height: 8),
+                    Text(errorText!, style: const TextStyle(color: Colors.red, fontSize: 12)),
+                  ],
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(onPressed: saving ? null : () => Navigator.pop(ctx), child: const Text('إلغاء')),
+              FilledButton.icon(
+                style: FilledButton.styleFrom(backgroundColor: const Color(0xFF7C3AED)),
+                icon: saving
+                    ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
+                    : const Icon(Icons.check_rounded, size: 18),
+                label: const Text('حفظ كلمة المرور'),
+                onPressed: saving
+                    ? null
+                    : () async {
+                        final p1 = newPassCtrl.text.trim();
+                        final p2 = confirmPassCtrl.text.trim();
+                        if (p1.length < 4) {
+                          setDlg(() => errorText = 'كلمة المرور يجب أن تكون 4 أحرف على الأقل.');
+                          return;
+                        }
+                        if (p1 != p2) {
+                          setDlg(() => errorText = 'كلمتا المرور غير متطابقتين.');
+                          return;
+                        }
+                        setDlg(() {
+                          saving = true;
+                          errorText = null;
+                        });
+                        final err = await ref.read(usersNotifierProvider.notifier).adminChangeUserPassword(
+                              actingUserId: actingAdminId,
+                              targetUserId: targetUser.id,
+                              newPassword: p1,
+                            );
+                        if (!ctx.mounted) return;
+                        if (err != null) {
+                          setDlg(() {
+                            saving = false;
+                            errorText = err;
+                          });
+                        } else {
+                          Navigator.pop(ctx);
+                          if (context.mounted) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(
+                                content: Text('تم تغيير كلمة مرور "${targetUser.fullName}" وتشفيرها وتوثيق العملية بنجاح ✓'),
+                                backgroundColor: const Color(0xFF059669),
+                              ),
+                            );
+                          }
+                        }
+                      },
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+
+    newPassCtrl.dispose();
+    confirmPassCtrl.dispose();
+  }
+
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final state = ref.watch(usersNotifierProvider);
     final currentUser = ref.watch(authNotifierProvider).user;
     final canManage = currentUser != null && currentUser.can(AppPermission.manageUsers);
+    final isAdmin = currentUser != null && RoleGuard.isAdminRole(currentUser.role);
 
     return Directionality(
       textDirection: TextDirection.rtl,
@@ -138,6 +275,10 @@ class UsersScreen extends ConsumerWidget {
                         return UserListTile(
                           user: user,
                           canManage: canManage,
+                          canChangePassword: isAdmin,
+                          onChangePassword: isAdmin
+                              ? () => _showChangePasswordDialog(context, ref, user, currentUser.id)
+                              : null,
                           onManagePermissions: () {
                             Navigator.push(
                               context,

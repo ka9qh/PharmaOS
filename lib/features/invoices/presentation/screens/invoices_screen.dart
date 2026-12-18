@@ -10,9 +10,11 @@ import '../providers/invoices_provider.dart';
 import '../../domain/entities/invoice_entity.dart';
 import 'invoice_details_screen.dart';
 import '../../../returns/presentation/screens/returns_screen.dart';
+import '../../../supplier_returns/presentation/screens/supplier_returns_screen.dart';
 
 class InvoicesScreen extends ConsumerStatefulWidget {
-  const InvoicesScreen({super.key});
+  final int initialTabIndex;
+  const InvoicesScreen({super.key, this.initialTabIndex = 0});
 
   @override
   ConsumerState<InvoicesScreen> createState() => _InvoicesScreenState();
@@ -25,7 +27,11 @@ class _InvoicesScreenState extends ConsumerState<InvoicesScreen> with SingleTick
   @override
   void initState() {
     super.initState();
-    _tabController = TabController(length: 5, vsync: this);
+    _tabController = TabController(
+      length: 5,
+      vsync: this,
+      initialIndex: widget.initialTabIndex.clamp(0, 4),
+    );
   }
 
   @override
@@ -278,9 +284,19 @@ class _InvoicesScreenState extends ConsumerState<InvoicesScreen> with SingleTick
           ),
           actions: [
             FilledButton.tonalIcon(
+              style: FilledButton.styleFrom(backgroundColor: Colors.amber.shade50, foregroundColor: Colors.amber.shade900),
+              icon: const Icon(Icons.keyboard_return_rounded),
+              label: const Text('مرتجع مورد', style: TextStyle(fontWeight: FontWeight.bold)),
+              onPressed: () => Navigator.push(
+                context,
+                MaterialPageRoute(builder: (_) => const SupplierReturnsScreen()),
+              ),
+            ),
+            const SizedBox(width: 6),
+            FilledButton.tonalIcon(
               style: FilledButton.styleFrom(backgroundColor: Colors.orange.shade50, foregroundColor: Colors.deepOrange),
               icon: const Icon(Icons.assignment_return_outlined),
-              label: const Text('تسجيل مرتجع جديد', style: TextStyle(fontWeight: FontWeight.bold)),
+              label: const Text('تسجيل مرتجع مبيعات', style: TextStyle(fontWeight: FontWeight.bold)),
               onPressed: () => Navigator.push(
                 context,
                 MaterialPageRoute(builder: (_) => const ReturnsScreen()),

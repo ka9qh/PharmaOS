@@ -3,6 +3,7 @@ import '../../../../core/database/app_database.dart';
 import '../../../accounting/domain/repositories/general_ledger_repository.dart';
 import '../../../accounting/domain/entities/accounting_entities.dart';
 import '../../../../core/services/cloud_sync_service.dart';
+import '../../../../core/services/app_refresh_bus.dart';
 
 class CustomerCreditTotals {
   final int customerId;
@@ -61,7 +62,9 @@ class CustomersDataSourceImpl implements CustomersDataSource {
 
   @override
   Future<List<CustomerCreditTotals>> getCreditTotalsPerCustomer() async {
-    // المبيعات الآجلة مطروحاً منها مرتجعات تلك المبيعات الآجلة
+    // المبيعات الآجلة مطروحاً منها مرتجعات تلك المبيعات الآجلة + الديون والأرصدة القديمة الموحّدة (legacy_balances)
+    final Map<int, double> totalsByCustomer = {};
+
     final rows = await _db.customSelect(
       "SELECT s.customer_id AS customer_id, "
       "SUM(s.total_amount) - IFNULL(("
@@ -71,18 +74,36 @@ class CustomersDataSourceImpl implements CustomersDataSource {
       "), 0) AS total_credit "
       "FROM sales s "
       "WHERE s.payment_method = 'آجل' AND s.customer_id IS NOT NULL "
+      "  AND s.status NOT IN ('cancelled', 'void') "
       "GROUP BY s.customer_id",
       readsFrom: {_db.sales, _db.returns},
     ).get();
 
-    return rows
-        .map((row) {
-          final val = row.read<double>('total_credit');
-          return CustomerCreditTotals(
-            customerId: row.read<int>('customer_id'),
-            totalCredit: val < 0 ? 0.0 : val,
-          );
-        })
+    for (final row in rows) {
+      final cid = row.read<int>('customer_id');
+      final val = row.read<double>('total_credit');
+      totalsByCustomer[cid] = (totalsByCustomer[cid] ?? 0.0) + val;
+    }
+
+    // دمج الديون والأرصدة الافتتاحية القديمة للعملاء ضمن مصدر الحقيقة الواحد
+    try {
+      final legacyRows = await _db.customSelect(
+        "SELECT party_id AS customer_id, "
+        "COALESCE(SUM(CASE WHEN direction = 'debit_receivable' THEN base_amount ELSE -base_amount END), 0.0) AS legacy_net "
+        "FROM legacy_balances WHERE party_type = 'customer' GROUP BY party_id;",
+      ).get();
+      for (final r in legacyRows) {
+        final cid = r.read<int>('customer_id');
+        final net = (r.data['legacy_net'] as num?)?.toDouble() ?? 0.0;
+        totalsByCustomer[cid] = (totalsByCustomer[cid] ?? 0.0) + net;
+      }
+    } catch (_) {}
+
+    return totalsByCustomer.entries
+        .map((e) => CustomerCreditTotals(
+              customerId: e.key,
+              totalCredit: e.value,
+            ))
         .toList();
   }
 
@@ -142,6 +163,7 @@ class CustomersDataSourceImpl implements CustomersDataSource {
       }
     });
     CloudSyncService.scheduleSync(reason: 'customer_payment_$customerId');
+    AppRefreshBus.notify('customer_payment_$customerId');
   }
 
   @override

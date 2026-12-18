@@ -135,7 +135,7 @@ class AppDatabase extends _$AppDatabase {
   AppDatabase.forTesting(QueryExecutor executor) : super(executor);
 
   @override
-  int get schemaVersion => 20;
+  int get schemaVersion => 25;
 
   @override
   Future<void> _safeAddColumn(Migrator m, TableInfo table, GeneratedColumn col) async {
@@ -280,6 +280,9 @@ class AppDatabase extends _$AppDatabase {
             await _safeAddColumn(m, medicines, medicines.medicineType);
           }
           if (from < 19) {
+            await _createErpUpgradeTables();
+          }
+          if (from < 25) {
             await _createErpUpgradeTables();
           }
         },
@@ -620,8 +623,88 @@ class AppDatabase extends _$AppDatabase {
       'ALTER TABLE archived_documents ADD COLUMN linked_record_id INTEGER;',
       'ALTER TABLE stocktake_items ADD COLUMN pack_cost REAL NOT NULL DEFAULT 0.0;',
       'ALTER TABLE stocktake_items ADD COLUMN pack_sell REAL NOT NULL DEFAULT 0.0;',
+      // 11. وحدة مرتجعات الموردين الكاملة (Supplier Returns - schemaVersion 22)
+      '''
+      CREATE TABLE IF NOT EXISTS supplier_returns (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        return_number TEXT NOT NULL UNIQUE,
+        supplier_id INTEGER NOT NULL,
+        purchase_invoice_id INTEGER,
+        purchase_invoice_ref TEXT,
+        currency_code TEXT NOT NULL DEFAULT 'YER_OLD',
+        exchange_rate REAL NOT NULL DEFAULT 1.0,
+        total_amount REAL NOT NULL DEFAULT 0.0,
+        settlement_method TEXT NOT NULL DEFAULT 'deduct_balance',
+        reason TEXT,
+        notes TEXT,
+        attachment_image_path TEXT,
+        created_by INTEGER NOT NULL DEFAULT 1,
+        created_at INTEGER NOT NULL
+      );
+      ''',
+      '''
+      CREATE TABLE IF NOT EXISTS supplier_return_items (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        supplier_return_id INTEGER NOT NULL,
+        medicine_id INTEGER NOT NULL,
+        batch_id INTEGER NOT NULL,
+        quantity INTEGER NOT NULL,
+        unit_type TEXT NOT NULL DEFAULT 'pill',
+        unit_qty INTEGER NOT NULL DEFAULT 1,
+        unit_cost REAL NOT NULL DEFAULT 0.0,
+        line_total REAL NOT NULL DEFAULT 0.0,
+        expiry_date TEXT,
+        batch_no TEXT,
+        reason TEXT,
+        FOREIGN KEY (supplier_return_id) REFERENCES supplier_returns(id) ON DELETE CASCADE
+      );
+      ''',
+      'CREATE INDEX IF NOT EXISTS idx_supplier_returns_supplier ON supplier_returns (supplier_id);',
+      'CREATE INDEX IF NOT EXISTS idx_supplier_return_items_return ON supplier_return_items (supplier_return_id);',
+      // جدول بدائل مرتجعات الموردين (استبدال بنفس الصنف بدفعة جديدة أو استبدال بصنف آخر) - schemaVersion 25
+      '''
+      CREATE TABLE IF NOT EXISTS supplier_return_replacements (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        supplier_return_id INTEGER NOT NULL,
+        medicine_id INTEGER NOT NULL,
+        medicine_name TEXT NOT NULL,
+        batch_id INTEGER,
+        batch_number TEXT,
+        expiry_date TEXT,
+        quantity INTEGER NOT NULL,
+        unit_type TEXT NOT NULL DEFAULT 'pack',
+        unit_qty INTEGER NOT NULL DEFAULT 1,
+        unit_cost REAL NOT NULL DEFAULT 0.0,
+        line_total REAL NOT NULL DEFAULT 0.0,
+        created_at INTEGER NOT NULL,
+        FOREIGN KEY (supplier_return_id) REFERENCES supplier_returns(id) ON DELETE CASCADE
+      );
+      ''',
+      'CREATE INDEX IF NOT EXISTS idx_supplier_return_replacements_ret ON supplier_return_replacements (supplier_return_id);',
       'ALTER TABLE stocktake_items ADD COLUMN strip_cost REAL NOT NULL DEFAULT 0.0;',
       'ALTER TABLE stocktake_items ADD COLUMN strip_sell REAL NOT NULL DEFAULT 0.0;',
+      "ALTER TABLE purchases ADD COLUMN currency_code TEXT NOT NULL DEFAULT 'YER_OLD';",
+      'ALTER TABLE purchases ADD COLUMN exchange_rate REAL NOT NULL DEFAULT 1.0;',
+      "ALTER TABLE vendor_payments ADD COLUMN currency_code TEXT NOT NULL DEFAULT 'YER_OLD';",
+      'ALTER TABLE vendor_payments ADD COLUMN exchange_rate REAL NOT NULL DEFAULT 1.0;',
+      "ALTER TABLE customer_payments ADD COLUMN currency_code TEXT NOT NULL DEFAULT 'YER_OLD';",
+      'ALTER TABLE customer_payments ADD COLUMN exchange_rate REAL NOT NULL DEFAULT 1.0;',
+      'ALTER TABLE purchase_items ADD COLUMN bonus_qty INTEGER NOT NULL DEFAULT 0;',
+      'ALTER TABLE purchase_items ADD COLUMN margin_pct REAL NOT NULL DEFAULT 20.0;',
+      // حقول التتبع لتعديل الفواتير للمدير فقط (schemaVersion 24)
+      'ALTER TABLE sales ADD COLUMN updated_at INTEGER;',
+      'ALTER TABLE sales ADD COLUMN updated_by INTEGER;',
+      'ALTER TABLE purchases ADD COLUMN updated_at INTEGER;',
+      'ALTER TABLE purchases ADD COLUMN updated_by INTEGER;',
+      'ALTER TABLE returns ADD COLUMN updated_at INTEGER;',
+      'ALTER TABLE returns ADD COLUMN updated_by INTEGER;',
+      'ALTER TABLE supplier_returns ADD COLUMN updated_at INTEGER;',
+      'ALTER TABLE supplier_returns ADD COLUMN updated_by INTEGER;',
+      'ALTER TABLE legacy_balances ADD COLUMN updated_at INTEGER;',
+      'ALTER TABLE legacy_balances ADD COLUMN updated_by INTEGER;',
+      // حقول استبدال مرتجعات الموردين (schemaVersion 25)
+      'ALTER TABLE supplier_returns ADD COLUMN replacement_total REAL NOT NULL DEFAULT 0.0;',
+      'ALTER TABLE supplier_returns ADD COLUMN net_difference REAL NOT NULL DEFAULT 0.0;',
     ];
     for (final alt in v20Alters) {
       try {

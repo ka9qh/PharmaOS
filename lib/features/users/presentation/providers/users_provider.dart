@@ -79,6 +79,26 @@ class UsersNotifier extends AutoDisposeNotifier<UsersState> {
       return false;
     }
   }
+
+  /// تغيير كلمة مرور مستخدم — محمي للمدير فقط
+  Future<String?> adminChangeUserPassword({
+    required int actingUserId,
+    required int targetUserId,
+    required String newPassword,
+  }) async {
+    try {
+      await sl<UsersRepository>().adminChangeUserPassword(
+        actingUserId: actingUserId,
+        targetUserId: targetUserId,
+        newPassword: newPassword,
+      );
+      return null; // نجاح
+    } on AppException catch (e) {
+      return e.message;
+    } catch (e) {
+      return 'تعذر تغيير كلمة المرور: $e';
+    }
+  }
 }
 
 final usersNotifierProvider = AutoDisposeNotifierProvider<UsersNotifier, UsersState>(UsersNotifier.new);

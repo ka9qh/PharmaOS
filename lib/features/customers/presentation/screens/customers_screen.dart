@@ -9,7 +9,7 @@ import 'package:intl/intl.dart' hide TextDirection;
 import '../providers/customers_provider.dart';
 import '../controllers/customers_controller.dart';
 import '../../domain/entities/customers_entity.dart';
-import 'customer_ledger_screen.dart';
+import 'customer_details_screen.dart';
 import '../../../prescriptions/presentation/providers/prescriptions_provider.dart';
 
 class CustomersScreen extends ConsumerStatefulWidget {
@@ -331,13 +331,13 @@ class _CustomersScreenState extends ConsumerState<CustomersScreen>
               },
             ),
             OutlinedButton.icon(
-              icon: const Icon(Icons.receipt_long, size: 18),
-              label: const Text('كشف الحساب'),
+              icon: const Icon(Icons.account_balance_wallet_outlined, size: 18),
+              label: const Text('الحساب الموحّد'),
               onPressed: () {
                 Navigator.push(
                   context,
                   MaterialPageRoute(
-                    builder: (_) => CustomerLedgerScreen(customer: customer),
+                    builder: (_) => CustomerDetailsScreen(customerId: customer.id),
                   ),
                 );
               },

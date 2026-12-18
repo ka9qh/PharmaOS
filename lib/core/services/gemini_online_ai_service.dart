@@ -9,6 +9,7 @@ import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 import '../di/service_locator.dart';
+import '../../app/app_route_registry.dart';
 import '../../features/inventory/domain/repositories/inventory_repository.dart';
 import '../../features/inventory/domain/entities/inventory_entity.dart';
 import '../../features/reports/domain/repositories/reports_repository.dart';
@@ -27,17 +28,53 @@ class GeminiOnlineAiService {
   ];
   static String get _defaultApiKey => _officialApiKeys.first;
   static const String _geminiApiKeyPref = 'gemini_api_key_v1';
-  static const String _geminiModel = 'gemini-3.8-flash';
-  // سلسلة النماذج الحية المُختَبرة فعلياً على المفاتيح (مع تبديل فوري عند الضغط 429/503)
+  static const String _geminiModel = 'gemini-4-hydrogen';
+  // سلسلة أحدث النماذج الحية المُختَبرة فعلياً على المفاتيح (Gemini 4 Hydrogen الأحدث والأدق أولاً، ثم Gemini 4 Helium، ثم Gemini 3 Flash)
   static const List<String> supportedModels = [
     _geminiModel,
-    'gemini-3.5-flash-lite',
-    'gemini-3.7-flash',
-    'gemini-4-carbon',
-    'gemini-4-neon',
-    'gemini-flash-latest',
+    'gemini-4-helium',
+    'gemini-3-flash-preview',
+    'gemini-3.1-flash-lite',
+    'gemini-3.1-flash-lite-preview',
+    'gemini-flash-lite-latest',
   ];
   static const List<String> _supportedModels = supportedModels;
+
+  /// استخراج النص الصافي الكامل من رد Gemini مع استبعاد أجزاء التفكير الداخلي (thought: true)
+  /// ورفض الردود المبتورة بحرف أو حرفين بسبب MAX_TOKENS.
+  static String? extractCleanCandidateText(Map<String, dynamic> data, {bool allowShortJson = false}) {
+    final candidates = data['candidates'];
+    if (candidates is! List || candidates.isEmpty) return null;
+    final first = candidates.first;
+    if (first is! Map) return null;
+
+    final finishReason = (first['finishReason']?.toString() ?? '').toUpperCase();
+    final content = first['content'];
+    if (content is! Map) return null;
+    final parts = content['parts'];
+    if (parts is! List || parts.isEmpty) return null;
+
+    final buf = StringBuffer();
+    for (final p in parts) {
+      if (p is! Map) continue;
+      if (p['thought'] == true) continue; // تجاهل التفكير الداخلي للنموذج
+      final t = p['text']?.toString();
+      if (t != null && t.isNotEmpty) {
+        buf.write(t);
+      }
+    }
+
+    final text = buf.toString().trim();
+    if (text.isEmpty) return null;
+    // منع الردود المبتورة بحرف واحد (مثل "أ") عند استهلاك التوكنات بالتفكير
+    if (!allowShortJson && finishReason == 'MAX_TOKENS' && text.length < 15) {
+      return null;
+    }
+    if (!allowShortJson && text.length < 3) {
+      return null;
+    }
+    return text;
+  }
 
   // استرجاع جميع المفاتيح المرشحة مع تقديم المفتاح المخصص إن وجد
   static Future<List<String>> getAllCandidateKeys() async {
@@ -333,20 +370,17 @@ class GeminiOnlineAiService {
 4. الإجابة دائماً باللغة العربية الفصحى السليمة، الواضحة، والراقية جداً.
 5. نسّق الإجابة بأسلوب منظم ومريح للعين مع استخدام العناوين البارزة، والنقاط، والإيموجيات المناسبة (💊، 🩺، ⚠️، 📋، 💡).
 
-تنفيذ الأوامر (Action Execution):
-عندما يطلب منك المستخدم أو الصيدلي تنفيذ أمر، أو عندما تجد دواءً مناسباً أو شاشة يمكن للصيدلي الانتقال إليها، قم بإدراج علامات الأوامر الذكية المناسبة في نهاية ردك ليقوم النظام بتحويلها لأزرار تفاعلية وتنفيذها فوراً:
+تنفيذ الأوامر ودليل التنقل التفاعلي الذكي (Smart Navigation Concierge):
+1. أنت أيضاً «دليل تنقل ذكي» خبير بجميع أقسام نظام PharmaOS السبعة. عندما يسألك المدير أو الصيدلي عن مكان أي ميزة أو قائمة (مثل: «أين أجد مرتجعات الموردين؟» أو «كيف أعدل كلمة مرور موظف؟» أو «وين ضمار المحل؟»)، اشرح له بدقة اسم القسم ورقمه ومكان الشاشة، وأدرج في نهاية ردك وسم التنقل الحرفي ليظهر له زر مباشر يفتح الشاشة بضغطة واحدة!
+2. الصيغ المعتمدة للأوامر:
 • لإضافة دواء لسلة المبيعات:
   [ACTION:ADD_TO_CART|id=<medicine_id>|name=<medicine_name>|qty=<quantity>|price=<selling_price>]
-• للتنقل بين الشاشات:
-  [ACTION:NAVIGATE|screen=pos|title=فتح شاشة المبيعات (POS)]
-  [ACTION:NAVIGATE|screen=inventory|title=فتح شاشة المخزون والجرد]
-  [ACTION:NAVIGATE|screen=shortages|title=عرض النواقص ونواقص المخزون]
-  [ACTION:NAVIGATE|screen=reports|title=التقارير المالية والمبيعات]
-  [ACTION:NAVIGATE|screen=customers|title=سجلات العملاء والديون]
-  [ACTION:NAVIGATE|screen=suppliers|title=سجلات الموردين والشركات]
-  [ACTION:NAVIGATE|screen=purchases|title=فواتير المشتريات]
+• لفتح أي شاشة مباشرةً (اختر المفتاح من الخريطة أدناه فقط):
+  [ACTION:NAVIGATE|screen=<key>|title=فتح <اسم الشاشة> ↗]
 • لتجهيز طلبية شراء:
   [ACTION:CREATE_PURCHASE_ORDER|title=تجهيز طلبية شراء النواقص]
+
+${AppRouteRegistry.buildPromptMap()}
 ''';
 
     // 3. بناء سياق المحادثات السابقة إن وجد (Multi-turn Memory)
@@ -372,23 +406,29 @@ class GeminiOnlineAiService {
     fullPrompt.writeln('[سؤال الصيدلي أو المستخدم الحالي]:');
     fullPrompt.writeln(prompt);
 
-    // 4. محاولة الإرسال باستخدام المفاتيح المعتمدة بالتبادل التلقائي (Rotation & Failover)
+    // 4. محاولة الإرسال بالتبديل الذكي (النموذج الأسرع والأدق أولاً مع تدوير المفاتيح وتجاوز فوري لـ 404/429)
     final candidateKeys = await getAllCandidateKeys();
 
-    for (final apiKey in candidateKeys) {
-      for (final model in _supportedModels) {
+    for (final model in _supportedModels) {
+      bool modelUnavailable = false;
+      for (final apiKey in candidateKeys) {
         try {
           final url = Uri.parse(
             'https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent?key=$apiKey',
           );
 
           final generationConfig = <String, dynamic>{
-            'temperature': 0.3,
-            'maxOutputTokens': 2500,
+            'temperature': 0.25,
+            'maxOutputTokens': 8192,
           };
+          if (model.contains('gemini-4-')) {
+            generationConfig['thinkingConfig'] = {'thinkingLevel': 'LOW'};
+          } else if (model.contains('gemini-3-flash')) {
+            generationConfig['thinkingConfig'] = {'thinkingBudget': 512};
+          }
 
           if (jsonMode) {
-            generationConfig['response_mime_type'] = 'application/json';
+            generationConfig['responseMimeType'] = 'application/json';
           }
 
           final requestBody = {
@@ -410,24 +450,24 @@ class GeminiOnlineAiService {
             'generationConfig': generationConfig
           };
 
-          final headers = {
-            'Content-Type': 'application/json',
-          };
-
           final response = await http
               .post(
                 url,
-                headers: headers,
+                headers: const {'Content-Type': 'application/json'},
                 body: jsonEncode(requestBody),
               )
-              .timeout(const Duration(seconds: 25));
+              .timeout(const Duration(seconds: 26));
 
           if (response.statusCode == 200) {
-            final data = jsonDecode(response.body);
-            final text = data['candidates']?[0]?['content']?['parts']?[0]?['text'];
-            if (text != null && text.toString().trim().isNotEmpty) {
-              return text.toString().trim();
+            final data = jsonDecode(response.body) as Map<String, dynamic>;
+            final text = extractCleanCandidateText(data, allowShortJson: jsonMode);
+            if (text != null && text.isNotEmpty) {
+              return text;
             }
+          } else if (response.statusCode == 404 || response.statusCode == 400) {
+            debugPrint('Gemini model $model returned ${response.statusCode}, switching model...');
+            modelUnavailable = true;
+            break;
           } else {
             debugPrint('Gemini key (${apiKey.substring(0, 10)}...) with model $model returned ${response.statusCode}');
           }
@@ -435,6 +475,30 @@ class GeminiOnlineAiService {
           debugPrint('Gemini exception on model $model: $e');
         }
       }
+      if (modelUnavailable) continue;
+    }
+
+    // الانتقال الذكي لدليل التنقل المحلي (Smart Navigation Concierge) إن كان السؤال عن مكان شاشة أو قائمة
+    final navMatches = AppRouteRegistry.searchByNaturalQuery(prompt);
+    final isNavQuestion = prompt.contains('أين') ||
+        prompt.contains('اين') ||
+        prompt.contains('وين') ||
+        prompt.contains('افتح') ||
+        prompt.contains('كيف') ||
+        prompt.contains('شاشة') ||
+        prompt.contains('قسم') ||
+        prompt.contains('قائمة');
+    if (isNavQuestion && navMatches.isNotEmpty) {
+      final buf = StringBuffer('🧭 **دليل التنقل الذكي — PharmaOS:**\n\n');
+      for (final m in navMatches) {
+        buf.writeln('• **${m.titleAr}** ← موجودة في **القسم ${m.sectionNumber}: ${m.sectionTitleAr}**');
+        buf.writeln('  ${m.descriptionAr}');
+      }
+      buf.writeln('\nاضغط على الزر المباشر أدناه لفتح الشاشة فوراً:');
+      for (final m in navMatches) {
+        buf.writeln('[ACTION:NAVIGATE|screen=${m.key}|title=فتح ${m.titleAr} ↗]');
+      }
+      return buf.toString().trim();
     }
 
     // الانتقال الذكي للمحرك الصيدلاني المحلي في حال تعذر السحابة أو انقطاع الإنترنت
@@ -466,25 +530,36 @@ class GeminiOnlineAiService {
         },
     ];
 
-    final requestBody = jsonEncode({
-      'contents': [
-        {'role': 'user', 'parts': parts}
-      ],
-      'generationConfig': {
-        'responseMimeType': 'application/json',
-        'temperature': temperature,
-      },
-    });
-
     String? lastError;
-    // البدء بأسرع وأدق النماذج الحية (3.5-flash-lite أسرع للرؤية، و3.8-flash الأدق)
+    // أحدث النماذج الحية المجربة فعلياً: Gemini 4 Hydrogen الأحدث والأدق للرؤية والفواتير وخط اليد والدردشة، ثم Gemini 4 Helium، ثم Gemini 3 Flash
     final modelOrder = imagesBase64.isNotEmpty
-        ? ['gemini-3.8-flash', 'gemini-3.5-flash-lite', 'gemini-3.7-flash', 'gemini-4-carbon', 'gemini-flash-latest']
-        : ['gemini-3.8-flash', 'gemini-3.5-flash-lite', 'gemini-3.7-flash', 'gemini-4-carbon', 'gemini-4-neon', 'gemini-flash-latest'];
+        ? ['gemini-4-hydrogen', 'gemini-4-helium', 'gemini-3-flash-preview', 'gemini-3.1-flash-lite', 'gemini-3.1-flash-lite-preview']
+        : ['gemini-4-hydrogen', 'gemini-4-helium', 'gemini-3-flash-preview', 'gemini-3.1-flash-lite', 'gemini-3.1-flash-lite-preview'];
 
     for (final model in modelOrder) {
       bool modelNotFound = false;
+      // ضبط مستوى التفكير الذكي لنماذج Gemini 4 (Hydrogen/Helium) وGemini 3 لضمان أعلى دقة بصرية مع استجابة فائقة السرعة دون انقطاع
+      final genConfig = <String, dynamic>{
+        'responseMimeType': 'application/json',
+        'temperature': temperature,
+        'maxOutputTokens': 16384,
+      };
+      if (model.contains('gemini-4-')) {
+        genConfig['thinkingConfig'] = {'thinkingLevel': 'LOW'};
+      } else if (model.contains('gemini-3-flash')) {
+        genConfig['thinkingConfig'] = {
+          'thinkingBudget': imagesBase64.isNotEmpty ? 1536 : 512,
+        };
+      }
+      final requestBody = jsonEncode({
+        'contents': [
+          {'role': 'user', 'parts': parts}
+        ],
+        'generationConfig': genConfig,
+      });
+
       for (final apiKey in candidateKeys) {
+        final sw = Stopwatch()..start();
         try {
           final url = Uri.parse(
             'https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent?key=$apiKey',
@@ -496,25 +571,44 @@ class GeminiOnlineAiService {
                 body: requestBody,
               )
               .timeout(timeoutPerAttempt);
+          sw.stop();
 
           if (response.statusCode == 200) {
             final data = jsonDecode(response.body) as Map<String, dynamic>;
-            final text = data['candidates']?[0]?['content']?['parts']?[0]?['text']?.toString();
+            final text = extractCleanCandidateText(data, allowShortJson: true);
             if (text != null && text.trim().isNotEmpty) {
-              return (text: text.trim(), usedModel: model, error: null);
+              // التحقق الصارم أن الرد JSON كامل وسليم غير مقطوع قبل اعتماده؛ وإلا ننتقل فوراً للنموذج التالي
+              try {
+                var cleaned = text.trim();
+                final js = cleaned.indexOf('{');
+                final je = cleaned.lastIndexOf('}');
+                if (js >= 0 && je > js) cleaned = cleaned.substring(js, je + 1);
+                jsonDecode(cleaned);
+                debugPrint('[GeminiJSON] $model OK in ${sw.elapsedMilliseconds}ms (${cleaned.length} chars)');
+                return (text: cleaned, usedModel: model, error: null);
+              } catch (_) {
+                debugPrint('[GeminiJSON] $model truncated in ${sw.elapsedMilliseconds}ms');
+                lastError = 'الرد من $model كان مقطوعاً — جاري التبديل للنموذج التالي';
+                break;
+              }
             }
-          } else if (response.statusCode == 404) {
-            lastError = 'النموذج $model غير متاح حالياً (404)';
+          } else if (response.statusCode == 404 || response.statusCode == 400) {
+            debugPrint('[GeminiJSON] $model HTTP ${response.statusCode} in ${sw.elapsedMilliseconds}ms');
+            lastError = 'النموذج $model غير متاح حالياً (${response.statusCode})';
             modelNotFound = true;
             break; // انتقل فوراً للنموذج التالي
           } else if (response.statusCode == 429 || response.statusCode == 503) {
+            debugPrint('[GeminiJSON] $model HTTP ${response.statusCode} in ${sw.elapsedMilliseconds}ms (rotating key)');
             lastError = 'ضغط مؤقت على المفتاح (${response.statusCode}) — جاري التبديل للمفتاح التالي';
             continue; // انتقل فوراً للمفتاح التالي
           } else {
             lastError = 'HTTP ${response.statusCode} على $model';
           }
         } catch (e) {
-          lastError = 'انتهت المهلة أو تعذر الاتصال على $model: $e';
+          sw.stop();
+          final safeErr = e.toString().replaceAll(RegExp(r'key=[^&\s\)]+'), 'key=***');
+          debugPrint('[GeminiJSON] $model timeout/err in ${sw.elapsedMilliseconds}ms: $safeErr');
+          lastError = 'انتهت المهلة أو تعذر الاتصال على $model';
           break; // لو النموذج بطيء/علق جرّب النموذج الأسرع التالي فوراً
         }
       }

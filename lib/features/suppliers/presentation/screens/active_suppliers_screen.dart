@@ -6,7 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../providers/suppliers_provider.dart';
 import '../providers/pharmacy_debts_provider.dart';
 import '../../domain/entities/suppliers_entity.dart';
-import 'supplier_ledger_screen.dart';
+import 'supplier_profile_screen.dart';
 import '../../../../core/services/medicine_translation_service.dart';
 import '../../../../core/services/partnered_entities_service.dart';
 
@@ -430,13 +430,13 @@ class _ActiveSuppliersScreenState extends ConsumerState<ActiveSuppliersScreen> {
                                       mainAxisSize: MainAxisSize.min,
                                       children: [
                                         OutlinedButton.icon(
-                                          icon: const Icon(Icons.receipt_long, size: 16),
-                                          label: const Text('كشف الحساب'),
+                                          icon: const Icon(Icons.account_balance_wallet_outlined, size: 16),
+                                          label: const Text('الحساب الموحّد'),
                                           onPressed: () {
                                             Navigator.push(
                                               context,
                                               MaterialPageRoute(
-                                                builder: (_) => SupplierLedgerScreen(supplier: supplier),
+                                                builder: (_) => SupplierProfileScreen(supplier: supplier),
                                               ),
                                             );
                                           },

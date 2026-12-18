@@ -16,8 +16,8 @@ import 'multi_destination_backup_service.dart';
 
 class UpdateService {
   // الإصدار الحالي للنظام المكتبي
-  static const String currentVersion = '1.0.5';
-  static const int currentBuildNumber = 5;
+  static const String currentVersion = '1.0.6';
+  static const int currentBuildNumber = 6;
 
   // رابط احتياطي من GitHub
   static const String defaultUpdateManifestUrl =

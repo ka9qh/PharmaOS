@@ -209,6 +209,7 @@ class PurchasesDataSourceImpl implements PurchasesDataSource {
     }
 
     CloudSyncService.scheduleSync(reason: 'purchase_${purchaseResult.purchaseNumber}');
+    AppRefreshBus.notify('purchase_created_${purchaseResult.id}');
     return purchaseResult;
   }
 

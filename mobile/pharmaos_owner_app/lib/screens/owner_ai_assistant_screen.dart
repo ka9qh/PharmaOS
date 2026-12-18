@@ -181,13 +181,9 @@ class _OwnerAiAssistantScreenState extends State<OwnerAiAssistantScreen> {
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          SelectableText(
+                          _buildRichMobileText(
                             m['text'] ?? '',
-                            style: TextStyle(
-                              fontSize: 13.5,
-                              height: 1.5,
-                              color: isUser ? Colors.white : OwnerTheme.textPrimary,
-                            ),
+                            isUser: isUser,
                           ),
                           if (!isUser && idx > 0) ...[
                             const SizedBox(height: 6),
@@ -246,6 +242,55 @@ class _OwnerAiAssistantScreenState extends State<OwnerAiAssistantScreen> {
           ],
         ),
       ),
+    );
+  }
+
+  Widget _buildRichMobileText(String raw, {required bool isUser}) {
+    final baseColor = isUser ? Colors.white : OwnerTheme.textPrimary;
+    final spans = <InlineSpan>[];
+    final pattern = RegExp(r'\*\*(.+?)\*\*|`([^`]+)`');
+    int last = 0;
+    for (final match in pattern.allMatches(raw)) {
+      if (match.start > last) {
+        spans.add(TextSpan(
+          text: raw.substring(last, match.start),
+          style: TextStyle(fontSize: 13.5, height: 1.5, color: baseColor),
+        ));
+      }
+      final bold = match.group(1);
+      final code = match.group(2);
+      if (bold != null) {
+        spans.add(TextSpan(
+          text: bold,
+          style: TextStyle(
+            fontSize: 13.5,
+            height: 1.5,
+            fontWeight: FontWeight.w800,
+            color: baseColor,
+          ),
+        ));
+      } else if (code != null) {
+        spans.add(TextSpan(
+          text: ' $code ',
+          style: TextStyle(
+            fontSize: 12.8,
+            height: 1.5,
+            fontWeight: FontWeight.w700,
+            color: isUser ? Colors.white : OwnerTheme.primaryTeal,
+          ),
+        ));
+      }
+      last = match.end;
+    }
+    if (last < raw.length) {
+      spans.add(TextSpan(
+        text: raw.substring(last),
+        style: TextStyle(fontSize: 13.5, height: 1.5, color: baseColor),
+      ));
+    }
+    return SelectableText.rich(
+      TextSpan(children: spans),
+      textDirection: TextDirection.rtl,
     );
   }
 }

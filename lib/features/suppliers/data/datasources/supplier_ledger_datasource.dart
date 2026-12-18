@@ -149,6 +149,51 @@ class SupplierLedgerDataSource {
       ));
     }
 
+    // 5. دعم مرتجعات الموردين الجديدة (supplier_returns) إن وُجدت
+    try {
+      final srRows = await _db.customSelect(
+        'SELECT * FROM supplier_returns WHERE supplier_id = ? ORDER BY created_at ASC;',
+        variables: [Variable.withInt(supplierId)],
+      ).get();
+      for (final r in srRows) {
+        final ts = (r.data['created_at'] as num?)?.toInt() ?? 0;
+        final dt = ts > 0 ? DateTime.fromMillisecondsSinceEpoch(ts * 1000) : DateTime.now();
+        if (startDate != null && dt.isBefore(startDate)) continue;
+        if (endDate != null && dt.isAfter(endDate)) continue;
+        final amt = (r.data['total_amount'] as num?)?.toDouble() ?? 0.0;
+        final repAmt = (r.data['replacement_total'] as num?)?.toDouble() ?? 0.0;
+        final method = r.readNullable<String>('settlement_method') ?? 'deduct_balance';
+        final rate = (r.data['exchange_rate'] as num?)?.toDouble() ?? 1.0;
+        final cur = r.readNullable<String>('currency_code') ?? 'YER_OLD';
+        final effRate = cur == 'YER_OLD' ? 1.0 : (rate <= 0 ? 1.0 : rate);
+        final baseAmt = amt * effRate;
+        final baseRep = repAmt * effRate;
+        final reason = r.readNullable<String>('reason');
+
+        double debit = baseAmt;
+        double credit = 0.0;
+        String desc = 'مردود مشتريات للمورد${reason != null && reason.isNotEmpty ? ' — $reason' : ''}';
+        if (method == 'cash_refund') {
+          debit = 0.0;
+          desc = 'مردود مشتريات مسترد نقداً (${amt.toStringAsFixed(0)})';
+        } else if (method == 'replace_same_item' || method == 'replace_other_item' || method == 'replacement') {
+          final diff = double.parse((baseRep - baseAmt).toStringAsFixed(2));
+          debit = diff < 0 ? diff.abs() : 0.0;
+          credit = diff > 0 ? diff : 0.0;
+          desc = 'استبدال مرتجع (${amt.toStringAsFixed(0)}) ببديل (${repAmt.toStringAsFixed(0)})';
+        }
+
+        entries.add(LedgerEntryEntity(
+          date: dt,
+          description: desc,
+          referenceNumber: r.readNullable<String>('return_number') ?? 'SRET-${r.read<int>('id')}',
+          debit: debit,
+          credit: credit,
+          balance: 0.0,
+        ));
+      }
+    } catch (_) {}
+
     // الترتيب الزمني
     entries.sort((a, b) => a.date.compareTo(b.date));
 

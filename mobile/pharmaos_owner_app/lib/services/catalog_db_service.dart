@@ -292,6 +292,16 @@ class CatalogDbService {
     );
   }
 
+  static const String _cosmeticsSqlClause = '''(
+    medicine_type LIKE '%تجميل%' OR medicine_type LIKE '%حفاض%' OR medicine_type LIKE '%عطر%' OR medicine_type LIKE '%أطفال%'
+    OR name_ar LIKE '%حفاض%' OR name_ar LIKE '%بامبرز%' OR name_ar LIKE '%فاين بيبي%'
+    OR name_ar LIKE '%حليب%' OR name_ar LIKE '%رضاع%' OR name_ar LIKE '%سيريلاك%' OR name_ar LIKE '%ريري%' OR name_ar LIKE '%بيسكي%'
+    OR name_ar LIKE '%فازلين%' OR name_ar LIKE '%شامبو%' OR name_ar LIKE '%معجون%' OR name_ar LIKE '%فرشاة%'
+    OR name_ar LIKE '%عطر%' OR name_ar LIKE '%كريم%' OR name_ar LIKE '%لوشن%' OR name_ar LIKE '%صابون%'
+    OR name_en LIKE '%pampers%' OR name_en LIKE '%diaper%' OR name_en LIKE '%shampoo%'
+    OR name_en LIKE '%vaseline%' OR name_en LIKE '%perfume%' OR name_en LIKE '%milk%' OR name_en LIKE '%cerelac%'
+  )''';
+
   // ===================================================================
   // البحث السريع في 33,558+ دواء مع تقسيم الصفحات
   // ===================================================================
@@ -317,8 +327,12 @@ class CatalogDbService {
       args.addAll([pat, pat, pat, pat]);
     }
     if (medicineType != null && medicineType.isNotEmpty && medicineType != 'الكل') {
-      where.add('medicine_type = ?');
-      args.add(medicineType);
+      if (medicineType == 'تجميل وأطفال وحفاضات') {
+        where.add(_cosmeticsSqlClause);
+      } else {
+        where.add('medicine_type = ?');
+        args.add(medicineType);
+      }
     }
     if (companyId != null) {
       where.add('company_id = ?');
@@ -360,8 +374,12 @@ class CatalogDbService {
       args.addAll([pat, pat, pat, pat]);
     }
     if (medicineType != null && medicineType.isNotEmpty && medicineType != 'الكل') {
-      where.add('medicine_type = ?');
-      args.add(medicineType);
+      if (medicineType == 'تجميل وأطفال وحفاضات') {
+        where.add(_cosmeticsSqlClause);
+      } else {
+        where.add('medicine_type = ?');
+        args.add(medicineType);
+      }
     }
     if (companyId != null) {
       where.add('company_id = ?');

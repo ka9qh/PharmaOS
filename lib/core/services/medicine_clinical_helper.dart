@@ -1,18 +1,23 @@
 import 'package:flutter/material.dart';
+import '../utils/product_catalog_profiles.dart';
 
 // خدمة الإرشادات السريرية والوصفات الطبية ومأمونية الحوامل ومرضى القلب والبدائل الآمنة - PharmaOS
 
 class ClinicalPrescriptionInfo {
-  final String indications; // دواعي الاستعمال
-  final String adultDosage; // جرعة البالغين
-  final String pediatricDosage; // جرعة الأطفال
+  final String indications; // دواعي الاستعمال (للأدوية) أو إرشادات العناية الدقيقة (للتجميل إن وجدت)
+  final String adultDosage; // جرعة البالغين (فارغة إذا لم تطابق مادة فعالة دقيقة أو إذا كان الصنف غير دوائي)
+  final String pediatricDosage; // جرعة الأطفال (فارغة إذا لم تطابق مادة فعالة دقيقة أو إذا كان الصنف غير دوائي)
   final String instructions; // طريقة الاستخدام والتحذيرات
+  final bool isMatchedFromClinicalDb; // true فقط عند تطابق دواء/مادة فعالة مؤكدة سريرياً (لا تخمين عشوائي!)
+  final bool isNonDrugCosmetic; // true لأصناف التجميل والحفاضات وحليب الأطفال والعطور
 
   const ClinicalPrescriptionInfo({
     required this.indications,
     required this.adultDosage,
     required this.pediatricDosage,
     required this.instructions,
+    this.isMatchedFromClinicalDb = true,
+    this.isNonDrugCosmetic = false,
   });
 }
 
@@ -76,6 +81,8 @@ class MedicineClinicalHelper {
     String? categoryName,
     String? rawReserve1,
     String? formOrPack,
+    int? medicineType,
+    String? cosmeticProfileKey,
   }) {
     final prescription = getPrescriptionDetails(
       medicineName: medicineName,
@@ -83,6 +90,8 @@ class MedicineClinicalHelper {
       categoryName: categoryName,
       rawReserve1: rawReserve1,
       formOrPack: formOrPack,
+      medicineType: medicineType,
+      cosmeticProfileKey: cosmeticProfileKey,
     );
 
     final pregnancy = getPregnancySafety(
@@ -360,19 +369,59 @@ class MedicineClinicalHelper {
     return GeneralContraindicationsInfo(warnings: warnings);
   }
 
-  /// استخراج معلومات الوصفة الطبية والجرعات بدقة للدواء
+  /// استخراج معلومات الوصفة الطبية والجرعات بدقة سريرية (يمنع تماماً اختلاق جرعات عشوائية أو عرض وصفات أدوية لأصناف التجميل والأطفال)
   static ClinicalPrescriptionInfo getPrescriptionDetails({
     required String medicineName,
     String? scientificName,
     String? categoryName,
     String? rawReserve1,
     String? formOrPack,
+    int? medicineType,
+    String? cosmeticProfileKey,
   }) {
+    // 0. فصل تام لأصناف التجميل والأطفال والحفاضات والعطور: ممنوع عرض وصفات أدوية لها!
+    final isNonDrug = (medicineType != null && ProductCatalogProfiles.isCosmeticType(medicineType)) ||
+        (cosmeticProfileKey != null && cosmeticProfileKey.trim().isNotEmpty);
+    if (isNonDrug) {
+      final profKey = (cosmeticProfileKey != null && cosmeticProfileKey.trim().isNotEmpty)
+          ? cosmeticProfileKey.trim()
+          : ProductCatalogProfiles.findByKeyOrLabel(rawReserve1 ?? medicineName).key;
+      final careHint = ProductCatalogProfiles.accurateCareHintForProfile(profKey);
+      return ClinicalPrescriptionInfo(
+        indications: careHint ?? '',
+        adultDosage: '',
+        pediatricDosage: '',
+        instructions: careHint ?? '',
+        isMatchedFromClinicalDb: false,
+        isNonDrugCosmetic: true,
+      );
+    }
+
     final medLower = medicineName.toLowerCase();
     final sciLower = (scientificName ?? '').toLowerCase();
     final catLower = (categoryName ?? '').toLowerCase();
     final formLower = (formOrPack ?? '').toLowerCase();
     final res1 = (rawReserve1 ?? '').trim();
+
+    // التحقق إن كان الاسم يخص حفاضات/حليب/عطور/شامبو حتى لو كان medicineType قديم (<5)
+    const nonDrugKeywords = [
+      'حفاض', 'بامبرز', 'فاين بيبي', 'pampers', 'diaper',
+      'حليب أطفال', 'حليب اطفال', 'نان 1', 'نان 2', 'نان 3', 'سيميلاك', 'ابتاميل', 'بيبيلاك', 'سيريلاك', 'ريري', 'بيسكي',
+      'رضاع', 'لهاية', 'شامبو', 'فازلين', 'معجون أسنان', 'معجون اسنان', 'فرشاة أسنان', 'فرشاة اسنان',
+      'عطر', 'مزيل عرق', 'perfume', 'deodorant', 'shampoo', 'toothpaste', 'vaseline',
+    ];
+    if (nonDrugKeywords.any((k) => medLower.contains(k))) {
+      final matchedProf = ProductCatalogProfiles.findByKeyOrLabel(medicineName);
+      final careHint = ProductCatalogProfiles.accurateCareHintForProfile(matchedProf.key);
+      return ClinicalPrescriptionInfo(
+        indications: careHint ?? '',
+        adultDosage: '',
+        pediatricDosage: '',
+        instructions: careHint ?? '',
+        isMatchedFromClinicalDb: false,
+        isNonDrugCosmetic: true,
+      );
+    }
 
     // 1. فحص المضادات الحيوية (Antibiotics)
     if (sciLower.contains('amoxicillin') || sciLower.contains('اموكسيسيلين') ||
@@ -611,16 +660,18 @@ class MedicineClinicalHelper {
       );
     }
 
-    // 8. الحالة العامة الذكية الافتراضية
-    final indication = (res1.isNotEmpty && !res1.contains('علاج يحتوي على'))
-        ? res1
-        : 'علاج سريري دوائي معتمد للتركيبة الفعالة: ${scientificName ?? medicineName}، يُستخدم وفق التشخيص الطبي المعتمد.';
+    // 8. إذا لم تطابق المادة الفعالة قاعدة البيانات السريرية: ممنوع تماماً تأليف جرعة عشوائية!
+    final hasCustomManualNote = res1.isNotEmpty &&
+        !res1.contains('علاج يحتوي على') &&
+        !ProductCatalogProfiles.cosmeticProfiles.any((p) => p.labelAr == res1);
 
     return ClinicalPrescriptionInfo(
-      indications: indication,
-      adultDosage: 'الجرعة المعتادة للبالغين: قرص/كبسولة كل 8 إلى 12 ساعة بعد الطعام، أو حسب الوصفة الطبية المحددة للحالة.',
-      pediatricDosage: 'الجرعة للأطفال: تُحسب وفقاً لوزن وعمر الطفل وتحت إشراف الصيدلي أو الطبيب المختص (يفضل الأشكال السائلة كالمعلق والنقط).',
-      instructions: 'يُحفظ في مكان جاف وبارد بعيداً عن الرطوبة وحرارة الشمس المباشرة (أقل من 25-30 مئوية) وبعيداً عن متناول الأطفال. يُرجى الالتزام بالجرعات الموصوفة.',
+      indications: hasCustomManualNote ? res1 : '',
+      adultDosage: '',
+      pediatricDosage: '',
+      instructions: '',
+      isMatchedFromClinicalDb: false,
+      isNonDrugCosmetic: false,
     );
   }
 }

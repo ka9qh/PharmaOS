@@ -16,6 +16,8 @@ import '../../domain/entities/invoice_entity.dart';
 import '../../domain/repositories/invoices_repository.dart';
 import '../providers/invoices_provider.dart';
 import '../../../../core/security/role_guard.dart';
+import '../../../auth/presentation/providers/auth_provider.dart';
+import '../widgets/admin_invoice_edit_dialog.dart';
 import '../../../../features/pos/presentation/providers/pos_provider.dart';
 import 'package:go_router/go_router.dart';
 import '../../../../core/widgets/original_document_viewer_dialog.dart';
@@ -1373,6 +1375,10 @@ class _InvoiceDetailsScreenState extends ConsumerState<InvoiceDetailsScreen> {
     final isPurchase = inv.isPurchase;
     final isReturn = inv.isReturn;
     final isExpense = inv.isExpense;
+    final currentUser = ref.watch(authNotifierProvider).user;
+    final isAdminCanEdit = currentUser != null &&
+        RoleGuard.isAdminRole(currentUser.role) &&
+        currentUser.can(AppPermission.editInvoice);
     final isReturnedStatus = inv.status == 'returned' || inv.status == 'cancelled';
     final isPartiallyReturned = inv.status == 'partially_returned';
     final canReturn = !isReturn && !isExpense && !isReturnedStatus;
@@ -1419,11 +1425,43 @@ class _InvoiceDetailsScreenState extends ConsumerState<InvoiceDetailsScreen> {
             ],
           ),
           actions: [
-            if (isSale && canReturn)
+            if (isAdminCanEdit && !isExpense)
               IconButton(
-                icon: const Icon(Icons.edit_document),
-                tooltip: 'تعديل الفاتورة',
-                onPressed: () => _editInvoice(inv),
+                icon: const Icon(Icons.edit_document, color: Color(0xFF7C3AED)),
+                tooltip: 'تعديل الفاتورة (للمدير فقط)',
+                onPressed: () async {
+                  final String kind;
+                  if (inv.isSale) {
+                    kind = 'SALE';
+                  } else if (inv.isPurchase) {
+                    kind = 'PURCHASE';
+                  } else if (inv.isCustomerReturn) {
+                    kind = 'CUSTOMER_RETURN';
+                  } else if (inv.isVendorReturn && inv.invoiceNumber.startsWith('SRET-')) {
+                    kind = 'SUPPLIER_RETURN';
+                  } else {
+                    kind = 'CUSTOMER_RETURN';
+                  }
+                  final ok = await AdminInvoiceEditDialog.showForInvoice(
+                    context,
+                    currentUser: currentUser,
+                    invoiceKind: kind,
+                    recordId: inv.id,
+                    invoiceNumber: inv.invoiceNumber,
+                  );
+                  if (ok && mounted) {
+                    await ref.read(invoicesProvider.notifier).loadInvoices();
+                    await _checkAndLoadInvoice(forceReload: true);
+                    if (mounted) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(
+                          content: Text('تم تعديل الفاتورة وتحديث المخزون والحسابات وتوثيقها في سجل الرقابة ✓'),
+                          backgroundColor: Color(0xFF059669),
+                        ),
+                      );
+                    }
+                  }
+                },
               ),
             IconButton(
               icon: const Icon(Icons.print_outlined),

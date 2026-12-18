@@ -135,6 +135,9 @@ import '../../features/stocktake/data/stocktake_repository.dart';
 import '../../features/opening_balances/data/opening_balances_repository.dart';
 import '../../features/ai_scanner/data/ai_document_scanner_service.dart';
 import '../../features/messaging/data/messaging_service.dart';
+import '../../features/supplier_returns/data/supplier_returns_repository.dart';
+import '../../features/invoices/data/services/admin_invoice_editor_service.dart';
+import '../../features/ai/data/pharma_agent_orchestrator.dart';
 
 final GetIt sl = GetIt.instance;
 
@@ -472,6 +475,23 @@ Future<void> setupServiceLocator() async {
   );
   sl.registerLazySingleton<MessagingService>(
     () => MessagingService(sl<AppDatabase>()),
+  );
+  sl.registerLazySingleton<SupplierReturnsRepository>(
+    () => SupplierReturnsRepository(sl<AppDatabase>(), sl<GeneralLedgerRepository>()),
+  );
+  sl.registerLazySingleton<AdminInvoiceEditorService>(
+    () => AdminInvoiceEditorService(sl<AppDatabase>()),
+  );
+  sl.registerLazySingleton<PharmaAgentOrchestrator>(
+    () => PharmaAgentOrchestrator(
+      db: sl<AppDatabase>(),
+      scanner: sl<AiDocumentScannerService>(),
+      suppliersRepo: sl<SuppliersRepository>(),
+      customersRepo: sl<CustomersRepository>(),
+      medicinesRepo: sl<MedicinesRepository>(),
+      purchasesRepo: sl<PurchasesRepository>(),
+      openingRepo: sl<OpeningBalancesRepository>(),
+    ),
   );
 
   // ---------------- Core: Seeder ----------------

@@ -23,6 +23,7 @@ enum AppRole { owner, manager, accountant, pharmacist, cashier, inventoryClerk, 
 enum AppPermission {
   viewProfits, // مشاهدة الأرباح
   editPrices, // تعديل الأسعار
+  editInvoice, // تعديل الفواتير (مبيعات/مشتريات/مرتجعات/ديون قديمة) — للمدير فقط
   voidInvoice, // إلغاء فاتورة
   deleteInvoice, // حذف فاتورة (أشد من الإلغاء - حذف نهائي من السجل)
   manageUsers, // إدارة المستخدمين (إضافة/تعطيل/تغيير كلمات مرور)
@@ -44,6 +45,7 @@ class RoleGuard {
     AppRole.owner: {
       AppPermission.viewProfits,
       AppPermission.editPrices,
+      AppPermission.editInvoice,
       AppPermission.voidInvoice,
       AppPermission.deleteInvoice,
       AppPermission.manageUsers,
@@ -98,7 +100,19 @@ class RoleGuard {
   };
 
   static bool can(AppRole role, AppPermission permission) {
+    if (permission == AppPermission.editInvoice) {
+      return isAdminRole(role);
+    }
     return _matrix[role]?.contains(permission) ?? false;
+  }
+
+  /// التحقق الصارم من كون الدور مديراً/مالكاً للنظام (Admin/Owner Only)
+  static bool isAdminRole(AppRole role) => role == AppRole.owner;
+
+  /// التحقق من النص المخزّن للدور في قاعدة البيانات (يدعم owner أو admin)
+  static bool isAdminRoleName(String? roleName) {
+    final normalized = (roleName ?? '').trim().toLowerCase();
+    return normalized == 'owner' || normalized == 'admin';
   }
 
   /// يتحقق من الصلاحية ويعرض حوار تحذير إذا لم يكن مسموحاً
@@ -130,8 +144,12 @@ class RoleGuard {
   }
 
   static AppRole roleFromString(String value) {
+    final normalized = value.trim().toLowerCase();
+    if (normalized == 'admin' || normalized == 'owner') {
+      return AppRole.owner;
+    }
     return AppRole.values.firstWhere(
-      (r) => r.name == value,
+      (r) => r.name.toLowerCase() == normalized,
       orElse: () => AppRole.cashier, // الأكثر أمانًا كافتراضي عند القيمة غير المعروفة
     );
   }
@@ -143,6 +161,8 @@ class RoleGuard {
         return 'مشاهدة الأرباح';
       case AppPermission.editPrices:
         return 'تعديل الأسعار';
+      case AppPermission.editInvoice:
+        return 'تعديل الفواتير (للمدير فقط)';
       case AppPermission.voidInvoice:
         return 'إلغاء فاتورة';
       case AppPermission.deleteInvoice:

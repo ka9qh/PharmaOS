@@ -81,6 +81,21 @@ class AuthNotifier extends Notifier<AuthUiState> {
     }
   }
 
+  /// تحديث بيانات الجلسة الحالية فور تغيير اسم المستخدم أو الاسم الكامل للمدير
+  void updateCurrentUserSession({String? username, String? fullName}) {
+    final current = state.user;
+    if (current == null) return;
+    state = AuthUiState(
+      user: AuthUser(
+        id: current.id,
+        fullName: fullName ?? current.fullName,
+        username: username ?? current.username,
+        role: current.role,
+        effectivePermissions: current.effectivePermissions,
+      ),
+    );
+  }
+
   void logout() {
     if (state.user != null) {
       // TODO: عند بناء LogoutUseCase الكامل مع تسجيل تدقيق، استدعِه هنا

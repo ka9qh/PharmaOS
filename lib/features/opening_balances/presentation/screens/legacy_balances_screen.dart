@@ -10,10 +10,14 @@ import 'package:pdf/widgets.dart' as pw;
 import 'package:printing/printing.dart';
 
 import '../../../../core/di/service_locator.dart';
+import '../../../../core/security/role_guard.dart';
 import '../../../../core/services/app_refresh_bus.dart';
 import '../../../../core/services/shift_manager_service.dart';
 import '../../../../core/widgets/original_document_viewer_dialog.dart';
 import '../../../ai_scanner/data/ai_document_scanner_service.dart';
+import '../../../ai_scanner/presentation/screens/ai_document_review_screen.dart';
+import '../../../auth/presentation/providers/auth_provider.dart';
+import '../../../invoices/presentation/widgets/admin_invoice_edit_dialog.dart';
 import '../../../customers/domain/entities/customers_entity.dart';
 import '../../../customers/domain/repositories/customers_repository.dart';
 import '../../../suppliers/domain/entities/suppliers_entity.dart';
@@ -23,7 +27,8 @@ import 'capital_reconciliation_screen.dart';
 import 'exchange_rates_screen.dart';
 
 class LegacyBalancesScreen extends ConsumerStatefulWidget {
-  const LegacyBalancesScreen({super.key});
+  final int initialTabIndex;
+  const LegacyBalancesScreen({super.key, this.initialTabIndex = 0});
 
   @override
   ConsumerState<LegacyBalancesScreen> createState() => _LegacyBalancesScreenState();
@@ -50,7 +55,11 @@ class _LegacyBalancesScreenState extends ConsumerState<LegacyBalancesScreen> wit
   @override
   void initState() {
     super.initState();
-    _tabController = TabController(length: 2, vsync: this);
+    _tabController = TabController(
+      length: 2,
+      vsync: this,
+      initialIndex: widget.initialTabIndex.clamp(0, 1),
+    );
     AppRefreshBus.version.addListener(_onBusRefresh);
     _loadAll();
   }
@@ -164,46 +173,26 @@ class _LegacyBalancesScreenState extends ConsumerState<LegacyBalancesScreen> wit
                                 icon: analyzingAi
                                     ? const SizedBox(width: 15, height: 15, child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2))
                                     : const Icon(Icons.auto_awesome_rounded, size: 17),
-                                label: const Text('قراءة الصورة بالذكاء الاصطناعي (Gemini AI)'),
+                                label: const Text('تحليل كامل بجدول وتفاصيل الصورة (AI)'),
                                 onPressed: analyzingAi
                                     ? null
                                     : () async {
-                                        final picked = await FilePicker.platform.pickFiles(
-                                          type: FileType.custom,
-                                          allowedExtensions: ['jpg', 'jpeg', 'png', 'webp'],
+                                        Navigator.pop(ctx, false);
+                                        if (!mounted) return;
+                                        await Navigator.push(
+                                          context,
+                                          MaterialPageRoute(
+                                            builder: (_) => AiDocumentReviewScreen(
+                                              initialTabIndex: 0,
+                                              autoStartPicker: attachedImage == null,
+                                              initialFiles: attachedImage != null ? [attachedImage!] : null,
+                                              initialSupplierId: !isCustomer ? selectedPartyId : null,
+                                              initialCustomerId: isCustomer ? selectedPartyId : null,
+                                              initialRouteMode: isCustomer ? 'customer_debt' : 'supplier_debt',
+                                            ),
+                                          ),
                                         );
-                                        if (picked == null || picked.files.single.path == null) return;
-                                        final file = File(picked.files.single.path!);
-                                        setD(() {
-                                          attachedImage = file;
-                                          analyzingAi = true;
-                                          aiHint = 'جاري تحليل صورة الفاتورة عبر Gemini AI...';
-                                        });
-                                        final res = await sl<AiDocumentScannerService>().analyzeImages([file]);
-                                        setD(() {
-                                          analyzingAi = false;
-                                          if (res.errorMessage != null) {
-                                            aiHint = '⚠️ ${res.errorMessage}';
-                                          } else {
-                                            if (res.invoiceNumber.isNotEmpty) invCtrl.text = res.invoiceNumber;
-                                            final parsedDate = DateTime.tryParse(res.docDate);
-                                            if (parsedDate != null) docDate = parsedDate;
-                                            final bestAmt = res.reportedFinalBalance > 0
-                                                ? res.reportedFinalBalance
-                                                : (res.computedNetBalance > 0
-                                                    ? res.computedNetBalance
-                                                    : res.purchaseItems.fold<double>(0, (s, i) => s + i.lineTotal));
-                                            if (bestAmt > 0) amtCtrl.text = bestAmt.toStringAsFixed(0);
-                                            if (_currencies.any((c) => c.code == res.currencyCode)) {
-                                              currencyCode = res.currencyCode;
-                                            }
-                                            if (res.rawSummary.isNotEmpty) notesCtrl.text = res.rawSummary;
-                                            if (res.partyName.isNotEmpty && selectedPartyId == null) {
-                                              newPartyCtrl.text = res.partyName;
-                                            }
-                                            aiHint = '✅ تم استخراج بيانات الفاتورة تلقائياً وستبقى الصورة مرفقة داخل السجل!';
-                                          }
-                                        });
+                                        if (mounted) _loadAll();
                                       },
                               ),
                             ],
@@ -941,7 +930,7 @@ class _LegacyBalancesScreenState extends ConsumerState<LegacyBalancesScreen> wit
             child: Dialog(
               shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
               child: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 980, maxHeight: 720),
+                constraints: const BoxConstraints(maxWidth: 1280, maxHeight: 760),
                 child: Padding(
                   padding: const EdgeInsets.all(18),
                   child: Column(
@@ -1018,48 +1007,111 @@ class _LegacyBalancesScreenState extends ConsumerState<LegacyBalancesScreen> wit
                       ),
                       const SizedBox(height: 10),
                       Expanded(
-                        child: SingleChildScrollView(
-                          child: SingleChildScrollView(
-                            scrollDirection: Axis.horizontal,
-                            child: DataTable(
-                              headingRowColor: WidgetStateProperty.all(const Color(0xFFE2E8F0)),
-                              columns: const [
-                                DataColumn(label: Text('التاريخ')),
-                                DataColumn(label: Text('نوع المستند')),
-                                DataColumn(label: Text('الرقم')),
-                                DataColumn(label: Text('البيان')),
-                                DataColumn(label: Text('مدين')),
-                                DataColumn(label: Text('دائن')),
-                                DataColumn(label: Text('الرصيد التراكمي')),
-                                DataColumn(label: Text('المرفق')),
-                              ],
-                              rows: lines.map((l) {
-                                final isPay = l.source == 'payment';
-                                return DataRow(
-                                  color: isPay ? WidgetStateProperty.all(const Color(0xFFF0FDF4)) : null,
-                                  cells: [
-                                    DataCell(Text(l.docDate)),
-                                    DataCell(Text(l.docType, style: TextStyle(fontWeight: isPay ? FontWeight.bold : FontWeight.normal, color: isPay ? const Color(0xFF059669) : null))),
-                                    DataCell(Text(l.docNumber)),
-                                    DataCell(SizedBox(width: 220, child: Text(l.description, overflow: TextOverflow.ellipsis, maxLines: 2))),
-                                    DataCell(Text(l.debit > 0 ? _fmt.format(l.debit) : '-', style: const TextStyle(color: Color(0xFF059669), fontWeight: FontWeight.bold))),
-                                    DataCell(Text(l.credit > 0 ? _fmt.format(l.credit) : '-', style: const TextStyle(color: Colors.deepOrange, fontWeight: FontWeight.bold))),
-                                    DataCell(Text('${_fmt.format(l.runningBalance)} ر.ي', style: const TextStyle(fontWeight: FontWeight.w900))),
-                                    DataCell(
-                                      l.attachmentImagePath != null && l.attachmentImagePath!.isNotEmpty
-                                          ? OriginalDocumentThumbnailBadge(
-                                              imagePath: l.attachmentImagePath,
-                                              title: '${summary.partyName} — ${l.docNumber}',
-                                              subtitle: '${l.docDate} • ${l.description}',
-                                              compact: true,
-                                            )
-                                          : const Text('-', style: TextStyle(color: Colors.grey)),
+                        child: Row(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            Expanded(
+                              flex: 3,
+                              child: Scrollbar(
+                                thumbVisibility: true,
+                                child: SingleChildScrollView(
+                                  child: SingleChildScrollView(
+                                    scrollDirection: Axis.horizontal,
+                                    child: DataTable(
+                                      columnSpacing: 16,
+                                      horizontalMargin: 12,
+                                      headingRowColor: WidgetStateProperty.all(const Color(0xFFE2E8F0)),
+                                      columns: const [
+                                        DataColumn(label: Text('التاريخ', style: TextStyle(fontWeight: FontWeight.bold))),
+                                        DataColumn(label: Text('نوع المستند', style: TextStyle(fontWeight: FontWeight.bold))),
+                                        DataColumn(label: Text('الرقم', style: TextStyle(fontWeight: FontWeight.bold))),
+                                        DataColumn(label: Text('البيان', style: TextStyle(fontWeight: FontWeight.bold))),
+                                        DataColumn(label: Text('مدين', style: TextStyle(fontWeight: FontWeight.bold))),
+                                        DataColumn(label: Text('دائن', style: TextStyle(fontWeight: FontWeight.bold))),
+                                        DataColumn(label: Text('الرصيد التراكمي', style: TextStyle(fontWeight: FontWeight.bold))),
+                                        DataColumn(label: Text('المرفق', style: TextStyle(fontWeight: FontWeight.bold))),
+                                      ],
+                                      rows: lines.map((l) {
+                                        final isPay = l.source == 'payment';
+                                        return DataRow(
+                                          color: isPay ? WidgetStateProperty.all(const Color(0xFFF0FDF4)) : null,
+                                          cells: [
+                                            DataCell(Text(l.docDate)),
+                                            DataCell(Text(l.docType, style: TextStyle(fontWeight: isPay ? FontWeight.bold : FontWeight.normal, color: isPay ? const Color(0xFF059669) : null))),
+                                            DataCell(Text(l.docNumber)),
+                                            DataCell(SizedBox(width: 210, child: Text(l.description, overflow: TextOverflow.ellipsis, maxLines: 2))),
+                                            DataCell(Text(l.debit > 0 ? _fmt.format(l.debit) : '-', style: const TextStyle(color: Color(0xFF059669), fontWeight: FontWeight.bold))),
+                                            DataCell(Text(l.credit > 0 ? _fmt.format(l.credit) : '-', style: const TextStyle(color: Colors.deepOrange, fontWeight: FontWeight.bold))),
+                                            DataCell(Text('${_fmt.format(l.runningBalance)} ر.ي', style: const TextStyle(fontWeight: FontWeight.w900))),
+                                            DataCell(
+                                              l.attachmentImagePath != null && l.attachmentImagePath!.isNotEmpty
+                                                  ? OriginalDocumentThumbnailBadge(
+                                                      imagePath: l.attachmentImagePath,
+                                                      title: '${summary.partyName} — ${l.docNumber}',
+                                                      subtitle: '${l.docDate} • ${l.description}',
+                                                      compact: true,
+                                                    )
+                                                  : const Text('-', style: TextStyle(color: Colors.grey)),
+                                            ),
+                                          ],
+                                        );
+                                      }).toList(),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
+                            if (summary.latestAttachmentPath != null &&
+                                summary.latestAttachmentPath!.isNotEmpty &&
+                                File(summary.latestAttachmentPath!).existsSync()) ...[
+                              const SizedBox(width: 12),
+                              Container(
+                                width: 290,
+                                decoration: BoxDecoration(
+                                  color: const Color(0xFF0F172A),
+                                  borderRadius: BorderRadius.circular(12),
+                                ),
+                                child: Column(
+                                  children: [
+                                    Padding(
+                                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                                      child: Row(
+                                        children: [
+                                          const Icon(Icons.image_outlined, color: Colors.white70, size: 16),
+                                          const SizedBox(width: 6),
+                                          const Expanded(
+                                            child: Text(
+                                              'الصورة الأصلية للكشف',
+                                              style: TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.bold),
+                                            ),
+                                          ),
+                                          IconButton(
+                                            tooltip: 'تكبير الصورة',
+                                            icon: const Icon(Icons.fullscreen_rounded, color: Colors.tealAccent, size: 20),
+                                            onPressed: () => OriginalDocumentViewerDialog.show(
+                                              ctx,
+                                              imagePath: summary.latestAttachmentPath!,
+                                              title: 'الصورة الأصلية — ${summary.partyName}',
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                    Expanded(
+                                      child: InteractiveViewer(
+                                        minScale: 0.8,
+                                        maxScale: 5.0,
+                                        child: Image.file(
+                                          File(summary.latestAttachmentPath!),
+                                          fit: BoxFit.contain,
+                                        ),
+                                      ),
                                     ),
                                   ],
-                                );
-                              }).toList(),
-                            ),
-                          ),
+                                ),
+                              ),
+                            ],
+                          ],
                         ),
                       ),
                     ],
@@ -1395,11 +1447,32 @@ class _LegacyBalancesScreenState extends ConsumerState<LegacyBalancesScreen> wit
                     referenceInvoiceNo: item.invoiceNumber,
                   ),
                 ),
-                IconButton(
-                  tooltip: 'تعديل السطر',
-                  icon: const Icon(Icons.edit_outlined, color: Color(0xFF0284C7)),
-                  onPressed: () => _editLegacyBalanceDialog(item),
-                ),
+                if (ref.watch(authNotifierProvider).user != null &&
+                    RoleGuard.isAdminRole(ref.watch(authNotifierProvider).user!.role) &&
+                    ref.watch(authNotifierProvider).user!.can(AppPermission.editInvoice))
+                  IconButton(
+                    tooltip: 'تعديل السطر (للمدير فقط)',
+                    icon: const Icon(Icons.edit_outlined, color: Color(0xFF7C3AED)),
+                    onPressed: () async {
+                      final ok = await AdminInvoiceEditDialog.showForLegacyBalance(
+                        context,
+                        currentUser: ref.read(authNotifierProvider).user,
+                        balance: item,
+                        currencies: _currencies,
+                      );
+                      if (ok && mounted) {
+                        await _loadAll();
+                        if (mounted) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            const SnackBar(
+                              content: Text('تم تعديل سجل الدين القديم وتوثيقه في سجل الرقابة ✓'),
+                              backgroundColor: Color(0xFF059669),
+                            ),
+                          );
+                        }
+                      }
+                    },
+                  ),
                 IconButton(
                   tooltip: 'حذف السطر',
                   icon: const Icon(Icons.delete_outline, color: Colors.red),

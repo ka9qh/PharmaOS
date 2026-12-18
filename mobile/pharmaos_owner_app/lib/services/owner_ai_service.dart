@@ -37,14 +37,14 @@ class OwnerAiService {
 
   static const String _prefCustomKey = 'owner_gemini_api_key_v1';
 
-  // سلسلة النماذج الحية المعتمدة والمُختَبرة على المفاتيح
+  // سلسلة أحدث النماذج الحية المعتمدة والمُختَبرة على المفاتيح (Gemini 4 Hydrogen أولاً)
   static const List<String> supportedModels = [
-    'gemini-3.8-flash',
-    'gemini-3.5-flash-lite',
-    'gemini-3.7-flash',
-    'gemini-4-carbon',
-    'gemini-4-neon',
-    'gemini-flash-latest',
+    'gemini-4-hydrogen',
+    'gemini-4-helium',
+    'gemini-3-flash-preview',
+    'gemini-3.1-flash-lite',
+    'gemini-3.1-flash-lite-preview',
+    'gemini-flash-lite-latest',
   ];
 
   static Future<List<String>> _getCandidateKeys() async {
@@ -153,8 +153,8 @@ class OwnerAiService {
     final keys = await _getCandidateKeys();
     String lastErr = 'تعذر الاتصال بخدمة الذكاء الاصطناعي';
 
-    for (final apiKey in keys) {
-      for (final model in supportedModels) {
+    for (final model in supportedModels) {
+      for (final apiKey in keys) {
         try {
           final uri = Uri.parse(
             'https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent?key=$apiKey',
@@ -179,7 +179,9 @@ class OwnerAiService {
                   ],
                   'generationConfig': {
                     'temperature': temperature,
-                    'maxOutputTokens': 1400,
+                    'maxOutputTokens': 8192,
+                    if (model.contains('gemini-4-'))
+                      'thinkingConfig': {'thinkingLevel': 'LOW'},
                   },
                 }),
               )
@@ -189,14 +191,27 @@ class OwnerAiService {
             final data = jsonDecode(utf8.decode(response.bodyBytes)) as Map<String, dynamic>;
             final candidates = data['candidates'] as List?;
             if (candidates != null && candidates.isNotEmpty) {
-              final parts = candidates.first['content']?['parts'] as List?;
-              final text = parts?.map((p) => p['text']?.toString() ?? '').join('').trim() ?? '';
-              if (text.isNotEmpty) return text;
+              final cand = candidates.first as Map<String, dynamic>;
+              final finishReason = (cand['finishReason'] ?? '').toString().toUpperCase();
+              final parts = cand['content']?['parts'] as List?;
+              final visible = <String>[];
+              if (parts != null) {
+                for (final p in parts) {
+                  if (p is! Map) continue;
+                  if (p['thought'] == true) continue;
+                  final t = p['text']?.toString() ?? '';
+                  if (t.isNotEmpty) visible.add(t);
+                }
+              }
+              final text = visible.join('').trim();
+              if (text.length >= 3 && !(finishReason == 'MAX_TOKENS' && text.length < 15)) {
+                return text;
+              }
             }
           } else {
             lastErr = 'HTTP ${response.statusCode} ($model)';
-            if (response.statusCode == 400 || response.statusCode == 401 || response.statusCode == 403) {
-              break; // جرب المفتاح التالي
+            if (response.statusCode == 404 || response.statusCode == 400) {
+              break; // جرب الموديل التالي مباشرة
             }
           }
         } catch (e) {

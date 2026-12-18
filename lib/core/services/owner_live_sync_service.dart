@@ -19,6 +19,7 @@ import 'license_service.dart';
 import 'multi_destination_backup_service.dart';
 import 'onyx_treasury_guard.dart';
 import 'screenshot_service.dart';
+import 'shift_manager_service.dart';
 import '../config/supabase_config.dart';
 import '../../features/accounting/domain/entities/accounting_entities.dart';
 import '../../features/accounting/domain/repositories/general_ledger_repository.dart';
@@ -712,6 +713,34 @@ class OwnerLiveSyncService {
         case 'force_sync':
           await CloudSyncService.triggerFullSync(reason: 'remote_request');
           resultMessage = 'تمت مزامنة كافة الجداول بنجاح';
+          break;
+
+        case 'zero_cash_drawer':
+          final reason = cmd.payload['reason']?.toString().trim();
+          final zeroRes = await ShiftManagerService.zeroCashDrawer(
+            actingUserId: 1,
+            actingUserName: 'المدير العام (تطبيق الهاتف)',
+            reason: (reason != null && reason.isNotEmpty)
+                ? reason
+                : 'تصفير الدرج وتوريد النقدية للخزنة (بأمر المدير عبر الهاتف)',
+          );
+          resultMessage = zeroRes.previousBalance.abs() < 0.01
+              ? 'درج الصيدلية مصفّر بالفعل (0 ر.ي)'
+              : 'تم تصفير درج الصيدلية بنجاح وتوريد ${zeroRes.withdrawnAmount.toStringAsFixed(0)} ر.ي إلى الخزنة (الرصيد الآن: 0 ر.ي)';
+          unawaited(
+              CloudSyncService.triggerFullSync(reason: 'remote_zero_cash_drawer'));
+          _logAudit(
+            pharmacyId: cmd.pharmacyId,
+            actionType: 'cash_drawer_zeroed',
+            title: 'تصفير درج الصيدلية عن بعد',
+            description: resultMessage,
+          );
+          OwnerFloatingNotification.show(
+            title: 'تصفير درج الصيدلية 💼',
+            message: resultMessage,
+            icon: Icons.cleaning_services_rounded,
+            color: const Color(0xFF0D9488),
+          );
           break;
       }
     } catch (e) {

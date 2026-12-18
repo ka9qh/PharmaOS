@@ -104,29 +104,49 @@ class LocalAnalyticsService {
   }
 
   /// دفعات ستنتهي صلاحيتها خلال [daysThreshold] يومًا (ولا تزال بها كمية فعلية)
-  Future<List<ExpiringBatchInfo>> getExpiringSoonBatches({int daysThreshold = 30}) async {
+  Future<List<ExpiringBatchInfo>> getExpiringSoonBatches({int daysThreshold = 90}) async {
     final now = DateTime.now();
-    final threshold = now.add(Duration(days: daysThreshold));
+    final threshold = DateTime(now.year, now.month, now.day).add(Duration(days: daysThreshold));
 
     final rows = await _db.customSelect(
       'SELECT b.id AS batch_id, b.medicine_id AS medicine_id, m.name_ar AS name_ar, '
       'b.expiry_date AS expiry_date, b.quantity AS quantity '
       'FROM batches b JOIN medicines m ON m.id = b.medicine_id '
-      'WHERE b.quantity > 0 AND b.expiry_date IS NOT NULL AND b.expiry_date <= ? '
-      'ORDER BY b.expiry_date ASC',
-      variables: [Variable.withDateTime(threshold)],
+      'WHERE b.quantity > 0 AND b.expiry_date IS NOT NULL',
       readsFrom: {_db.batches, _db.medicines},
     ).get();
 
-    return rows
-        .map((row) => ExpiringBatchInfo(
-              batchId: row.read<int>('batch_id'),
-              medicineId: row.read<int>('medicine_id'),
-              medicineName: row.read<String>('name_ar'),
-              expiryDate: row.read<DateTime>('expiry_date'),
-              quantity: row.read<int>('quantity'),
-            ))
-        .toList();
+    final list = <ExpiringBatchInfo>[];
+    for (final row in rows) {
+      final rawExp = row.data['expiry_date'];
+      DateTime? exp;
+      if (rawExp is DateTime) {
+        exp = rawExp;
+      } else if (rawExp is int && rawExp > 0) {
+        exp = rawExp > 100000000000
+            ? DateTime.fromMillisecondsSinceEpoch(rawExp)
+            : DateTime.fromMillisecondsSinceEpoch(rawExp * 1000);
+      } else if (rawExp is String && rawExp.trim().isNotEmpty) {
+        final asInt = int.tryParse(rawExp.trim());
+        if (asInt != null) {
+          exp = asInt > 100000000000
+              ? DateTime.fromMillisecondsSinceEpoch(asInt)
+              : DateTime.fromMillisecondsSinceEpoch(asInt * 1000);
+        } else {
+          exp = DateTime.tryParse(rawExp.trim());
+        }
+      }
+      if (exp == null || exp.isAfter(threshold)) continue;
+      list.add(ExpiringBatchInfo(
+        batchId: row.read<int>('batch_id'),
+        medicineId: row.read<int>('medicine_id'),
+        medicineName: row.read<String>('name_ar'),
+        expiryDate: exp,
+        quantity: row.read<int>('quantity'),
+      ));
+    }
+    list.sort((a, b) => a.expiryDate.compareTo(b.expiryDate));
+    return list;
   }
 
   /// تقدير عدد الأيام المتبقية لنفاد دواء معيّن، بناءً على متوسط معدل بيعه

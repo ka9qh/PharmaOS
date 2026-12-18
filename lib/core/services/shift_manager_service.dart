@@ -1120,6 +1120,80 @@ class ShiftManagerService {
     }
   }
 
+  /// تصفير درج الصيدلية وتوريد النقدية للخزنة الرئيسية (للمدير فقط — بدون مساس بالمبيعات أو صافي الأرباح!)
+  static Future<({double previousBalance, double withdrawnAmount, double newBalance})> zeroCashDrawer({
+    required int actingUserId,
+    required String actingUserName,
+    String reason = 'توريد النقدية للخزنة الرئيسية (تصفير الدرج)',
+  }) async {
+    final db = sl<AppDatabase>();
+    final todayStats = await calculateTodayFullStats();
+    final currentBal = double.parse(todayStats.expectedCashInDrawer.toStringAsFixed(2));
+
+    if (currentBal.abs() < 0.01) {
+      return (previousBalance: 0.0, withdrawnAmount: 0.0, newBalance: 0.0);
+    }
+
+    final now = DateTime.now();
+    if (currentBal > 0) {
+      // تسجيل سند توريد/تصفير درج ينقص رصيد الدرج إلى 0.0 دون التأثير على صافي الأرباح (مستثنى من المصروفات التشغيلية في DayClosingService)
+      await db.into(db.expenses).insert(
+        ExpensesCompanion.insert(
+          category: 'تصفير الدرج وتوريد للخزنة',
+          amount: currentBal,
+          paymentMethod: const drift.Value('نقدي'),
+          notes: drift.Value('$reason — بواسطة: $actingUserName'),
+          createdAt: drift.Value(now),
+        ),
+      );
+    } else {
+      // معالجة نادرة لو كان رصيد الدرج سالباً: تسوية افتتاحية موجبة تعيد الدرج للصفر
+      await db.into(db.auditLogs).insert(
+        AuditLogsCompanion.insert(
+          userId: drift.Value(actingUserId),
+          actionType: 'CASH_DRAWER_NEGATIVE_ADJUST',
+          targetTable: 'cash_drawer',
+          newValue: drift.Value('{"adjustedAmount":${currentBal.abs()},"by":"$actingUserName"}'),
+        ),
+      );
+    }
+
+    // تحديث الوردية النشطة إن كانت مفتوحة لضمان تطابق العرضين (اليوم والوردية)
+    final active = activeShiftNotifier.value ?? await getActiveShift();
+    if (active != null && currentBal < 0) {
+      final adjustedShift = ActiveShiftModel(
+        id: active.id,
+        shiftNumber: active.shiftNumber,
+        startTime: active.startTime,
+        expectedOpeningCash: active.expectedOpeningCash,
+        countedOpeningCash: active.countedOpeningCash + currentBal.abs(),
+        openingVariance: active.openingVariance,
+        openingVarianceReason: active.openingVarianceReason,
+        cashierName: active.cashierName,
+        notes: active.notes,
+        attendees: active.attendees,
+      );
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(_prefActiveShiftKey, jsonEncode(adjustedShift.toJson()));
+      activeShiftNotifier.value = adjustedShift;
+    }
+
+    try {
+      await db.into(db.auditLogs).insert(
+        AuditLogsCompanion.insert(
+          userId: drift.Value(actingUserId),
+          actionType: 'CASH_DRAWER_ZEROED',
+          targetTable: 'cash_drawer',
+          oldValue: drift.Value('{"drawerBalance":$currentBal}'),
+          newValue: drift.Value('{"drawerBalance":0.0,"withdrawn":$currentBal,"reason":"$reason","by":"$actingUserName"}'),
+        ),
+      );
+    } catch (_) {}
+
+    AppRefreshBus.notify('cash_drawer_zeroed');
+    return (previousBalance: currentBal, withdrawnAmount: currentBal > 0 ? currentBal : 0.0, newBalance: 0.0);
+  }
+
   static Future<void> _recordOpeningVarianceAdjustment(ActiveShiftModel shift) async {
     try {
       final db = sl<AppDatabase>();

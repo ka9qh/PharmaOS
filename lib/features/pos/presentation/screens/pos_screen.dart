@@ -316,7 +316,18 @@ class _PosScreenState extends ConsumerState<PosScreen> {
       unitName = 'باكت';
       multiplier = pricing.qtyPerPack;
       unitPrice = pricing.packSell!;
+    } else if (med.medicineType == 6 && pricing.packSell != null && pricing.packSell! > 0) {
+      // حفاضات / باكت + حبة مفردة (بدون شريط)
+      unitName = 'باكت';
+      multiplier = pricing.qtyPerPack;
+      unitPrice = pricing.packSell!;
+    } else if (med.medicineType == 7 && pricing.packSell != null && pricing.packSell! > 0) {
+      // عطور تعبئة بالملي
+      unitName = 'زجاجة';
+      multiplier = pricing.qtyPerPack;
+      unitPrice = pricing.packSell!;
     } else {
+      // يشمل النوع 5 (حليب أطفال / بيسكي / ريري / رضاعات / مشهيات / مراهم / شامبو / عطر مغلف — يباع بالعلبة/العبوة الكاملة فقط)
       unitName = pricing.effectiveUnitName;
       multiplier = 1;
       unitPrice = pricing.unitSell;
@@ -655,7 +666,7 @@ class _PosScreenState extends ConsumerState<PosScreen> {
 
     final cartonPrice = (pricing.cartonSell != null && pricing.cartonSell! > 0)
         ? pricing.cartonSell!
-        : (medicine.medicineType == 3 || medicine.medicineType == 4
+        : (medicine.medicineType == 3 || medicine.medicineType == 4 || medicine.medicineType == 5
             ? pillPrice * qtyPerCarton
             : packPrice * qtyPerCarton);
 
@@ -669,7 +680,120 @@ class _PosScreenState extends ConsumerState<PosScreen> {
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                if (medicine.medicineType == 2) ...[
+                if (medicine.medicineType == 5) ...[
+                  // مستحضرات تجميل / حليب أطفال / بيسكي / ريري / رضاعات / مشهيات / مراهم / شامبوهات: وحدة مفردة فقط (+ كرتون اختياري)
+                  if (medicine.qtyPerCarton != null && medicine.qtyPerCarton! > 1)
+                    ListTile(
+                      leading: const Icon(Icons.archive_outlined, color: Colors.teal),
+                      title: Text('كرتون ($qtyPerCarton ${pricing.effectiveUnitName})'),
+                      subtitle: Text('السعر: $cartonPrice ر.ي'),
+                      onTap: () {
+                        ref.read(posNotifierProvider.notifier).changeItemUnit(
+                          item.medicineId,
+                          item.selectedUnitMultiplier,
+                          'كرتون',
+                          qtyPerCarton,
+                          cartonPrice,
+                        );
+                        Navigator.pop(ctx);
+                      },
+                    ),
+                  ListTile(
+                    leading: const Icon(Icons.spa_outlined, color: Colors.teal),
+                    title: Text('${pricing.effectiveUnitName} كاملة (وحدة واحدة فقط)'),
+                    subtitle: Text('السعر: $pillPrice ر.ي'),
+                    onTap: () {
+                      ref.read(posNotifierProvider.notifier).changeItemUnit(
+                        item.medicineId,
+                        item.selectedUnitMultiplier,
+                        pricing.effectiveUnitName,
+                        1,
+                        pillPrice,
+                      );
+                      Navigator.pop(ctx);
+                    },
+                  ),
+                ] else if (medicine.medicineType == 6) ...[
+                  // حفاضات / باكت + حبة مفردة (بدون شريط)
+                  if (medicine.qtyPerCarton != null && medicine.qtyPerCarton! > 1)
+                    ListTile(
+                      leading: const Icon(Icons.archive_outlined, color: Colors.teal),
+                      title: Text('كرتون ($qtyPerCarton باكت = ${qtyPerCarton * qtyPerPack} حبة)'),
+                      subtitle: Text('السعر: $cartonPrice ر.ي'),
+                      onTap: () {
+                        ref.read(posNotifierProvider.notifier).changeItemUnit(
+                          item.medicineId,
+                          item.selectedUnitMultiplier,
+                          'كرتون',
+                          qtyPerCarton * qtyPerPack,
+                          cartonPrice,
+                        );
+                        Navigator.pop(ctx);
+                      },
+                    ),
+                  ListTile(
+                    leading: const Icon(Icons.inventory_2_outlined, color: Colors.teal),
+                    title: Text('باكت / كيس ($qtyPerPack حبة)'),
+                    subtitle: Text('السعر: $packPrice ر.ي'),
+                    onTap: () {
+                      ref.read(posNotifierProvider.notifier).changeItemUnit(
+                        item.medicineId,
+                        item.selectedUnitMultiplier,
+                        'باكت',
+                        qtyPerPack,
+                        packPrice,
+                      );
+                      Navigator.pop(ctx);
+                    },
+                  ),
+                  ListTile(
+                    leading: const Icon(Icons.baby_changing_station_rounded, color: Colors.teal),
+                    title: Text('${pricing.effectiveUnitName} مفردة (1)'),
+                    subtitle: Text('السعر: $pillPrice ر.ي'),
+                    onTap: () {
+                      ref.read(posNotifierProvider.notifier).changeItemUnit(
+                        item.medicineId,
+                        item.selectedUnitMultiplier,
+                        pricing.effectiveUnitName,
+                        1,
+                        pillPrice,
+                      );
+                      Navigator.pop(ctx);
+                    },
+                  ),
+                ] else if (medicine.medicineType == 7) ...[
+                  // عطور تعبئة بالملي: زجاجة كاملة أو بالملي
+                  ListTile(
+                    leading: const Icon(Icons.auto_awesome_outlined, color: Colors.purple),
+                    title: Text('زجاجة كاملة ($qtyPerPack مل)'),
+                    subtitle: Text('السعر: $packPrice ر.ي'),
+                    onTap: () {
+                      ref.read(posNotifierProvider.notifier).changeItemUnit(
+                        item.medicineId,
+                        item.selectedUnitMultiplier,
+                        'زجاجة',
+                        qtyPerPack,
+                        packPrice,
+                      );
+                      Navigator.pop(ctx);
+                    },
+                  ),
+                  ListTile(
+                    leading: const Icon(Icons.water_drop_outlined, color: Colors.purple),
+                    title: const Text('بالملي (1 مل)'),
+                    subtitle: Text('السعر: $pillPrice ر.ي'),
+                    onTap: () {
+                      ref.read(posNotifierProvider.notifier).changeItemUnit(
+                        item.medicineId,
+                        item.selectedUnitMultiplier,
+                        'مل',
+                        1,
+                        pillPrice,
+                      );
+                      Navigator.pop(ctx);
+                    },
+                  ),
+                ] else if (medicine.medicineType == 2) ...[
                   ListTile(
                     leading: const Icon(Icons.archive_outlined, color: Colors.blue),
                     title: Text('كرتون ($qtyPerCarton باكت = ${qtyPerCarton * qtyPerPack} إبرة)'),
@@ -1307,7 +1431,14 @@ class _PosScreenState extends ConsumerState<PosScreen> {
                           } else if (m.medicineType == 2) {
                             unitChoices.add((name: 'باكت', mult: pr.qtyPerPack, price: pr.packSell ?? pr.unitSell));
                             unitChoices.add((name: 'إبرة', mult: 1, price: pr.unitSell));
+                          } else if (m.medicineType == 6) {
+                            unitChoices.add((name: 'باكت', mult: pr.qtyPerPack, price: pr.packSell ?? pr.unitSell));
+                            unitChoices.add((name: pr.effectiveUnitName, mult: 1, price: pr.unitSell));
+                          } else if (m.medicineType == 7) {
+                            unitChoices.add((name: 'زجاجة', mult: pr.qtyPerPack, price: pr.packSell ?? pr.unitSell));
+                            unitChoices.add((name: 'مل', mult: 1, price: pr.unitSell));
                           } else {
+                            // يشمل النوع 5 (حليب أطفال، بيسكي/ريري، رضاعات، مشهيات ومغذيات، مراهم/فازلين، شامبو، عطر مغلف)
                             unitChoices.add((name: pr.effectiveUnitName, mult: 1, price: pr.unitSell));
                           }
                           return Row(

@@ -2,34 +2,68 @@
 import 'dart:io';
 import 'package:drift/drift.dart' as drift;
 import 'package:drift/native.dart';
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:pharmaos/app/app_route_registry.dart';
 import 'package:pharmaos/core/database/app_database.dart';
 import 'package:pharmaos/core/di/service_locator.dart';
+import 'package:pharmaos/core/errors/app_exceptions.dart';
 import 'package:pharmaos/core/models/tenant_config.dart';
 import 'package:pharmaos/core/security/audit_logger.dart';
+import 'package:pharmaos/core/security/password_hasher.dart';
+import 'package:pharmaos/core/security/permissions_service.dart';
+import 'package:pharmaos/core/security/role_guard.dart';
+import 'package:pharmaos/core/services/ai_chat_history_service.dart';
 import 'package:pharmaos/core/services/app_refresh_bus.dart';
 import 'package:pharmaos/core/services/backup_service.dart';
 import 'package:pharmaos/core/services/day_closing_service.dart';
 import 'package:pharmaos/core/services/gemini_online_ai_service.dart';
 import 'package:pharmaos/core/services/license_service.dart';
+import 'package:pharmaos/core/services/medicine_clinical_helper.dart';
 import 'package:pharmaos/core/services/report_export_service.dart';
 import 'package:pharmaos/core/services/shift_manager_service.dart';
 import 'package:pharmaos/core/services/stock_alert_service.dart';
+import 'package:pharmaos/core/utils/product_catalog_profiles.dart';
 import 'package:pharmaos/core/utils/smart_pricing_engine.dart';
+import 'package:pharmaos/core/utils/unit_converter.dart';
+import 'package:pharmaos/features/stock_alerts/data/datasources/stock_alerts_datasource.dart';
+import 'package:pharmaos/features/stock_alerts/data/repositories/stock_alerts_repository_impl.dart';
+import 'package:pharmaos/features/stock_alerts/domain/usecases/get_expiring_batches_usecase.dart';
 import 'package:pharmaos/features/accounting/data/repositories/general_ledger_repository_impl.dart';
+import 'package:pharmaos/features/ai/data/pharma_agent_orchestrator.dart';
+import 'package:pharmaos/features/ai_scanner/data/ai_document_scanner_service.dart';
+import 'package:pharmaos/features/categories/data/datasources/categories_datasource.dart';
+import 'package:pharmaos/features/categories/data/repositories/categories_repository_impl.dart';
+import 'package:pharmaos/features/companies/data/datasources/companies_datasource.dart';
+import 'package:pharmaos/features/companies/data/repositories/companies_repository_impl.dart';
+import 'package:pharmaos/features/customers/data/repositories/customers_repository_impl.dart';
+import 'package:pharmaos/features/medicines/data/datasources/medicines_datasource.dart';
+import 'package:pharmaos/features/medicines/data/repositories/medicines_repository_impl.dart';
+import 'package:pharmaos/features/purchases/data/repositories/purchases_repository_impl.dart';
+import 'package:pharmaos/features/suppliers/data/repositories/suppliers_repository_impl.dart';
+import 'package:pharmaos/features/auth/data/datasources/auth_datasource.dart';
+import 'package:pharmaos/features/auth/data/repositories/auth_repository_impl.dart';
 import 'package:pharmaos/features/cash_register/data/datasources/cash_register_datasource.dart';
+import 'package:pharmaos/features/closing/domain/services/daily_closing_service.dart';
+import 'package:pharmaos/features/customers/data/datasources/customers_datasource.dart';
 import 'package:pharmaos/features/expenses/data/datasources/expenses_datasource.dart';
+import 'package:pharmaos/features/invoices/data/datasources/invoices_datasource.dart';
+import 'package:pharmaos/features/invoices/data/services/admin_invoice_editor_service.dart';
 import 'package:pharmaos/features/inventory/data/datasources/inventory_datasource.dart';
 import 'package:pharmaos/features/inventory/data/repositories/inventory_repository_impl.dart';
 import 'package:pharmaos/features/messaging/data/messaging_service.dart';
 import 'package:pharmaos/features/opening_balances/data/opening_balances_repository.dart';
+import 'package:pharmaos/features/purchases/data/datasources/purchases_datasource.dart';
 import 'package:pharmaos/features/sales/data/datasources/sales_datasource.dart';
 import 'package:pharmaos/features/sales/domain/entities/sales_entity.dart';
 import 'package:pharmaos/features/settings/data/datasources/settings_datasource.dart';
 import 'package:pharmaos/features/settings/data/repositories/settings_repository_impl.dart';
 import 'package:pharmaos/features/stocktake/data/stocktake_repository.dart';
+import 'package:pharmaos/features/supplier_returns/data/supplier_returns_repository.dart';
 import 'package:pharmaos/features/suppliers/data/datasources/supplier_ledger_datasource.dart';
 import 'package:pharmaos/features/suppliers/data/datasources/suppliers_datasource.dart';
+import 'package:pharmaos/features/users/data/datasources/users_datasource.dart';
+import 'package:pharmaos/features/users/data/repositories/users_repository_impl.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
@@ -76,9 +110,9 @@ void main() {
     });
 
     test('Full lifecycle: Stocktake Edit + Multi-Expiry + Legacy Debts + Owner Capital + POS Sale & Expense + Live Drawer & Shift Preview', () async {
-      // 1. Verify live Gemini model cascade contains NO deprecated 2.0/2.5 models
-      expect(GeminiOnlineAiService.supportedModels.contains('gemini-3.8-flash'), isTrue);
-      expect(GeminiOnlineAiService.supportedModels.contains('gemini-3.5-flash-lite'), isTrue);
+      // 1. Verify live Gemini model cascade starts with Gemini 4 Hydrogen and contains NO deprecated 2.0/2.5 models
+      expect(GeminiOnlineAiService.supportedModels.first, 'gemini-4-hydrogen');
+      expect(GeminiOnlineAiService.supportedModels.contains('gemini-4-helium'), isTrue);
       expect(GeminiOnlineAiService.supportedModels.any((m) => m.contains('2.5') || m.contains('2.0')), isFalse);
 
       // 2. Create real pharmacy user & medicine & customer & supplier
@@ -452,6 +486,1337 @@ void main() {
       // 4. Only if admin pauses it should isLicenseValid() return false
       await LicenseService.saveTenantConfig(restored.copyWith(pausedByAdmin: true));
       expect(await LicenseService.isLicenseValid(), isFalse);
+    });
+
+    test('Plan 1: Unified Supplier & Customer Accounts + Multi-Currency + Live Purchase/Payment AppRefreshBus', () async {
+      // 1. إعداد مورد + دواء + عميل
+      final supId = await db.into(db.suppliers).insert(
+        SuppliersCompanion.insert(name: 'شركة النور للأدوية', contactInfo: const drift.Value('777111222')),
+      );
+      final medId = await db.into(db.medicines).insert(
+        MedicinesCompanion.insert(
+          sku: 'P1-MED-01',
+          barcode: '628100000001',
+          nameAr: 'بانادول إكسترا',
+          unit: const drift.Value('حبة'),
+          purchasePrice: 1000,
+          sellingPrice: 1200,
+        ),
+      );
+      final custId = await db.into(db.customers).insert(
+        CustomersCompanion.insert(name: 'محمد أحمد العميل', phone: const drift.Value('777333444')),
+      );
+
+      // 2. المعادلة الذهبية للمورد:
+      // دين قديم 100,000 + فاتورة شراء 50,000 - مرتجع مورد 10,000 - سداد 20,000 = 120,000
+      await openingRepo.addLegacyBalance(
+        partyType: 'supplier',
+        partyId: supId,
+        partyName: 'شركة النور للأدوية',
+        invoiceNumber: 'OLD-101',
+        direction: 'credit_payable',
+        amount: 100000,
+        currencyCode: 'YER_OLD',
+        docDate: '2026-01-01',
+        notes: 'رصيد سابق',
+      );
+
+      // التحقق من إطلاق AppRefreshBus فور إنشاء فاتورة شراء
+      final purchasesDs = PurchasesDataSourceImpl(db, glRepo);
+      final busBeforePurchase = AppRefreshBus.version.value;
+      await purchasesDs.createPurchaseTransactional(
+        supplierId: supId,
+        supplierInvoiceRef: 'SUP-INV-50',
+        paidAmount: 0,
+        items: [
+          (
+            medicineId: medId,
+            quantity: 50,
+            unitCost: 1000,
+            sellingPrice: 1200,
+            batchNumber: 'B-P1',
+            expiryDate: DateTime(2028, 1, 1),
+            qtyCarton: 0,
+            qtyPack: 5,
+            qtyStrip: 0,
+            qtyPill: 0,
+          ),
+        ],
+      );
+      expect(AppRefreshBus.version.value, greaterThan(busBeforePurchase));
+
+      // تسجيل مرتجع مورد بقيمة 10,000
+      await db.into(db.purchaseReturns).insert(
+        PurchaseReturnsCompanion.insert(
+          supplierId: supId,
+          referenceNumber: 'PRET-10',
+          totalAmount: 10000,
+          recordedBy: 1,
+          createdAt: drift.Value(DateTime.now().add(const Duration(seconds: 2))),
+        ),
+      );
+
+      // سداد دفعة 20,000 عبر settlePartyDebt والتحقق من AppRefreshBus
+      final busBeforePay = AppRefreshBus.version.value;
+      await openingRepo.settlePartyDebt(
+        partyType: 'supplier',
+        partyId: supId,
+        partyName: 'شركة النور للأدوية',
+        amount: 20000,
+        paymentMethod: 'تمويل المدير',
+        notes: 'سداد جزء من الحساب الموحد',
+      );
+      expect(AppRefreshBus.version.value, greaterThan(busBeforePay));
+
+      final supUnified = await openingRepo.getUnifiedPartyAccount(
+        partyType: 'supplier',
+        partyId: supId,
+      );
+      expect(supUnified.legacyPrimaryTotal, 100000.0);
+      expect(supUnified.invoicesTotal, 50000.0);
+      expect(supUnified.returnsTotal, 10000.0);
+      expect(supUnified.paymentsTotal, 20000.0);
+      expect(supUnified.netBaseBalance, 120000.0);
+      expect(supUnified.lines.last.runningBalance, 120000.0);
+
+      // إضافة دين قديم إضافي بعملة SAR (100 ر.س * 140 = 14,000 ر.ي) للتحقق من تعدد العملات
+      await openingRepo.addLegacyBalance(
+        partyType: 'supplier',
+        partyId: supId,
+        partyName: 'شركة النور للأدوية',
+        direction: 'credit_payable',
+        amount: 100,
+        currencyCode: 'SAR',
+        docDate: '2026-01-02',
+      );
+      final supMultiCur = await openingRepo.getUnifiedPartyAccount(
+        partyType: 'supplier',
+        partyId: supId,
+      );
+      expect(supMultiCur.currencyNetBalances['YER_OLD'], 120000.0);
+      expect(supMultiCur.currencyNetBalances['SAR'], 100.0);
+      expect(supMultiCur.netBaseBalance, 134000.0);
+
+      // 3. المعادلة الذهبية للعميل:
+      // دين قديم 30,000 + بيع آجل 25,000 - مرتجع بيع آجل 5,000 - سند قبض 15,000 = 35,000
+      await openingRepo.addLegacyBalance(
+        partyType: 'customer',
+        partyId: custId,
+        partyName: 'محمد أحمد العميل',
+        invoiceNumber: 'C-OLD-1',
+        direction: 'debit_receivable',
+        amount: 30000,
+        currencyCode: 'YER_OLD',
+        docDate: '2026-01-01',
+      );
+      final saleId = await db.into(db.sales).insert(
+        SalesCompanion.insert(
+          invoiceNumber: 'INV-CRED-25',
+          customerId: drift.Value(custId),
+          totalAmount: 25000,
+          paymentMethod: const drift.Value('آجل'),
+          createdAt: drift.Value(DateTime.now().add(const Duration(seconds: 3))),
+        ),
+      );
+      await db.into(db.returns).insert(
+        ReturnsCompanion.insert(
+          saleId: drift.Value(saleId),
+          totalAmount: const drift.Value(5000),
+          reason: const drift.Value('إرجاع شريط'),
+          createdAt: drift.Value(DateTime.now().add(const Duration(seconds: 4))),
+        ),
+      );
+
+      final custDs = CustomersDataSourceImpl(db, glRepo);
+      final busBeforeCustPay = AppRefreshBus.version.value;
+      await custDs.recordPayment(
+        customerId: custId,
+        amount: 15000,
+        notes: 'قبض دفعة',
+      );
+      expect(AppRefreshBus.version.value, greaterThan(busBeforeCustPay));
+
+      final custUnified = await openingRepo.getUnifiedPartyAccount(
+        partyType: 'customer',
+        partyId: custId,
+      );
+      expect(custUnified.legacyPrimaryTotal, 30000.0);
+      expect(custUnified.invoicesTotal, 25000.0);
+      expect(custUnified.returnsTotal, 5000.0);
+      expect(custUnified.paymentsTotal, 15000.0);
+      expect(custUnified.netBaseBalance, 35000.0);
+      expect(custUnified.lines.last.runningBalance, 35000.0);
+
+      // التحقق من تطابق CustomersDataSourceImpl مع الرصيد الموحد (شامل الديون القديمة)
+      final creditTotals = await custDs.getCreditTotalsPerCustomer();
+      final paidTotals = await custDs.getPaymentTotalsPerCustomer();
+      final cTotal = creditTotals.firstWhere((e) => e.customerId == custId).totalCredit;
+      final cPaid = paidTotals[custId] ?? 0.0;
+      expect(cTotal - cPaid, 35000.0);
+    });
+
+    test('Plan 2: SupplierReturnsRepository atomic batch deduction, over-return guard & golden 120,000 formula', () async {
+      final supId = await db.into(db.suppliers).insert(
+        SuppliersCompanion.insert(name: 'شركة اليمن الدوائية', contactInfo: const drift.Value('777555666')),
+      );
+      final medId = await db.into(db.medicines).insert(
+        MedicinesCompanion.insert(
+          sku: 'P2-MED-01',
+          barcode: '628200000001',
+          nameAr: 'أموكسيسيلين 500',
+          unit: const drift.Value('حبة'),
+          purchasePrice: 1000,
+          sellingPrice: 1300,
+        ),
+      );
+
+      // 1. دين قديم 100,000
+      await openingRepo.addLegacyBalance(
+        partyType: 'supplier',
+        partyId: supId,
+        partyName: 'شركة اليمن الدوائية',
+        invoiceNumber: 'LEG-P2-1',
+        direction: 'credit_payable',
+        amount: 100000,
+        currencyCode: 'YER_OLD',
+        docDate: '2026-01-01',
+      );
+
+      // 2. فاتورة شراء 50,000 (50 وحدة بسعر 1000)
+      final purchasesDs = PurchasesDataSourceImpl(db, glRepo);
+      final purchase = await purchasesDs.createPurchaseTransactional(
+        supplierId: supId,
+        supplierInvoiceRef: 'PUR-P2-50',
+        paidAmount: 0,
+        items: [
+          (
+            medicineId: medId,
+            quantity: 50,
+            unitCost: 1000,
+            sellingPrice: 1300,
+            batchNumber: 'BATCH-P2',
+            expiryDate: DateTime(2027, 12, 31),
+            qtyCarton: 0,
+            qtyPack: 5,
+            qtyStrip: 0,
+            qtyPill: 0,
+          ),
+        ],
+      );
+
+      final srRepo = SupplierReturnsRepository(db, glRepo);
+      final batches = await srRepo.listAvailableBatchesForReturn(purchaseInvoiceId: purchase.id);
+      expect(batches.length, 1);
+      final batch = batches.first;
+      expect(batch.availableQty, 50);
+
+      // 3. إرجاع 10 وحدات بقيمة 10,000 عبر SupplierReturnsRepository داخل Transaction ذرّية
+      final busBefore = AppRefreshBus.version.value;
+      final createdReturn = await srRepo.createSupplierReturnTransactional(
+        supplierId: supId,
+        purchaseInvoiceId: purchase.id,
+        reason: 'قريب الانتهاء',
+        items: [
+          SupplierReturnDraftItem(
+            medicineId: medId,
+            medicineName: 'أموكسيسيلين 500',
+            batchId: batch.batchId,
+            batchNo: batch.batchNumber,
+            expiryDate: '2027-12-31',
+            availableQtyAtSelection: 50,
+            quantity: 10,
+            unitType: 'pill',
+            unitQty: 10,
+            unitCost: 1000,
+            lineTotal: 10000,
+          ),
+        ],
+      );
+      expect(createdReturn.returnNumber, startsWith('SRET-'));
+      expect(createdReturn.totalAmount, 10000.0);
+      expect(AppRefreshBus.version.value, greaterThan(busBefore));
+
+      // التحقق من خصم الدفعة: 50 -> 40
+      final batchAfter = await (db.select(db.batches)..where((b) => b.id.equals(batch.batchId))).getSingle();
+      expect(batchAfter.quantity, 40);
+
+      // 4. قفل الحماية الصارم: منع إرجاع كمية أكبر من المتوفر (45 > 40)
+      await expectLater(
+        () => srRepo.createSupplierReturnTransactional(
+          supplierId: supId,
+          purchaseInvoiceId: purchase.id,
+          items: [
+            SupplierReturnDraftItem(
+              medicineId: medId,
+              medicineName: 'أموكسيسيلين 500',
+              batchId: batch.batchId,
+              availableQtyAtSelection: 40,
+              quantity: 45,
+              unitType: 'pill',
+              unitQty: 45,
+              unitCost: 1000,
+              lineTotal: 45000,
+            ),
+          ],
+        ),
+        throwsA(isA<FormatException>()),
+      );
+      // التأكد من بقاء الدفعة سليمة عند 40 بعد الرفض
+      final batchStill40 = await (db.select(db.batches)..where((b) => b.id.equals(batch.batchId))).getSingle();
+      expect(batchStill40.quantity, 40);
+
+      // 5. سداد دفعة 20,000 -> المعادلة الذهبية: 100,000 + 50,000 - 10,000 - 20,000 = 120,000
+      await openingRepo.settlePartyDebt(
+        partyType: 'supplier',
+        partyId: supId,
+        partyName: 'شركة اليمن الدوائية',
+        amount: 20000,
+        paymentMethod: 'تمويل المدير',
+      );
+
+      final unified = await openingRepo.getUnifiedPartyAccount(partyType: 'supplier', partyId: supId);
+      expect(unified.netBaseBalance, 120000.0);
+      expect(unified.returnsTotal, 10000.0);
+      expect(unified.lines.any((l) => l.docNumber == createdReturn.returnNumber && l.source == 'return'), isTrue);
+
+      final ledgerDs = SupplierLedgerDataSource(db);
+      final ledger = await ledgerDs.getSupplierLedger(supId);
+      expect(ledger.last.balance, 120000.0);
+
+      final supsDs = SuppliersDataSourceImpl(db, glRepo);
+      final phDebts = await supsDs.getPharmacyDebts();
+      expect(phDebts.firstWhere((d) => d['supplierId'] == supId)['remainingDebt'], 120000.0);
+
+      // التحقق من ظهور المرتجع داخل قسم الفواتير الشامل (فواتير المرتجعات)
+      final invDs = InvoicesDataSourceImpl(db);
+      final returnInvoices = await invDs.searchReturnInvoices();
+      expect(returnInvoices.any((i) => i.invoiceNumber == createdReturn.returnNumber && i.isVendorReturn), isTrue);
+    });
+
+    test('Plan 3: AI Purchase Margin Pricing (Pack/Strip/Pill), Co-Pilot Commands & Bonus/Margin Persistence', () async {
+      // 1. التأكد أن المحرك الحي يستخدم سلسلة Gemini الحديثة المجربة والشغالة (بدون 2.5-flash الموقوفة)
+      expect(GeminiOnlineAiService.supportedModels.first, 'gemini-4-hydrogen');
+      expect(GeminiOnlineAiService.supportedModels.contains('gemini-2.5-flash'), isFalse);
+
+      // 2. فحص التسعير بالنسبة المئوية وحساب الباكت / الشريط / الحبة تلقائياً
+      final items = [
+        AiExtractedPurchaseItem(
+          name: 'أوجمنتين 1جم',
+          qty: 10,
+          bonusQty: 0,
+          unitCost: 1000,
+          stripsPerPack: 2,
+          pillsPerStrip: 7,
+        ),
+        AiExtractedPurchaseItem(
+          name: 'أمول إكسترا',
+          qty: 5,
+          bonusQty: 0,
+          unitCost: 1230,
+          stripsPerPack: 3,
+          pillsPerStrip: 10,
+        ),
+      ];
+
+      // أمر Co-Pilot 1: "سعّر الكل 20% ما عدا الصنف الأول 30%"
+      final res1 = AiDocumentScannerService.tryLocalDeterministicCoPilot(
+        command: 'سعّر الكل 20% ما عدا الصنف الأول 30%',
+        items: items,
+        reportedInvoiceTotal: 16150,
+      );
+      expect(res1, isNotNull);
+      expect(res1!.appliedChangesCount, 3); // 2 items -> 20% + item 1 -> 30%
+      expect(res1.updatedItems[0].profitMarginPct, 30.0);
+      expect(res1.updatedItems[0].packSellingPrice, 1300.0);
+      expect(res1.updatedItems[0].stripSellingPrice, 650.0); // 1300 / 2
+      expect(res1.updatedItems[1].profitMarginPct, 20.0);
+      expect(res1.updatedItems[1].packSellingPrice, 1476.0); // 1230 * 1.2
+      expect(res1.updatedItems[1].stripSellingPrice, 492.0); // 1476 / 3
+      expect(res1.updatedItems[1].pillSellingPrice, 49.2); // 1476 / 30
+
+      // أمر Co-Pilot 2: "قرّب الأسعار لأقرب 50 ريال"
+      final res2 = AiDocumentScannerService.tryLocalDeterministicCoPilot(
+        command: 'قرّب الأسعار لأقرب 50 ريال',
+        items: res1.updatedItems,
+      );
+      expect(res2, isNotNull);
+      expect(res2!.updatedItems[0].packSellingPrice, 1300.0);
+      expect(res2.updatedItems[1].packSellingPrice, 1500.0); // 1476 -> 1500
+
+      // أمر Co-Pilot 3: "تحقق من تطابق المجموع مع الصورة"
+      final res3 = AiDocumentScannerService.tryLocalDeterministicCoPilot(
+        command: 'تحقق من تطابق المجموع مع الصورة',
+        items: res2.updatedItems,
+        reportedInvoiceTotal: 16150, // (10*1000) + (5*1230) = 16,150
+      );
+      expect(res3, isNotNull);
+      expect(res3!.replyText, contains('متطابق تماماً'));
+
+      // 4. فحص أعمدة schemaVersion 23 (bonus_qty & margin_pct) في purchase_items
+      final supId = await db.into(db.suppliers).insert(
+        SuppliersCompanion.insert(name: 'شركة الحكمة للدواء'),
+      );
+      final medId = await db.into(db.medicines).insert(
+        MedicinesCompanion.insert(
+          sku: 'P3-MED-01',
+          barcode: '628300000001',
+          nameAr: 'أوجمنتين 1جم',
+          unit: const drift.Value('حبة'),
+          purchasePrice: 1000,
+          sellingPrice: 1300,
+        ),
+      );
+      final purchasesDs = PurchasesDataSourceImpl(db, glRepo);
+      final pur = await purchasesDs.createPurchaseTransactional(
+        supplierId: supId,
+        supplierInvoiceRef: 'AI-INV-300',
+        paidAmount: 0,
+        items: [
+          (
+            medicineId: medId,
+            quantity: 12, // 10 + 2 بونص
+            unitCost: 833.33,
+            sellingPrice: 1300,
+            batchNumber: 'AI-B3',
+            expiryDate: DateTime(2028, 6, 30),
+            qtyCarton: 0,
+            qtyPack: 12,
+            qtyStrip: 0,
+            qtyPill: 0,
+          ),
+        ],
+      );
+      await db.customStatement(
+        'UPDATE purchase_items SET bonus_qty = ?, margin_pct = ? WHERE purchase_id = ? AND medicine_id = ?;',
+        [2, 30.0, pur.id, medId],
+      );
+      final piRow = await db.customSelect(
+        'SELECT bonus_qty, margin_pct FROM purchase_items WHERE purchase_id = ?;',
+        variables: [drift.Variable.withInt(pur.id)],
+      ).getSingle();
+      expect(piRow.read<int>('bonus_qty'), 2);
+      expect((piRow.data['margin_pct'] as num).toDouble(), 30.0);
+    });
+
+    test('Plan 4: Admin-Only Invoice Editing (Cashier Blocked, Admin Atomic Reversal + Audit Log)', () async {
+      // 1. إنشاء مستخدم مدير ومستخدم كاشير في قاعدة البيانات
+      final adminId = await db.into(db.users).insert(
+        UsersCompanion.insert(
+          username: 'p4_admin',
+          passwordHash: 'hash_admin',
+          fullName: 'المدير العام',
+          role: 'owner',
+        ),
+      );
+      final cashierId = await db.into(db.users).insert(
+        UsersCompanion.insert(
+          username: 'p4_cashier',
+          passwordHash: 'hash_cashier',
+          fullName: 'كاشير الصباح',
+          role: 'cashier',
+        ),
+      );
+
+      // فحص قفل الصلاحيات (RoleGuard + PermissionsService)
+      expect(RoleGuard.can(AppRole.owner, AppPermission.editInvoice), isTrue);
+      expect(RoleGuard.can(AppRole.cashier, AppPermission.editInvoice), isFalse);
+      final permSvc = PermissionsService(db, AuditLogger(db));
+      await expectLater(
+        () => permSvc.setOverride(
+          userId: cashierId,
+          permission: AppPermission.editInvoice,
+          granted: true,
+          changedByUserId: adminId,
+        ),
+        throwsA(isA<StateError>()),
+      );
+
+      // 2. تجهيز مورد ودواء وفاتورة شراء وفاتورة بيع ودين قديم
+      final supId = await db.into(db.suppliers).insert(
+        SuppliersCompanion.insert(name: 'شركة المدار للأدوية'),
+      );
+      final medId = await db.into(db.medicines).insert(
+        MedicinesCompanion.insert(
+          sku: 'P4-MED-01',
+          barcode: '628400000001',
+          nameAr: 'فولتارين 50',
+          unit: const drift.Value('حبة'),
+          purchasePrice: 500,
+          sellingPrice: 700,
+        ),
+      );
+
+      final purchasesDs = PurchasesDataSourceImpl(db, glRepo);
+      final purchase = await purchasesDs.createPurchaseTransactional(
+        supplierId: supId,
+        supplierInvoiceRef: 'P4-PUR-1',
+        paidAmount: 0,
+        items: [
+          (
+            medicineId: medId,
+            quantity: 100,
+            unitCost: 500,
+            sellingPrice: 700,
+            batchNumber: 'B-P4',
+            expiryDate: DateTime(2028, 12, 31),
+            qtyCarton: 0,
+            qtyPack: 10,
+            qtyStrip: 0,
+            qtyPill: 0,
+          ),
+        ],
+      );
+      final batch = (await db.select(db.batches).get()).firstWhere((b) => b.medicineId == medId);
+      expect(batch.quantity, 100);
+
+      // إنشاء فاتورة بيع بـ 5 حبات (5 * 700 = 3500) -> الدفعة تصبح 95
+      final sale = await salesDs.createSaleTransactional(
+        items: [
+          CartLineInput(
+            medicineId: medId,
+            medicineName: 'فولتارين 50',
+            quantity: 5,
+            unitPrice: 700,
+            unitName: 'حبة',
+            conversionFactor: 1,
+            selectedQuantity: 5,
+          ),
+        ],
+        discount: 0,
+        paymentMethod: 'نقدي',
+      );
+      final batchAfterSale = await (db.select(db.batches)..where((b) => b.id.equals(batch.id))).getSingle();
+      expect(batchAfterSale.quantity, 95);
+
+      final editor = AdminInvoiceEditorService(db);
+
+      // 3. قفل الخدمة الصارم: رفض الكاشير برمجياً عند محاولة تعديل الفاتورة!
+      await expectLater(
+        () => editor.editSaleInvoice(
+          saleId: sale.id,
+          updatedLines: [
+            EditableInvoiceLineInput(
+              lineId: 1,
+              medicineId: medId,
+              medicineName: 'فولتارين 50',
+              batchId: batch.id,
+              quantity: 3,
+              unitPrice: 700,
+            ),
+          ],
+          discount: 200,
+          paymentMethod: 'نقدي',
+          editReason: 'محاولة غير مصرح بها',
+          actingUserId: cashierId,
+          actingRole: AppRole.cashier,
+        ),
+        throwsA(isA<AdminPermissionDeniedException>()),
+      );
+
+      // 4. نجاح المدير في تعديل فاتورة البيع: 5 حبات -> 3 حبات مع خصم 200 (الإجمالي الجديد = 2100 - 200 = 1900)
+      final busBeforeEdit = AppRefreshBus.version.value;
+      await editor.editSaleInvoice(
+        saleId: sale.id,
+        updatedLines: [
+          EditableInvoiceLineInput(
+            lineId: 1,
+            medicineId: medId,
+            medicineName: 'فولتارين 50',
+            batchId: batch.id,
+            quantity: 3,
+            unitPrice: 700,
+          ),
+        ],
+        discount: 200,
+        paymentMethod: 'نقدي',
+        editReason: 'تصحيح كمية وخصم بطلب العميل',
+        actingUserId: adminId,
+        actingRole: AppRole.owner,
+      );
+      expect(AppRefreshBus.version.value, greaterThan(busBeforeEdit));
+
+      final editedSale = await (db.select(db.sales)..where((s) => s.id.equals(sale.id))).getSingle();
+      expect(editedSale.totalAmount, 1900.0);
+      expect(editedSale.discount, 200.0);
+      final batchAfterSaleEdit = await (db.select(db.batches)..where((b) => b.id.equals(batch.id))).getSingle();
+      expect(batchAfterSaleEdit.quantity, 97); // 95 + 5 - 3 = 97
+
+      // 5. نجاح المدير في تعديل فاتورة الشراء: 100 -> 110 (+10 دفعة، الإجمالي 55,000)
+      await editor.editPurchaseInvoice(
+        purchaseId: purchase.id,
+        updatedLines: [
+          EditableInvoiceLineInput(
+            lineId: 1,
+            medicineId: medId,
+            medicineName: 'فولتارين 50',
+            batchId: batch.id,
+            quantity: 110,
+            unitPrice: 500,
+          ),
+        ],
+        paidAmount: 0,
+        supplierInvoiceRef: 'P4-PUR-1-REV',
+        paymentMethod: 'آجل',
+        editReason: 'تعديل كمية فاتورة المورد بعد المراجعة',
+        actingUserId: adminId,
+        actingRole: AppRole.owner,
+      );
+      final batchAfterPurEdit = await (db.select(db.batches)..where((b) => b.id.equals(batch.id))).getSingle();
+      expect(batchAfterPurEdit.quantity, 107); // 97 + 10 = 107
+      final supUnified = await openingRepo.getUnifiedPartyAccount(partyType: 'supplier', partyId: supId);
+      expect(supUnified.netBaseBalance, 55000.0);
+
+      // 6. نجاح المدير في تعديل دين قديم + التحقق من تسجيل جميع التعديلات في audit_logs
+      final legId = await openingRepo.addLegacyBalance(
+        partyType: 'supplier',
+        partyId: supId,
+        partyName: 'شركة المدار للأدوية',
+        direction: 'credit_payable',
+        amount: 50000,
+        currencyCode: 'YER_OLD',
+        docDate: '2026-01-01',
+      );
+      await editor.editLegacyBalance(
+        legacyId: legId,
+        invoiceNumber: 'OLD-REV-1',
+        direction: 'credit_payable',
+        amount: 45000,
+        currencyCode: 'YER_OLD',
+        docDate: '2026-01-01',
+        notes: 'تعديل بعد مطابقة الكشف',
+        editReason: 'خصم 5000 متفق عليه مع الشركة',
+        actingUserId: adminId,
+        actingRole: AppRole.owner,
+      );
+      final supUnifiedAfterLeg = await openingRepo.getUnifiedPartyAccount(partyType: 'supplier', partyId: supId);
+      expect(supUnifiedAfterLeg.netBaseBalance, 100000.0); // 55,000 + 45,000
+
+      final logs = await db.select(db.auditLogs).get();
+      expect(logs.any((l) => l.actionType == 'SALE_INVOICE_EDITED' && (l.newValue ?? '').contains('تصحيح كمية')), isTrue);
+      expect(logs.any((l) => l.actionType == 'PURCHASE_INVOICE_EDITED' && (l.newValue ?? '').contains('تعديل كمية')), isTrue);
+      expect(logs.any((l) => l.actionType == 'LEGACY_BALANCE_EDITED' && (l.newValue ?? '').contains('خصم 5000')), isTrue);
+    });
+
+    test('Plan 5: Admin-Only User Password Reset & Admin Self Credentials (BCrypt + No Plaintext in Audit Log)', () async {
+      final auditLogger = AuditLogger(db);
+      final usersRepo = UsersRepositoryImpl(dataSource: UsersDataSourceImpl(db), auditLogger: auditLogger);
+      final permSvc = PermissionsService(db, auditLogger);
+      final authRepo = AuthRepositoryImpl(
+        dataSource: AuthDataSourceImpl(db),
+        auditLogger: auditLogger,
+        permissionsService: permSvc,
+      );
+
+      final adminId = await db.into(db.users).insert(
+        UsersCompanion.insert(
+          username: 'admin_old',
+          passwordHash: PasswordHasher.hash('AdminOld#1'),
+          fullName: 'المدير الرئيسي',
+          role: 'owner',
+        ),
+      );
+      final cashierId = await db.into(db.users).insert(
+        UsersCompanion.insert(
+          username: 'cashier_p5',
+          passwordHash: PasswordHasher.hash('CashierOld#1'),
+          fullName: 'كاشير المساء',
+          role: 'cashier',
+        ),
+      );
+
+      // 1. رفض الكاشير برمجياً عند محاولة تغيير كلمة مرور أو بيانات مدير
+      await expectLater(
+        () => usersRepo.adminChangeUserPassword(
+          actingUserId: cashierId,
+          targetUserId: adminId,
+          newPassword: 'Hacked#99',
+        ),
+        throwsA(isA<AppException>()),
+      );
+      await expectLater(
+        () => usersRepo.updateOwnAdminCredentials(
+          actingUserId: cashierId,
+          currentPassword: 'CashierOld#1',
+          newUsername: 'cashier_hacked',
+        ),
+        throwsA(isA<AppException>()),
+      );
+
+      // 2. المدير يغيّر كلمة مرور الكاشير بنجاح + التحقق من الدخول الفعلي بكلمة المرور الجديدة
+      await usersRepo.adminChangeUserPassword(
+        actingUserId: adminId,
+        targetUserId: cashierId,
+        newPassword: 'CashierNew#2026',
+      );
+      expect(await authRepo.login(username: 'cashier_p5', password: 'CashierOld#1'), isNull);
+      final cashierLoggedIn = await authRepo.login(username: 'cashier_p5', password: 'CashierNew#2026');
+      expect(cashierLoggedIn, isNotNull);
+      expect(cashierLoggedIn!.username, 'cashier_p5');
+
+      // 3. رفض تعديل بيانات المدير عند إدخال كلمة مرور حالية خاطئة أو اسم مستخدم مكرر
+      await expectLater(
+        () => usersRepo.updateOwnAdminCredentials(
+          actingUserId: adminId,
+          currentPassword: 'WrongPassword',
+          newUsername: 'admin_new',
+        ),
+        throwsA(isA<AppException>()),
+      );
+      await expectLater(
+        () => usersRepo.updateOwnAdminCredentials(
+          actingUserId: adminId,
+          currentPassword: 'AdminOld#1',
+          newUsername: 'cashier_p5', // مكرر
+        ),
+        throwsA(isA<AppException>()),
+      );
+
+      // 4. نجاح المدير في تعديل اسم المستخدم وكلمة المرور الخاصة به + التحقق من تسجيل الدخول الجديد
+      final updatedAdmin = await usersRepo.updateOwnAdminCredentials(
+        actingUserId: adminId,
+        currentPassword: 'AdminOld#1',
+        newUsername: 'owner_pro',
+        newPassword: 'OwnerSuper#2026',
+      );
+      expect(updatedAdmin.username, 'owner_pro');
+      expect(await authRepo.login(username: 'admin_old', password: 'AdminOld#1'), isNull);
+      final adminLoggedIn = await authRepo.login(username: 'owner_pro', password: 'OwnerSuper#2026');
+      expect(adminLoggedIn, isNotNull);
+      expect(adminLoggedIn!.username, 'owner_pro');
+
+      // 5. التأكد من التوثيق في audit_logs وعدم تسريب أي كلمة مرور صريحة نهائياً
+      final logs = await db.select(db.auditLogs).get();
+      final pwdChangeLog = logs.where((l) => l.actionType == 'USER_PASSWORD_CHANGED').firstOrNull;
+      final adminCredLog = logs.where((l) => l.actionType == 'ADMIN_CREDENTIALS_UPDATED').firstOrNull;
+      expect(pwdChangeLog, isNotNull);
+      expect(adminCredLog, isNotNull);
+      for (final log in logs) {
+        final combined = '${log.oldValue ?? ''} ${log.newValue ?? ''}';
+        expect(combined.contains('CashierNew#2026'), isFalse);
+        expect(combined.contains('OwnerSuper#2026'), isFalse);
+        expect(combined.contains('AdminOld#1'), isFalse);
+      }
+    });
+
+    test('Plan 6: Smart Navigation Concierge (AppRouteRegistry 7 Sections + Action Parsing)', () {
+      // 1. تغطية كافة الأقسام السبعة 1..7 في السجل المركزي
+      for (int sec = 1; sec <= 7; sec++) {
+        expect(AppRouteRegistry.entries.where((e) => e.sectionNumber == sec).isNotEmpty, isTrue);
+      }
+
+      // 2. دقة مطابقة الاستعلامات العربية الطبيعية
+      final retMatches = AppRouteRegistry.searchByNaturalQuery('أين أجد مرتجعات الموردين؟');
+      expect(retMatches.isNotEmpty, isTrue);
+      expect(retMatches.first.key, 'supplier_returns');
+      expect(retMatches.first.routePath, '/supplier-returns');
+      expect(retMatches.first.sectionNumber, 2);
+
+      final userMatches = AppRouteRegistry.searchByNaturalQuery('كيف أعدل كلمة مرور موظف؟');
+      expect(userMatches.isNotEmpty, isTrue);
+      expect(userMatches.first.key, 'users');
+      expect(userMatches.first.routePath, '/users');
+      expect(userMatches.first.sectionNumber, 7);
+
+      final capMatches = AppRouteRegistry.searchByNaturalQuery('وين مطابقة ضمار المحل؟');
+      expect(capMatches.isNotEmpty, isTrue);
+      expect(capMatches.first.key, 'capital_reconciliation');
+      expect(capMatches.first.sectionNumber, 6);
+
+      // 3. تحليل كلا صيغتَي أوامر التنقل إلى أزرار «فتح [اسم الشاشة] ↗»
+      const aiReply = 'تجد مرتجعات الموردين في القسم 2.\n'
+          '[ACTION:NAVIGATE|screen=supplier_returns|title=مرتجعات الموردين]\n'
+          '[ACTION:NAVIGATE:users:المستخدمون وكلمات المرور]';
+      final parsed = AiChatHistoryService.parseActions(aiReply);
+      expect(parsed.length, 2);
+      expect(parsed[0].type, AiActionType.navigate);
+      expect(parsed[0].targetScreen, 'supplier_returns');
+      expect(parsed[0].title, 'فتح مرتجعات الموردين ↗');
+      expect(parsed[1].type, AiActionType.navigate);
+      expect(parsed[1].targetScreen, 'users');
+      expect(parsed[1].title, 'فتح المستخدمون وكلمات المرور ↗');
+
+      // 4. التحقق من حقن خريطة الأقسام الـ 7 داخل نص التوجيه
+      final promptMap = AppRouteRegistry.buildPromptMap();
+      expect(promptMap, contains('القسم 1'));
+      expect(promptMap, contains('القسم 7'));
+      expect(promptMap, contains('supplier_returns'));
+      expect(promptMap, contains('capital_reconciliation'));
+    });
+
+    test('Upgrades: Clear Multi-Unit Packaging, Gemini Thought/Truncation Filter, & Admin-Only Autonomous AI Agent', () async {
+      // 1. التحقق من وضوح عرض التعبئة مقابل المخزون الفعلي في مرتجعات الموردين (الصورة 1)
+      final sampleBatch = ReturnableBatchEntity(
+        batchId: 1,
+        medicineId: 10,
+        medicineNameAr: '1,2,3 اقراص',
+        barcode: '6281230001',
+        medicineType: 1,
+        batchNumber: 'INIT-18668',
+        expiryDate: DateTime(2027, 12, 13),
+        availableQty: 20, // 20 حبة = 1 باكت فقط!
+        purchasePrice: 50,
+        qtyPerPack: 2, // شريطان في الباكت
+        qtyPerStrip: 10, // 10 حبات في الشريط
+      );
+      expect(sampleBatch.pillsPerPack, 20);
+      expect(sampleBatch.packagingDescription, contains('2 شريط'));
+      expect(sampleBatch.packagingDescription, contains('10 حبة'));
+      expect(sampleBatch.packagingDescription, contains('20 حبة'));
+      expect(sampleBatch.formatStockQuantity(20), contains('1 باكت'));
+      expect(sampleBatch.unitOptionLabel('pack'), contains('الباكت فيه 2 شريط × 10 حبة = 20 حبة'));
+      expect(sampleBatch.unitOptionLabel('strip'), contains('الشريط فيه 10 حبة'));
+
+      // 2. التحقق من إصلاح رد الحرف الواحد ("أ") وتصفية thought parts في GeminiOnlineAiService (الصورة 3)
+      final truncatedResponse = {
+        'candidates': [
+          {
+            'finishReason': 'MAX_TOKENS',
+            'content': {
+              'parts': [
+                {'thought': true, 'text': 'Internal chain of thought...'},
+                {'text': 'أ'},
+              ],
+            },
+          },
+        ],
+      };
+      expect(GeminiOnlineAiService.extractCleanCandidateText(truncatedResponse), isNull);
+
+      final healthyResponse = {
+        'candidates': [
+          {
+            'finishReason': 'STOP',
+            'content': {
+              'parts': [
+                {'thought': true, 'text': 'Internal thinking should be stripped'},
+                {'text': 'تجد قسم المرتجعات في القسم 2.\n[ACTION:NAVIGATE|screen=supplier_returns|title=مرتجعات الموردين]'},
+              ],
+            },
+          },
+        ],
+      };
+      final extracted = GeminiOnlineAiService.extractCleanCandidateText(healthyResponse);
+      expect(extracted, isNotNull);
+      expect(extracted, isNot(contains('Internal thinking')));
+      expect(extracted, contains('مرتجعات الموردين'));
+
+      // مطابقة السؤال العامي "اديلي قسم حق مرتجع فواتير" مع السجل المركزي
+      final colloquialMatches = AppRouteRegistry.searchByNaturalQuery('اديلي قسم حق مرتجع فواتير');
+      expect(colloquialMatches.isNotEmpty, isTrue);
+      expect(colloquialMatches.any((e) => e.key == 'sales_returns' || e.key == 'supplier_returns'), isTrue);
+
+      // 3. اختبار الوكيل الذكي متعدد الخطوات (PharmaAgentOrchestrator): النواقص + التعديل + الذاكرة + قفل المدير + التنفيذ الذري
+      final adminId = await db.into(db.users).insert(
+        UsersCompanion.insert(
+          username: 'agent_admin',
+          passwordHash: 'hash_a',
+          fullName: 'مدير الصيدلية',
+          role: 'owner',
+        ),
+      );
+      final cashierId = await db.into(db.users).insert(
+        UsersCompanion.insert(
+          username: 'agent_cashier',
+          passwordHash: 'hash_c',
+          fullName: 'كاشير الصيدلية',
+          role: 'cashier',
+        ),
+      );
+
+      final auditLogger = AuditLogger(db);
+      final supRepo = SuppliersRepositoryImpl(SuppliersDataSourceImpl(db, glRepo));
+      final custRepo = CustomersRepositoryImpl(
+        dataSource: CustomersDataSourceImpl(db, glRepo),
+        auditLogger: auditLogger,
+      );
+      final medRepo = MedicinesRepositoryImpl(
+        dataSource: MedicinesDataSourceImpl(db),
+        categoriesRepository: CategoriesRepositoryImpl(CategoriesDataSourceImpl(db)),
+        companiesRepository: CompaniesRepositoryImpl(CompaniesDataSourceImpl(db)),
+        suppliersRepository: supRepo,
+        auditLogger: auditLogger,
+      );
+      final purRepo = PurchasesRepositoryImpl(
+        dataSource: PurchasesDataSourceImpl(db, glRepo),
+        suppliersRepository: supRepo,
+        auditLogger: auditLogger,
+      );
+      final scanner = AiDocumentScannerService(db);
+
+      final orchestrator = PharmaAgentOrchestrator(
+        db: db,
+        scanner: scanner,
+        suppliersRepo: supRepo,
+        customersRepo: custRepo,
+        medicinesRepo: medRepo,
+        purchasesRepo: purRepo,
+        openingRepo: openingRepo,
+      );
+
+      // بناء خطة لمستندَين: (1) فاتورة شراء ينقصها اسم المورد ورقم الفاتورة، (2) دين قديم لمورد آخر
+      final task1 = AgentDocumentTask(
+        index: 1,
+        fileName: 'handwritten_invoice_1.jpg',
+        taskType: 'purchase_invoice',
+        partyName: '', // ناقص عمداً
+        invoiceNumber: '', // ناقص عمداً
+        docDate: '2026-12-18',
+        currencyCode: 'YER_OLD',
+        purchaseItems: [
+          AiExtractedPurchaseItem(
+            name: 'أمول إكسترا 500',
+            qty: 10,
+            bonusQty: 2,
+            unitCost: 1000,
+            stripsPerPack: 2,
+            pillsPerStrip: 10,
+          ),
+        ],
+      )..recomputeMissingFields();
+
+      final task2 = AgentDocumentTask(
+        index: 2,
+        fileName: 'supplier_debt_2.jpg',
+        taskType: 'supplier_debt',
+        partyName: 'شركة سبأ فارما',
+        isNewParty: true,
+        invoiceNumber: 'OLD-900',
+        docDate: '2026-11-01',
+        currencyCode: 'YER_OLD',
+        manualAmount: 50000,
+      )..recomputeMissingFields();
+
+      final initialPlan = AgentExecutionPlan(
+        planId: 'AGT-TEST-1',
+        createdAt: DateTime.now(),
+        tasks: [task1, task2],
+      );
+
+      // التأكد من اكتشاف النواقص وسؤال المدير
+      expect(initialPlan.hasMissingRequiredData, isTrue);
+      expect(initialPlan.questionsForManager.length, 1);
+      expect(initialPlan.questionsForManager.first, contains('الصورة #1'));
+
+      // تعديل الخطة وتحديث الذاكرة التطويرية
+      final memory = await orchestrator.loadMemory();
+      await orchestrator.saveMemory(memory.copyWith(preferredMarginPct: 25.0, preferredRoundingStep: 50.0));
+      final reloadedMem = await orchestrator.loadMemory();
+      expect(reloadedMem.preferredMarginPct, 25.0);
+      expect(reloadedMem.preferredRoundingStep, 50.0);
+
+      // استكمال البيانات الناقصة في المهمة 1 (كما يفعل المدير في المحادثة)
+      task1.partyName = 'شركة سبأ فارما';
+      task1.isNewParty = true;
+      task1.invoiceNumber = 'INV-8840';
+      task1.purchaseItems.first.applyProfitMargin(25.0);
+      task1.recomputeMissingFields();
+      expect(task1.missingFields, isEmpty);
+
+      final readyPlan = initialPlan.copyWith(tasks: [task1, task2]);
+      expect(readyPlan.hasMissingRequiredData, isFalse);
+
+      // قفل أمني صارم: الكاشير مرفوض تماماً من تنفيذ خطة الوكيل
+      await expectLater(
+        () => orchestrator.executeApprovedPlan(
+          plan: readyPlan,
+          actingUserId: cashierId,
+          actingRole: AppRole.cashier,
+        ),
+        throwsA(isA<AdminPermissionDeniedException>()),
+      );
+
+      // تنفيذ الخطة بموافقة المدير الصريحة
+      final execRes = await orchestrator.executeApprovedPlan(
+        plan: readyPlan,
+        actingUserId: adminId,
+        actingRole: AppRole.owner,
+      );
+      expect(execRes.completedPlan.status, 'completed');
+      expect(execRes.summaryReport, contains('تم تنفيذ **2 من أصل 2**'));
+
+      // التحقق الفعلي في SQLite: تم إنشاء المورد، المخزون (10 + 2 بونص = 12 باكت × 20 حبة = 240 حبة)، الدين، وسجل التدقيق
+      final allSuppliers = await supRepo.getAll();
+      final saba = allSuppliers.where((s) => s.name == 'شركة سبأ فارما').firstOrNull;
+      expect(saba, isNotNull);
+
+      final batches = await db.select(db.batches).get();
+      expect(batches.any((b) => b.quantity == 240), isTrue);
+
+      final unified = await openingRepo.getUnifiedPartyAccount(partyType: 'supplier', partyId: saba!.id);
+      expect(unified.legacyPrimaryTotal, 50000.0);
+      expect(unified.invoicesTotal, greaterThan(0));
+
+      final logs = await db.select(db.auditLogs).get();
+      expect(logs.any((l) => l.actionType == 'AI_AGENT_PLAN_EXECUTED'), isTrue);
+    });
+
+    test('Cosmetics/Diapers/Baby-Care Packaging + Live Expiry Alerts + Supplier Return Replacements (Same & Other Item)', () async {
+      // 1. فحص قواعد التعبئة والبيع لأصناف التجميل والأطفال والحفاضات والعطور
+      expect(ProductCatalogProfiles.cosmeticProfiles.length, 10);
+      expect(ProductCatalogProfiles.isCosmeticType(5), isTrue);
+      expect(ProductCatalogProfiles.isCosmeticType(6), isTrue);
+      expect(ProductCatalogProfiles.isCosmeticType(7), isTrue);
+      expect(ProductCatalogProfiles.isCosmeticType(1), isFalse);
+
+      // أ) حفاضات (نوع 6): باكت = 44 حبة بدون شرائط — 93 حبة = 2 باكت و 5 حبة
+      expect(
+        UnitConverter.formatQuantity(totalPills: 93, qtyPerPack: 44, medicineType: 6, unitName: 'حبة'),
+        '2 باكت و 5 حبة',
+      );
+      final diaperPricing = UnitConverter.resolvePricing(
+        medicineType: 6,
+        unit: 'حبة',
+        purchasePrice: 80,
+        sellingPrice: 100,
+        qtyPerPack: 44,
+        packPurchasePrice: 3520,
+        packSellingPrice: 4400,
+      );
+      expect(diaperPricing.pillsPerPack, 44);
+      expect(diaperPricing.unitSell, 100.0);
+      expect(diaperPricing.stripSell, isNull); // ممنوع الشرائط في الحفاضات!
+
+      // ب) حليب أطفال / بيسكي / ريري / رضاعات / مراهم (نوع 5): وحدة واحدة فقط بالعلبة
+      expect(
+        UnitConverter.formatQuantity(totalPills: 15, medicineType: 5, unitName: 'علبة'),
+        '15 علبة',
+      );
+      final milkPricing = UnitConverter.resolvePricing(
+        medicineType: 5,
+        unit: 'علبة',
+        purchasePrice: 3200,
+        sellingPrice: 3800,
+      );
+      expect(milkPricing.pillsPerPack, 1);
+      expect(milkPricing.packSell, isNull);
+      expect(milkPricing.stripSell, isNull);
+      expect(milkPricing.unitSell, 3800.0);
+
+      // ج) عطور تعبئة بالملي (نوع 7): زجاجة = 100 مل
+      expect(
+        UnitConverter.formatQuantity(totalPills: 235, qtyPerPack: 100, medicineType: 7, unitName: 'مل'),
+        '2 زجاجة و 35 مل',
+      );
+
+      // 2. فحص تنبيهات انتهاء الصلاحية الحية (GetExpiringBatchesUseCase — منتهي + قريب الانتهاء + استبعاد بعيد الصلاحية)
+      final supId = await db.into(db.suppliers).insert(
+        SuppliersCompanion.insert(name: 'شركة آسيا فارم للأدوية'),
+      );
+      final medA = await db.into(db.medicines).insert(
+        MedicinesCompanion.insert(
+          sku: 'EXP-MED-A',
+          barcode: '628550001',
+          nameAr: 'دواء قريب الانتهاء أ',
+          unit: const drift.Value('حبة'),
+          qtyPerPack: const drift.Value(2),
+          qtyPerStrip: const drift.Value(10),
+          purchasePrice: 500,
+          sellingPrice: 650,
+          supplierId: drift.Value(supId),
+        ),
+      );
+      final medB = await db.into(db.medicines).insert(
+        MedicinesCompanion.insert(
+          sku: 'EXP-MED-B',
+          barcode: '628550002',
+          nameAr: 'صنف بديل جديد ب',
+          unit: const drift.Value('علبة'),
+          medicineType: const drift.Value(5),
+          purchasePrice: 650,
+          sellingPrice: 800,
+          supplierId: drift.Value(supId),
+        ),
+      );
+
+      final expiredBatchId = await db.into(db.batches).insert(
+        BatchesCompanion.insert(
+          medicineId: medA,
+          batchNumber: const drift.Value('EXP-OLD-01'),
+          expiryDate: drift.Value(DateTime.now().subtract(const Duration(days: 20))),
+          quantity: 20, // 1 باكت
+          purchasePrice: 500, // إجمالي 10,000
+        ),
+      );
+      final nearBatchId = await db.into(db.batches).insert(
+        BatchesCompanion.insert(
+          medicineId: medA,
+          batchNumber: const drift.Value('NEAR-02'),
+          expiryDate: drift.Value(DateTime.now().add(const Duration(days: 25))),
+          quantity: 20, // إجمالي 10,000
+          purchasePrice: 500,
+        ),
+      );
+      await db.into(db.batches).insert(
+        BatchesCompanion.insert(
+          medicineId: medA,
+          batchNumber: const drift.Value('FAR-2029'),
+          expiryDate: drift.Value(DateTime(2029, 12, 31)),
+          quantity: 40,
+          purchasePrice: 500,
+        ),
+      );
+
+      final audit = AuditLogger(db);
+      final invRepo = InventoryRepositoryImpl(InventoryDataSourceImpl(db, glRepo), audit);
+      final alertsRepo = StockAlertsRepositoryImpl(StockAlertsDataSource(StockAlertService(invRepo)));
+      final expiring = await GetExpiringBatchesUseCase(alertsRepo, db: db).call(withinDays: 180);
+
+      expect(expiring.length, 2, reason: 'Must return expired + 25-day batch, excluding 2029 batch');
+      expect(expiring[0].batchId, expiredBatchId);
+      expect(expiring[0].expiryStatus, 0); // منتهي الصلاحية
+      expect(expiring[0].supplierId, supId);
+      expect(expiring[0].supplierName, 'شركة آسيا فارم للأدوية');
+      expect(expiring[1].batchId, nearBatchId);
+      expect(expiring[1].expiryStatus, 1); // حرج خلال 30 يوم
+
+      // 3. فحص مرتجعات الموردين مع الاستبدال (نفس الصنف بدفعة جديدة + صنف آخر بفارق سعري) ومطابقة الحساب الموحّد
+      await openingRepo.addLegacyBalance(
+        partyType: 'supplier',
+        partyId: supId,
+        partyName: 'شركة آسيا فارم للأدوية',
+        direction: 'credit_payable',
+        amount: 100000,
+        currencyCode: 'YER_OLD',
+        docDate: '2026-01-01',
+      );
+
+      final retRepo = SupplierReturnsRepository(db, glRepo);
+
+      // أ) استبدال بدفعة جديدة من نفس الصنف (متكافئ: مرتجع 10,000 مقابل دفعة جديدة 10,000 -> الرصيد يبقى 100,000!)
+      final sameRep = await retRepo.createSupplierReturnTransactional(
+        supplierId: supId,
+        settlementMethod: 'replace_same_item',
+        reason: 'منتهي الصلاحية',
+        items: [
+          SupplierReturnDraftItem(
+            batchId: expiredBatchId,
+            medicineId: medA,
+            medicineName: 'دواء قريب الانتهاء أ',
+            quantity: 20,
+            unitType: 'pack',
+            unitQty: 1,
+            unitCost: 10000,
+            lineTotal: 10000,
+            availableQtyAtSelection: 20,
+            batchNo: 'EXP-OLD-01',
+          ),
+        ],
+        replacementItems: [
+          SupplierReturnReplacementDraft(
+            medicineId: medA,
+            medicineName: 'دواء قريب الانتهاء أ',
+            quantity: 20,
+            unitType: 'pack',
+            unitQty: 1,
+            unitCost: 10000,
+            batchNumber: 'FRESH-2028',
+            expiryDate: DateTime(2028, 12, 31),
+          ),
+        ],
+      );
+      expect(sameRep.netDifference, 0.0);
+      expect(sameRep.replacements.length, 1);
+
+      final oldExpAfter = await (db.select(db.batches)..where((b) => b.id.equals(expiredBatchId))).getSingle();
+      expect(oldExpAfter.quantity, 0);
+      final freshBatch = await (db.select(db.batches)..where((b) => b.batchNumber.equals('FRESH-2028'))).getSingleOrNull();
+      expect(freshBatch, isNotNull);
+      expect(freshBatch!.quantity, 20);
+
+      final accAfterBalanced = await openingRepo.getUnifiedPartyAccount(partyType: 'supplier', partyId: supId);
+      expect(accAfterBalanced.netBaseBalance, 100000.0);
+
+      // ب) استبدال بصنف آخر بقيمة أعلى (مرتجع 10,000 مقابل بديل 13,000 -> فارق +3,000 لصالح المورد -> الرصيد 103,000!)
+      final otherRep = await retRepo.createSupplierReturnTransactional(
+        supplierId: supId,
+        settlementMethod: 'replace_other_item',
+        reason: 'قريب الانتهاء',
+        items: [
+          SupplierReturnDraftItem(
+            batchId: nearBatchId,
+            medicineId: medA,
+            medicineName: 'دواء قريب الانتهاء أ',
+            quantity: 20,
+            unitType: 'pack',
+            unitQty: 1,
+            unitCost: 10000,
+            lineTotal: 10000,
+            availableQtyAtSelection: 20,
+            batchNo: 'NEAR-02',
+          ),
+        ],
+        replacementItems: [
+          SupplierReturnReplacementDraft(
+            medicineId: medB,
+            medicineName: 'صنف بديل جديد ب',
+            quantity: 20,
+            unitType: 'pill',
+            unitQty: 20,
+            unitCost: 650, // 20 * 650 = 13,000
+            batchNumber: 'ALT-B-2028',
+            expiryDate: DateTime(2028, 10, 31),
+          ),
+        ],
+      );
+      expect(otherRep.replacementTotal, 13000.0);
+      expect(otherRep.netDifference, 3000.0);
+
+      final altBatch = await (db.select(db.batches)..where((b) => b.batchNumber.equals('ALT-B-2028'))).getSingleOrNull();
+      expect(altBatch, isNotNull);
+      expect(altBatch!.medicineId, medB);
+      expect(altBatch.quantity, 20);
+
+      final accAfterDiff = await openingRepo.getUnifiedPartyAccount(partyType: 'supplier', partyId: supId);
+      expect(accAfterDiff.netBaseBalance, 103000.0);
+    });
+
+    test('13. تصفير درج الصيدلية (توريد للخزنة) يصفّر الدرج إلى 0 دون المساس بالمبيعات أو صافي الأرباح ويوثق في audit_logs', () async {
+      final medId = await db.into(db.medicines).insert(
+        MedicinesCompanion.insert(
+          nameAr: 'دواء تصفير الدرج',
+          barcode: 'BC-ZERO-1',
+          sku: 'SKU-ZERO-1',
+          purchasePrice: 1000,
+          sellingPrice: 1500,
+          qtyPerPack: const drift.Value(1),
+          qtyPerStrip: const drift.Value(1),
+        ),
+      );
+      final batchId = await db.into(db.batches).insert(
+        BatchesCompanion.insert(
+          medicineId: medId,
+          batchNumber: const drift.Value('Z-01'),
+          expiryDate: drift.Value(DateTime(2028, 12, 31)),
+          quantity: 50,
+          purchasePrice: 1000,
+        ),
+      );
+
+      final saleId = await db.into(db.sales).insert(
+        SalesCompanion.insert(
+          invoiceNumber: 'INV-ZERO-1',
+          totalAmount: 15000,
+          paymentMethod: const drift.Value('نقدي'),
+          createdAt: drift.Value(DateTime.now()),
+        ),
+      );
+      await db.into(db.saleItems).insert(
+        SaleItemsCompanion.insert(
+          saleId: saleId,
+          medicineId: medId,
+          batchId: drift.Value(batchId),
+          quantity: 10,
+          unitPrice: 1500,
+          subtotal: 15000,
+          total: const drift.Value(15000),
+        ),
+      );
+
+      final beforeShift = await ShiftManagerService.calculateTodayFullStats();
+      final beforeClosing = await dayClosing.computeCurrentPeriodSummary();
+      expect(beforeShift.expectedCashInDrawer, 15000.0);
+      expect(beforeClosing.cashInDrawer, 15000.0);
+      expect(beforeClosing.totalSales, 15000.0);
+      expect(beforeClosing.netProfit, 5000.0);
+
+      final zeroRes = await ShiftManagerService.zeroCashDrawer(
+        actingUserId: 1,
+        actingUserName: 'المدير العام',
+        reason: 'توريد نقدية الدرج للخزنة',
+      );
+      expect(zeroRes.previousBalance, 15000.0);
+      expect(zeroRes.withdrawnAmount, 15000.0);
+      expect(zeroRes.newBalance, 0.0);
+
+      final afterShift = await ShiftManagerService.calculateTodayFullStats();
+      final afterClosing = await dayClosing.computeCurrentPeriodSummary();
+      final afterDaily = await DailyClosingService.getTodaySummary();
+
+      expect(afterShift.expectedCashInDrawer, closeTo(0.0, 0.01));
+      expect(afterClosing.cashInDrawer, closeTo(0.0, 0.01));
+      expect(afterDaily.cashInDrawer, closeTo(0.0, 0.01));
+      // المبيعات وصافي الأرباح لا تتأثر نهائياً بتصفير الدرج!
+      expect(afterClosing.totalSales, 15000.0);
+      expect(afterClosing.netProfit, 5000.0);
+      expect(afterDaily.totalSales, 15000.0);
+      expect(afterDaily.netProfit, 5000.0);
+
+      // التحقق من التوثيق في سجل التدقيق audit_logs
+      final logs = await (db.select(db.auditLogs)
+            ..where((l) => l.actionType.equals('CASH_DRAWER_ZEROED')))
+          .get();
+      expect(logs, isNotEmpty);
+    });
+
+    test('14. إضافة/تعديل المراحل والأوزان وأنواع أصناف التجميل + منع الوصفات العشوائية للأدوية وفصل وصفات التجميل', () async {
+      // 1. حفظ مرحلة/وزن مخصص لحليب الأطفال والتحقق من استرجاعه
+      await ProductCatalogProfiles.savePresetsForProfile('baby_milk', [
+        'مرحلة 1 - 200 جم',
+        'مرحلة 1 - 400 جم',
+        'مرحلة 4 - 900 جم (مخصص)',
+      ]);
+      // 2. إضافة نوع صنف تجميلي مخصص جديد
+      await ProductCatalogProfiles.upsertCustomProfile(
+        const CosmeticProductProfile(
+          key: 'wet_wipes_custom',
+          labelAr: 'مناديل مبللة للأطفال',
+          icon: Icons.category_rounded,
+          defaultMedicineType: 5,
+          allowToggleLooseSale: false,
+          unitLabelAr: 'عبوة',
+          packLabelAr: 'باكت',
+          defaultQtyPerPack: 1,
+          sizeFieldLabelAr: 'عدد المناديل',
+          sizePresets: ['40 منديل', '72 منديل', '100 منديل'],
+          packingRuleHintAr: 'تباع بالعبوة الكاملة فقط',
+          isCustom: true,
+        ),
+      );
+      final allProfiles = await ProductCatalogProfiles.loadAllProfiles();
+      final milkProf = allProfiles.firstWhere((p) => p.key == 'baby_milk');
+      expect(milkProf.sizePresets, contains('مرحلة 4 - 900 جم (مخصص)'));
+      expect(allProfiles.any((p) => p.key == 'wet_wipes_custom'), isTrue);
+
+      // 3. التحقق من دقة الوصفات:
+      // أ) دواء معروف (Paracetamol) -> وصفة سريرية مطابقة ومؤكدة
+      final paracetamolRx = MedicineClinicalHelper.getPrescriptionDetails(
+        medicineName: 'بنادول 500',
+        scientificName: 'Paracetamol',
+        medicineType: 1,
+      );
+      expect(paracetamolRx.isMatchedFromClinicalDb, isTrue);
+      expect(paracetamolRx.isNonDrugCosmetic, isFalse);
+      expect(paracetamolRx.adultDosage, isNotEmpty);
+
+      // ب) دواء غير معروف بالقاعدة المحلية -> ممنوع تأليف جرعة عشوائية!
+      final unknownDrugRx = MedicineClinicalHelper.getPrescriptionDetails(
+        medicineName: 'دواء جديد غير مدرج XYZ-99',
+        scientificName: 'UnknownCompoundX',
+        medicineType: 1,
+      );
+      expect(unknownDrugRx.isMatchedFromClinicalDb, isFalse);
+      expect(unknownDrugRx.adultDosage, isEmpty);
+      expect(unknownDrugRx.pediatricDosage, isEmpty);
+
+      // ج) حفاضات (تجميل/أطفال) -> ممنوع عرض وصفة دوائية أو جرعة
+      final diapersRx = MedicineClinicalHelper.getPrescriptionDetails(
+        medicineName: 'بامبرز مقاس 4',
+        rawReserve1: 'حفاضات أطفال وكبار',
+        medicineType: 6,
+      );
+      expect(diapersRx.isNonDrugCosmetic, isTrue);
+      expect(diapersRx.adultDosage, isEmpty);
+      expect(diapersRx.instructions, isEmpty);
+
+      // د) حليب أطفال -> غير دوائي بدون جرعة دوائية مع إرشاد تحضير دقيق غير دوائي
+      final milkRx = MedicineClinicalHelper.getPrescriptionDetails(
+        medicineName: 'حليب نان 1 - 400 جم',
+        rawReserve1: 'حليب أطفال',
+        medicineType: 5,
+      );
+      expect(milkRx.isNonDrugCosmetic, isTrue);
+      expect(milkRx.adultDosage, isEmpty);
+      expect(milkRx.instructions, contains('المكاييل'));
     });
   });
 }

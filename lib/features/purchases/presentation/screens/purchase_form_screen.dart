@@ -19,7 +19,7 @@ import '../../../../core/utils/smart_pricing_engine.dart';
 import '../../../../core/utils/unit_converter.dart';
 import '../../../medicines/domain/entities/medicines_entity.dart';
 import '../../../auth/presentation/providers/auth_provider.dart';
-import 'ai_invoice_scanner_screen.dart';
+import '../../../ai_scanner/presentation/screens/ai_document_review_screen.dart';
 
 class _DraftLine {
   int? medicineId;
@@ -42,7 +42,8 @@ class _DraftLine {
 }
 
 class PurchaseFormScreen extends ConsumerStatefulWidget {
-  const PurchaseFormScreen({super.key});
+  final int? initialSupplierId;
+  const PurchaseFormScreen({super.key, this.initialSupplierId});
 
   @override
   ConsumerState<PurchaseFormScreen> createState() => _PurchaseFormScreenState();
@@ -104,6 +105,7 @@ class _PurchaseFormScreenState extends ConsumerState<PurchaseFormScreen> {
   @override
   void initState() {
     super.initState();
+    _supplierId = widget.initialSupplierId;
     HardwareKeyboard.instance.addHandler(_handleGlobalHardwareKey);
     SmartPricingEngine.getDefaultMarginPct().then((pct) {
       if (mounted) {
@@ -267,65 +269,19 @@ class _PurchaseFormScreenState extends ConsumerState<PurchaseFormScreen> {
   void _removeLine(int index) => setState(() => _lines.removeAt(index));
 
   Future<void> _scanInvoiceWithAi() async {
-    final result = await Navigator.push(
+    await Navigator.push(
       context,
-      MaterialPageRoute(builder: (_) => const AiInvoiceScannerScreen()),
+      MaterialPageRoute(
+        builder: (_) => AiDocumentReviewScreen(
+          initialTabIndex: 0,
+          autoStartPicker: true,
+          initialSupplierId: _supplierId,
+          forcePurchaseRoute: true,
+        ),
+      ),
     );
-    if (result != null && result is Map<String, dynamic>) {
-      // 1. Assign supplier if found and exists
-      final String? supplierName = result['supplierName'];
-      if (supplierName != null && supplierName.isNotEmpty) {
-        final suppliers = ref.read(suppliersNotifierProvider).items;
-        final supplier = suppliers.where((s) => s.name.contains(supplierName) || supplierName.contains(s.name)).firstOrNull;
-        if (supplier != null) {
-          setState(() {
-            _supplierId = supplier.id;
-          });
-        }
-      }
-      
-      // 2. Set invoice number and image path
-      if (result['invoiceNumber'] != null) {
-        _supplierInvoiceController.text = result['invoiceNumber'].toString();
-      }
-      if (result['savedImagePath'] != null) {
-        setState(() {
-          _invoiceImagePath = result['savedImagePath'];
-        });
-      }
-
-      // 3. Map items
-      final List<dynamic>? items = result['items'];
-      if (items != null && items.isNotEmpty) {
-        final medicines = ref.read(medicinesNotifierProvider).items;
-        setState(() {
-          _lines.clear();
-          for (final item in items) {
-            final line = _DraftLine();
-            final String name = item['name'] ?? '';
-            final med = medicines.where((m) => m.nameAr.contains(name) || (m.nameEn != null && m.nameEn!.contains(name))).firstOrNull;
-            if (med != null) {
-              line.medicineId = med.id;
-              line.medicineName = med.nameAr;
-              line.qtyPerCarton = med.qtyPerCarton;
-              line.qtyPerPack = med.qtyPerPack;
-              line.qtyPerStrip = med.qtyPerStrip;
-            } else {
-              line.medicineName = name;
-            }
-            
-            line.qtyCarton = item['qtyCarton'] ?? 0;
-            line.qtyPack = item['qtyPack'] ?? 0;
-            line.qtyStrip = item['qtyStrip'] ?? 0;
-            line.qtyPill = item['qtyPill'] ?? 0;
-            line.totalPills = item['totalPills'] ?? 0;
-            
-            line.costController.text = (item['unitCost'] ?? 0).toString();
-            _lines.add(line);
-          }
-          if (_lines.isEmpty) _lines.add(_DraftLine());
-        });
-      }
+    if (mounted) {
+      await ref.read(purchasesNotifierProvider.notifier).loadAll();
     }
   }
 
@@ -423,10 +379,17 @@ class _PurchaseFormScreenState extends ConsumerState<PurchaseFormScreen> {
         appBar: AppBar(
           title: const Text('فاتورة شراء جديدة'),
           actions: [
-            IconButton(
-              icon: const Icon(Icons.document_scanner),
-              tooltip: 'مسح فاتورة بالذكاء الاصطناعي',
-              onPressed: _scanInvoiceWithAi,
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+              child: FilledButton.icon(
+                style: FilledButton.styleFrom(
+                  backgroundColor: const Color(0xFF2563EB),
+                  foregroundColor: Colors.white,
+                ),
+                icon: const Icon(Icons.document_scanner_rounded, size: 18),
+                label: const Text('رفع فاتورة الشراء بالذكاء الاصطناعي (AI)'),
+                onPressed: _scanInvoiceWithAi,
+              ),
             ),
           ],
         ),
@@ -434,6 +397,66 @@ class _PurchaseFormScreenState extends ConsumerState<PurchaseFormScreen> {
           padding: const EdgeInsets.all(16),
           child: Column(
             children: [
+              // بطاقة واضحة وبارزة لرفع صورة فاتورة الشراء وتحليلها بالذكاء الاصطناعي (مطبوعة أو خط يد)
+              Container(
+                width: double.infinity,
+                margin: const EdgeInsets.only(bottom: 14),
+                padding: const EdgeInsets.all(14),
+                decoration: BoxDecoration(
+                  gradient: const LinearGradient(
+                    colors: [Color(0xFF0F172A), Color(0xFF1E3A8A)],
+                  ),
+                  borderRadius: BorderRadius.circular(14),
+                  boxShadow: [
+                    BoxShadow(
+                      color: const Color(0xFF1E3A8A).withValues(alpha: 0.18),
+                      blurRadius: 10,
+                      offset: const Offset(0, 4),
+                    ),
+                  ],
+                ),
+                child: Row(
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.all(10),
+                      decoration: BoxDecoration(
+                        color: Colors.white.withValues(alpha: 0.14),
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      child: const Icon(Icons.auto_awesome, color: Color(0xFF38BDF8), size: 26),
+                    ),
+                    const SizedBox(width: 12),
+                    const Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'من هنا رفع صورة فاتورة الشراء لتحليلها بالذكاء الاصطناعي (AI)',
+                            style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 14.5),
+                          ),
+                          SizedBox(height: 3),
+                          Text(
+                            'يقرأ الفواتير المطبوعة وحتى خط اليد بدقة فائقة، يستخرج المورد والأصناف والبونص والصلاحية، ويتيح التعديل والتسعير بالنسبة (+20%/+25%/+30%) ودردشة AI Co-Pilot قبل الحفظ.',
+                            style: TextStyle(color: Color(0xFFCBD5E1), fontSize: 11.5),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    FilledButton.icon(
+                      style: FilledButton.styleFrom(
+                        backgroundColor: const Color(0xFF0D9488),
+                        foregroundColor: Colors.white,
+                        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                      ),
+                      icon: const Icon(Icons.upload_file_rounded, size: 20),
+                      label: const Text('رفع صورة الفاتورة الآن', style: TextStyle(fontWeight: FontWeight.bold)),
+                      onPressed: _scanInvoiceWithAi,
+                    ),
+                  ],
+                ),
+              ),
               // حقل اختيار المورد بالبحث الفوري مع أولوية المتعامل معهم
               InkWell(
                 onTap: () async {

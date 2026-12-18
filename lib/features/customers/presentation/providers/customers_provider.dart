@@ -1,6 +1,7 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../../core/di/service_locator.dart';
+import '../../../../core/services/app_refresh_bus.dart';
 import '../../../auth/presentation/providers/auth_provider.dart';
 import '../../domain/entities/customers_entity.dart';
 import '../../domain/repositories/customers_repository.dart';
@@ -55,6 +56,13 @@ class CustomersState {
 class CustomersNotifier extends AutoDisposeNotifier<CustomersState> {
   @override
   CustomersState build() {
+    void onBusChange() {
+      loadAll();
+    }
+    AppRefreshBus.version.addListener(onBusChange);
+    ref.onDispose(() {
+      AppRefreshBus.version.removeListener(onBusChange);
+    });
     Future.microtask(loadAll);
     return const CustomersState();
   }

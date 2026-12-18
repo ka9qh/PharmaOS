@@ -167,8 +167,11 @@ class FullStatementLineEntity {
   final double credit;
   final double runningBalance;
   final String source; // 'legacy' | 'purchase' | 'sale' | 'payment' | 'return'
+  final String currencyCode;
+  final double? originalAmount;
   final String? attachmentImagePath;
   final int? legacyId;
+  final int? recordId;
 
   const FullStatementLineEntity({
     required this.docDate,
@@ -180,8 +183,42 @@ class FullStatementLineEntity {
     required this.credit,
     required this.runningBalance,
     required this.source,
+    this.currencyCode = 'YER_OLD',
+    this.originalAmount,
     this.attachmentImagePath,
     this.legacyId,
+    this.recordId,
+  });
+}
+
+/// حساب موحّد لجهة واحدة (مورد أو عميل) يجمع الديون القديمة + الفواتير + المرتجعات + المدفوعات بكل عملة + المعادل الأساسي
+class UnifiedPartyAccountEntity {
+  final String partyType; // 'supplier' | 'customer'
+  final int partyId;
+  final String partyName;
+  final String? phone;
+  final double legacyPrimaryTotal; // للمورد: ديون قديمة دائنة | للعميل: ديون قديمة مدينة
+  final double legacyOffsetTotal; // للمورد: ديون قديمة مدينة | للعميل: ديون قديمة دائنة
+  final double invoicesTotal; // إجمالي فواتير المشتريات / المبيعات الآجلة
+  final double returnsTotal; // إجمالي المرتجعات
+  final double paymentsTotal; // إجمالي المدفوعات / سندات القبض (بما فيها السداد الفوري)
+  final double netBaseBalance; // صافي الرصيد الموحّد بالعملة الأساسية (موجب = للمورد علينا / لنا عند العميل)
+  final Map<String, double> currencyNetBalances; // الرصيد الصافي بكل عملة على حدة
+  final List<FullStatementLineEntity> lines;
+
+  const UnifiedPartyAccountEntity({
+    required this.partyType,
+    required this.partyId,
+    required this.partyName,
+    this.phone,
+    required this.legacyPrimaryTotal,
+    required this.legacyOffsetTotal,
+    required this.invoicesTotal,
+    required this.returnsTotal,
+    required this.paymentsTotal,
+    required this.netBaseBalance,
+    required this.currencyNetBalances,
+    required this.lines,
   });
 }
 
@@ -425,8 +462,11 @@ class OpeningBalancesRepository {
       double debit,
       double credit,
       String source,
+      String currencyCode,
+      double? originalAmount,
       String? img,
       int? legacyId,
+      int? recordId,
     })>[];
 
     // 1. الأرصدة والديون القديمة وكشوفات الحساب المستوردة
@@ -434,14 +474,8 @@ class OpeningBalancesRepository {
     for (final b in legRows) {
       final isCredit = b.direction == 'credit_payable';
       final dt = DateTime.tryParse(b.docDate) ?? b.createdAt;
-      // في كشف المورد: ما علينا للمورد = عمود الديون (credit للمورد)، وما لنا/دفعناه = تخفيض (debit للمورد)
-      // في كشف العميل: ما على العميل = مدين (debit)، وما دفعه = دائن (credit)
-      final double debitCol = partyType == 'supplier'
-          ? (isCredit ? 0.0 : b.baseAmount)
-          : (isCredit ? 0.0 : b.baseAmount);
-      final double creditCol = partyType == 'supplier'
-          ? (isCredit ? b.baseAmount : 0.0)
-          : (isCredit ? b.baseAmount : 0.0);
+      final double debitCol = isCredit ? 0.0 : b.baseAmount;
+      final double creditCol = isCredit ? b.baseAmount : 0.0;
       raw.add((
         sortAt: dt,
         docDate: b.docDate,
@@ -452,33 +486,70 @@ class OpeningBalancesRepository {
         debit: debitCol,
         credit: creditCol,
         source: 'legacy',
+        currencyCode: b.currencyCode,
+        originalAmount: b.amount,
         img: b.attachmentImagePath,
         legacyId: b.id,
+        recordId: b.id,
       ));
     }
 
     if (partyType == 'supplier') {
-      // 2. فواتير المشتريات
+      // 2. فواتير المشتريات (مع قراءة العملة وصورة الفاتورة المرفقة attachment_image_path)
       final purchases = await (_db.select(_db.purchases)..where((p) => p.supplierId.equals(partyId))).get();
       final payments = await (_db.select(_db.vendorPayments)..where((v) => v.supplierId.equals(partyId))).get();
+
+      final Map<int, ({String? img, String currency, double rate})> purchaseMeta = {};
+      try {
+        final metaRows = await _db.customSelect(
+          'SELECT id, COALESCE(attachment_image_path, invoice_image_path) AS img, '
+          "COALESCE(currency_code, 'YER_OLD') AS cur, COALESCE(exchange_rate, 1.0) AS rate "
+          'FROM purchases WHERE supplier_id = ?;',
+          variables: [drift.Variable.withInt(partyId)],
+        ).get();
+        for (final r in metaRows) {
+          purchaseMeta[r.read<int>('id')] = (
+            img: r.readNullable<String>('img'),
+            currency: r.read<String>('cur'),
+            rate: (r.data['rate'] as num?)?.toDouble() ?? 1.0,
+          );
+        }
+      } catch (_) {}
+
+      final Map<int, String> paymentCurrency = {};
+      try {
+        final pmRows = await _db.customSelect(
+          "SELECT id, COALESCE(currency_code, 'YER_OLD') AS cur FROM vendor_payments WHERE supplier_id = ?;",
+          variables: [drift.Variable.withInt(partyId)],
+        ).get();
+        for (final r in pmRows) {
+          paymentCurrency[r.read<int>('id')] = r.read<String>('cur');
+        }
+      } catch (_) {}
 
       var remainingVp = payments.fold<double>(0.0, (s, v) => s + v.amount);
       final sortedP = List<PurchaseRow>.of(purchases)..sort((a, b) => a.createdAt.compareTo(b.createdAt));
 
       for (final p in sortedP) {
         final dStr = '${p.createdAt.year}-${p.createdAt.month.toString().padLeft(2, '0')}-${p.createdAt.day.toString().padLeft(2, '0')}';
+        final meta = purchaseMeta[p.id];
+        final cur = meta?.currency ?? 'YER_OLD';
+        final rate = (meta?.rate ?? 1.0) <= 0 ? 1.0 : (meta?.rate ?? 1.0);
         raw.add((
           sortAt: p.createdAt,
           docDate: dStr,
           docType: 'فاتورة مشتريات',
           docNumber: p.purchaseNumber,
           refNo: p.supplierInvoiceRef ?? '',
-          desc: 'فاتورة مشتريات #${p.purchaseNumber}',
+          desc: 'فاتورة مشتريات #${p.purchaseNumber}${p.supplierInvoiceRef != null && p.supplierInvoiceRef!.isNotEmpty ? ' (مرجع: ${p.supplierInvoiceRef})' : ''}',
           debit: 0.0,
           credit: p.totalAmount,
           source: 'purchase',
-          img: p.invoiceImagePath,
+          currencyCode: cur,
+          originalAmount: cur == 'YER_OLD' ? p.totalAmount : double.parse((p.totalAmount / rate).toStringAsFixed(2)),
+          img: meta?.img ?? p.invoiceImagePath,
           legacyId: null,
+          recordId: p.id,
         ));
         if (p.paidAmount > 0) {
           final vpAfter = payments
@@ -498,8 +569,11 @@ class OpeningBalancesRepository {
               debit: upfront,
               credit: 0.0,
               source: 'payment',
+              currencyCode: cur,
+              originalAmount: cur == 'YER_OLD' ? upfront : double.parse((upfront / rate).toStringAsFixed(2)),
               img: null,
               legacyId: null,
+              recordId: p.id,
             ));
           }
         }
@@ -518,12 +592,40 @@ class OpeningBalancesRepository {
           debit: v.amount,
           credit: 0.0,
           source: 'payment',
+          currencyCode: paymentCurrency[v.id] ?? 'YER_OLD',
+          originalAmount: v.amount,
           img: null,
           legacyId: null,
+          recordId: v.id,
         ));
       }
 
-      // 4. مرتجعات المشتريات
+      // 4. مرتجعات الموردين من كل الجداول المتاحة (returns المرتبطة بمشتريات + purchase_returns + supplier_returns)
+      final vendorReturnsFromReturns = await (_db.select(_db.returns).join([
+        drift.innerJoin(_db.purchases, _db.purchases.id.equalsExp(_db.returns.purchaseId)),
+      ])..where(_db.purchases.supplierId.equals(partyId))).get();
+      for (final row in vendorReturnsFromReturns) {
+        final r = row.readTable(_db.returns);
+        final p = row.readTable(_db.purchases);
+        final dStr = '${r.createdAt.year}-${r.createdAt.month.toString().padLeft(2, '0')}-${r.createdAt.day.toString().padLeft(2, '0')}';
+        raw.add((
+          sortAt: r.createdAt,
+          docDate: dStr,
+          docType: 'مردود مشتريات',
+          docNumber: 'RET-V-${r.id}',
+          refNo: p.purchaseNumber,
+          desc: 'مرتجع مشتريات (أصل: ${p.purchaseNumber})${r.reason != null && r.reason!.isNotEmpty ? ' — ${r.reason}' : ''}',
+          debit: r.totalAmount,
+          credit: 0.0,
+          source: 'return',
+          currencyCode: 'YER_OLD',
+          originalAmount: r.totalAmount,
+          img: null,
+          legacyId: null,
+          recordId: r.id,
+        ));
+      }
+
       final prRows = await (_db.select(_db.purchaseReturns)..where((r) => r.supplierId.equals(partyId))).get();
       for (final pr in prRows) {
         final dStr = '${pr.createdAt.year}-${pr.createdAt.month.toString().padLeft(2, '0')}-${pr.createdAt.day.toString().padLeft(2, '0')}';
@@ -537,18 +639,93 @@ class OpeningBalancesRepository {
           debit: pr.totalAmount,
           credit: 0.0,
           source: 'return',
+          currencyCode: 'YER_OLD',
+          originalAmount: pr.totalAmount,
           img: null,
           legacyId: null,
+          recordId: pr.id,
         ));
       }
+
+      // دعم استباقي لوحدة مرتجعات الموردين الجديدة (supplier_returns — الخطة 2)
+      try {
+        final srRows = await _db.customSelect(
+          'SELECT * FROM supplier_returns WHERE supplier_id = ? ORDER BY created_at ASC;',
+          variables: [drift.Variable.withInt(partyId)],
+        ).get();
+        for (final r in srRows) {
+          final ts = (r.data['created_at'] as num?)?.toInt() ?? 0;
+          final dt = ts > 0 ? DateTime.fromMillisecondsSinceEpoch(ts * 1000) : DateTime.now();
+          final dStr = '${dt.year}-${dt.month.toString().padLeft(2, '0')}-${dt.day.toString().padLeft(2, '0')}';
+          final cur = r.readNullable<String>('currency_code') ?? 'YER_OLD';
+          final amt = (r.data['total_amount'] as num?)?.toDouble() ?? 0.0;
+          final repAmt = (r.data['replacement_total'] as num?)?.toDouble() ?? 0.0;
+          final method = r.readNullable<String>('settlement_method') ?? 'deduct_balance';
+          final rate = (r.data['exchange_rate'] as num?)?.toDouble() ?? 1.0;
+          final effRate = cur == 'YER_OLD' ? 1.0 : (rate <= 0 ? 1.0 : rate);
+          final baseReturn = amt * effRate;
+          final baseRep = repAmt * effRate;
+          final reason = r.readNullable<String>('reason');
+
+          double lineDebit = baseReturn;
+          double lineCredit = 0.0;
+          String docTypeLabel = 'مردود مشتريات';
+          String descText = 'مرتجع للمورد${reason != null && reason.isNotEmpty ? ' — $reason' : ''}';
+
+          if (method == 'cash_refund') {
+            lineDebit = 0.0;
+            lineCredit = 0.0;
+            docTypeLabel = 'مردود مشتريات (نقدي)';
+            descText = 'مرتجع مسترد نقداً للصندوق (${amt.toStringAsFixed(0)})${reason != null && reason.isNotEmpty ? ' — $reason' : ''}';
+          } else if (method == 'replace_same_item' || method == 'replace_other_item' || method == 'replacement') {
+            final diff = double.parse((baseRep - baseReturn).toStringAsFixed(2));
+            lineDebit = diff < 0 ? diff.abs() : 0.0;
+            lineCredit = diff > 0 ? diff : 0.0;
+            docTypeLabel = method == 'replace_same_item' ? 'استبدال (نفس الصنف)' : 'استبدال (صنف بديل)';
+            descText = 'استبدال مرتجع (${amt.toStringAsFixed(0)}) ببديل (${repAmt.toStringAsFixed(0)})${diff == 0 ? ' — متكافئ' : (diff > 0 ? ' — فارق للمورد' : ' — فارق للصيدلية')}';
+          }
+
+          raw.add((
+            sortAt: dt,
+            docDate: dStr,
+            docType: docTypeLabel,
+            docNumber: r.readNullable<String>('return_number') ?? 'SRET-${r.read<int>('id')}',
+            refNo: r.readNullable<String>('purchase_invoice_ref') ?? '',
+            desc: descText,
+            debit: lineDebit,
+            credit: lineCredit,
+            source: 'return',
+            currencyCode: cur,
+            originalAmount: (method == 'replace_same_item' || method == 'replace_other_item') ? (repAmt - amt).abs() : amt,
+            img: r.readNullable<String>('attachment_image_path'),
+            legacyId: null,
+            recordId: r.read<int>('id'),
+          ));
+        }
+      } catch (_) {}
     } else {
-      // العميل: مبيعات آجل + سندات قبض
+      // العميل: مبيعات آجل + مرتجعات مبيعات آجل + سندات قبض
+      final Map<int, String?> saleImages = {};
+      try {
+        final imgRows = await _db.customSelect(
+          'SELECT id, attachment_image_path AS img FROM sales WHERE customer_id = ? AND attachment_image_path IS NOT NULL;',
+          variables: [drift.Variable.withInt(partyId)],
+        ).get();
+        for (final r in imgRows) {
+          saleImages[r.read<int>('id')] = r.readNullable<String>('img');
+        }
+      } catch (_) {}
+
       final sales = await (_db.select(_db.sales)
             ..where((s) => s.customerId.equals(partyId) & s.status.equals('cancelled').not() & s.status.equals('void').not()))
           .get();
+      final creditSaleIds = <int>[];
+      final saleNoById = <int, String>{};
       for (final s in sales) {
         final m = s.paymentMethod.trim().toLowerCase();
         if (m == 'آجل' || m == 'debt' || m == 'credit') {
+          creditSaleIds.add(s.id);
+          saleNoById[s.id] = s.invoiceNumber;
           final dStr = '${s.createdAt.year}-${s.createdAt.month.toString().padLeft(2, '0')}-${s.createdAt.day.toString().padLeft(2, '0')}';
           raw.add((
             sortAt: s.createdAt,
@@ -560,8 +737,38 @@ class OpeningBalancesRepository {
             debit: s.totalAmount,
             credit: 0.0,
             source: 'sale',
+            currencyCode: 'YER_OLD',
+            originalAmount: s.totalAmount,
+            img: saleImages[s.id],
+            legacyId: null,
+            recordId: s.id,
+          ));
+        }
+      }
+
+      // مرتجعات المبيعات الآجلة تخفض مديونية العميل
+      if (creditSaleIds.isNotEmpty) {
+        final creditReturns = await (_db.select(_db.returns)
+              ..where((r) => r.saleId.isIn(creditSaleIds)))
+            .get();
+        for (final r in creditReturns) {
+          final dStr = '${r.createdAt.year}-${r.createdAt.month.toString().padLeft(2, '0')}-${r.createdAt.day.toString().padLeft(2, '0')}';
+          final origNo = r.saleId != null ? (saleNoById[r.saleId!] ?? '') : '';
+          raw.add((
+            sortAt: r.createdAt,
+            docDate: dStr,
+            docType: 'مرتجع مبيعات آجل',
+            docNumber: 'RET-C-${r.id}',
+            refNo: origNo,
+            desc: 'مرتجع مبيعات${origNo.isNotEmpty ? ' (أصل: $origNo)' : ''}${r.reason != null && r.reason!.isNotEmpty ? ' — ${r.reason}' : ''}',
+            debit: 0.0,
+            credit: r.totalAmount,
+            source: 'return',
+            currencyCode: 'YER_OLD',
+            originalAmount: r.totalAmount,
             img: null,
             legacyId: null,
+            recordId: r.id,
           ));
         }
       }
@@ -579,8 +786,11 @@ class OpeningBalancesRepository {
           debit: 0.0,
           credit: cp.amount,
           source: 'payment',
+          currencyCode: 'YER_OLD',
+          originalAmount: cp.amount,
           img: null,
           legacyId: null,
+          recordId: cp.id,
         ));
       }
     }
@@ -593,7 +803,7 @@ class OpeningBalancesRepository {
         // للمورد: دائن (علينا) يزيد الرصيد المستحق للمورد، ومدين (دفعاتنا/مرتجعاتنا) ينقصه
         running += (e.credit - e.debit);
       } else {
-        // للعميل: مدين (عليه) يزيد الرصيد المستحق لنا، ودائن (دفعاته) ينقصه
+        // للعميل: مدين (عليه) يزيد الرصيد المستحق لنا، ودائن (دفعاته/مرتجعاته) ينقصه
         running += (e.debit - e.credit);
       }
       return FullStatementLineEntity(
@@ -606,10 +816,85 @@ class OpeningBalancesRepository {
         credit: e.credit,
         runningBalance: double.parse(running.toStringAsFixed(2)),
         source: e.source,
+        currencyCode: e.currencyCode,
+        originalAmount: e.originalAmount,
         attachmentImagePath: e.img,
         legacyId: e.legacyId,
+        recordId: e.recordId,
       );
     }).toList();
+  }
+
+  /// الحساب الموحّد الدقيق لمورد أو عميل (بكل عملة + الإجمالي المعادل + تفصيل المكونات + كشف الحساب التراكمي)
+  Future<UnifiedPartyAccountEntity> getUnifiedPartyAccount({
+    required String partyType, // 'supplier' | 'customer'
+    required int partyId,
+  }) async {
+    String partyName = '#$partyId';
+    String? phone;
+    if (partyType == 'supplier') {
+      final s = await (_db.select(_db.suppliers)..where((t) => t.id.equals(partyId))).getSingleOrNull();
+      if (s != null) {
+        partyName = s.name;
+        phone = s.contactInfo;
+      }
+    } else {
+      final c = await (_db.select(_db.customers)..where((t) => t.id.equals(partyId))).getSingleOrNull();
+      if (c != null) {
+        partyName = c.name;
+        phone = c.phone;
+      }
+    }
+
+    final lines = await getFullPartyStatement(partyType: partyType, partyId: partyId);
+    double legacyPrimary = 0.0;
+    double legacyOffset = 0.0;
+    double invoicesTotal = 0.0;
+    double returnsTotal = 0.0;
+    double paymentsTotal = 0.0;
+    final Map<String, double> perCurrency = {};
+
+    for (final l in lines) {
+      final signedBase = partyType == 'supplier' ? (l.credit - l.debit) : (l.debit - l.credit);
+      final origMagnitude = l.originalAmount ?? (l.credit > 0 ? l.credit : l.debit);
+      final signedOrig = signedBase >= 0 ? origMagnitude : -origMagnitude;
+      perCurrency[l.currencyCode] = double.parse(((perCurrency[l.currencyCode] ?? 0.0) + signedOrig).toStringAsFixed(2));
+
+      if (l.source == 'legacy') {
+        if (partyType == 'supplier') {
+          legacyPrimary += l.credit;
+          legacyOffset += l.debit;
+        } else {
+          legacyPrimary += l.debit;
+          legacyOffset += l.credit;
+        }
+      } else if (l.source == 'purchase' || l.source == 'sale') {
+        invoicesTotal += partyType == 'supplier' ? l.credit : l.debit;
+      } else if (l.source == 'return') {
+        returnsTotal += partyType == 'supplier' ? l.debit : l.credit;
+      } else if (l.source == 'payment') {
+        paymentsTotal += partyType == 'supplier' ? l.debit : l.credit;
+      }
+    }
+
+    final netBase = lines.isNotEmpty ? lines.last.runningBalance : 0.0;
+    // إزالة العملات الصفرية إلا إذا كانت العملة الأساسية فقط
+    perCurrency.removeWhere((k, v) => v.abs() < 0.01 && perCurrency.length > 1);
+
+    return UnifiedPartyAccountEntity(
+      partyType: partyType,
+      partyId: partyId,
+      partyName: partyName,
+      phone: phone,
+      legacyPrimaryTotal: double.parse(legacyPrimary.toStringAsFixed(2)),
+      legacyOffsetTotal: double.parse(legacyOffset.toStringAsFixed(2)),
+      invoicesTotal: double.parse(invoicesTotal.toStringAsFixed(2)),
+      returnsTotal: double.parse(returnsTotal.toStringAsFixed(2)),
+      paymentsTotal: double.parse(paymentsTotal.toStringAsFixed(2)),
+      netBaseBalance: netBase,
+      currencyNetBalances: perCurrency,
+      lines: lines,
+    );
   }
 
   /// جلب ملخصات مجمّعة لكشوفات الحساب حسب كل مورد أو عميل (بطاقة واحدة شاملة لكل جهة بدلاً من تشتت الأسطر)

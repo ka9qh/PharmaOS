@@ -36,7 +36,8 @@ class _WarehouseSummaryStats {
 }
 
 class ErpAdvancedModulesScreen extends StatefulWidget {
-  const ErpAdvancedModulesScreen({super.key});
+  final int initialTabIndex;
+  const ErpAdvancedModulesScreen({super.key, this.initialTabIndex = 0});
 
   @override
   State<ErpAdvancedModulesScreen> createState() => _ErpAdvancedModulesScreenState();
@@ -61,7 +62,11 @@ class _ErpAdvancedModulesScreenState extends State<ErpAdvancedModulesScreen> wit
   @override
   void initState() {
     super.initState();
-    _tabController = TabController(length: 4, vsync: this);
+    _tabController = TabController(
+      length: 4,
+      vsync: this,
+      initialIndex: widget.initialTabIndex.clamp(0, 3),
+    );
     AppRefreshBus.version.addListener(_onBusRefresh);
     _loadAll();
   }

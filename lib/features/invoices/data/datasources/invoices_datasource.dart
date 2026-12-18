@@ -521,6 +521,81 @@ class InvoicesDataSourceImpl implements InvoicesDataSource {
       ));
     }
 
+    // دمج مرتجعات الموردين من وحدة supplier_returns الجديدة داخل قسم الفواتير الشامل
+    try {
+      final srRows = await _db.customSelect(
+        '''
+        SELECT sr.*, COALESCE(s.name, 'مورد #' || sr.supplier_id) AS supplier_name
+        FROM supplier_returns sr
+        LEFT JOIN suppliers s ON s.id = sr.supplier_id
+        ORDER BY sr.created_at DESC;
+        ''',
+      ).get();
+
+      for (final sr in srRows) {
+        final dt = DateTime.fromMillisecondsSinceEpoch(((sr.data['created_at'] as num?)?.toInt() ?? 0) * 1000);
+        if (fromDate != null && dt.isBefore(fromDate)) continue;
+        if (toDate != null && dt.isAfter(toDate.add(const Duration(days: 1)))) continue;
+
+        final srId = sr.read<int>('id');
+        final itemRows = await _db.customSelect(
+          '''
+          SELECT sri.*, COALESCE(m.name_ar, 'صنف #' || sri.medicine_id) AS medicine_name
+          FROM supplier_return_items sri
+          LEFT JOIN medicines m ON m.id = sri.medicine_id
+          WHERE sri.supplier_return_id = ?;
+          ''',
+          variables: [Variable.withInt(srId)],
+        ).get();
+
+        final srItems = itemRows.map((ir) {
+          final uType = ir.readNullable<String>('unit_type') ?? 'pill';
+          final uLabel = uType == 'pack' ? 'باكت' : (uType == 'strip' ? 'شريط' : 'حبة');
+          final uQty = (ir.data['unit_qty'] as num?)?.toInt() ?? ir.read<int>('quantity');
+          return InvoiceItemEntity(
+            id: ir.read<int>('id'),
+            medicineId: ir.read<int>('medicine_id'),
+            medicineName: ir.read<String>('medicine_name'),
+            quantity: ir.read<int>('quantity'),
+            unitPrice: (ir.data['unit_cost'] as num?)?.toDouble() ?? 0.0,
+            subtotal: (ir.data['line_total'] as num?)?.toDouble() ?? 0.0,
+            unitName: uLabel,
+            conversionFactor: uQty > 0 ? (ir.read<int>('quantity') / uQty).round() : 1,
+            selectedQuantity: uQty,
+            formattedQuantity: '$uQty $uLabel',
+            batchNumber: ir.readNullable<String>('batch_no'),
+          );
+        }).toList();
+
+        final cur = sr.readNullable<String>('currency_code') ?? 'YER_OLD';
+        final rate = (sr.data['exchange_rate'] as num?)?.toDouble() ?? 1.0;
+        final rawTotal = (sr.data['total_amount'] as num?)?.toDouble() ?? 0.0;
+        final baseTotal = cur == 'YER_OLD' ? rawTotal : rawTotal * (rate <= 0 ? 1.0 : rate);
+        final retNo = sr.read<String>('return_number');
+        final supName = sr.read<String>('supplier_name');
+
+        list.add(InvoiceEntity(
+          id: srId,
+          invoiceNumber: retNo,
+          invoiceName: 'مردود مشتريات للمورد: $supName',
+          date: dt,
+          totalAmount: baseTotal,
+          discount: 0,
+          paymentMethod: sr.readNullable<String>('settlement_method') ?? 'deduct_balance',
+          type: 'VENDOR_RETURN',
+          partyName: supName,
+          originalInvoiceRef: sr.readNullable<String>('purchase_invoice_ref'),
+          originalInvoiceId: (sr.data['purchase_invoice_id'] as num?)?.toInt(),
+          originalInvoiceNumber: sr.readNullable<String>('purchase_invoice_ref'),
+          originalInvoiceType: 'PURCHASE',
+          reason: sr.readNullable<String>('reason'),
+          status: 'returned',
+          items: srItems,
+        ));
+      }
+      list.sort((a, b) => b.date.compareTo(a.date));
+    } catch (_) {}
+
     return _applyQueryFilter(list, query);
   }
 

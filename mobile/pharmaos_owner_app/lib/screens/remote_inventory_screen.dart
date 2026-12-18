@@ -24,14 +24,27 @@ class _RemoteInventoryScreenState extends State<RemoteInventoryScreen>
   final _fmt = NumberFormat('#,##0.##', 'en');
 
   String _selectedType = 'الكل';
+  String _batchExpiryFilter = 'all'; // all | expired | soon
   static const List<String> _typeFilters = [
     'الكل',
+    'تجميل وأطفال وحفاضات',
     'حبوب وأقراص',
     'إبر وحقن',
     'علب وزجاج ومغديات',
     'فراشات وسرنجات',
     'أدوية أخرى',
   ];
+
+  static bool _isCosmeticOrBabyItem(CloudMedicine m) {
+    final t = '${m.medicineType} ${m.nameAr} ${m.nameEn} ${m.unit}'.toLowerCase();
+    const keywords = [
+      'تجميل', 'حفاض', 'بامبرز', 'فاين بيبي', 'رضاع', 'حليب', 'سيريلاك',
+      'ريري', 'بيسكي', 'فازلين', 'شامبو', 'معجون', 'فرشاة', 'عطر', 'مل',
+      'كريم', 'لوشن', 'صابون', 'مغذي', 'مشه', 'أطفال', 'pampers', 'diaper',
+      'shampoo', 'vaseline', 'perfume', 'milk', 'cerelac', 'cosmetic',
+    ];
+    return keywords.any((k) => t.contains(k));
+  }
 
   // بيانات السحابة المباشرة
   List<CloudMedicine> _liveMedicines = [];
@@ -116,7 +129,9 @@ class _RemoteInventoryScreenState extends State<RemoteInventoryScreen>
   List<CloudMedicine> get _filteredLiveMedicines {
     final q = _searchCtrl.text.trim().toLowerCase();
     return _liveMedicines.where((m) {
-      if (_selectedType != 'الكل' && m.medicineType != _selectedType) {
+      if (_selectedType == 'تجميل وأطفال وحفاضات') {
+        if (!_isCosmeticOrBabyItem(m)) return false;
+      } else if (_selectedType != 'الكل' && m.medicineType != _selectedType) {
         return false;
       }
       if (q.isEmpty) return true;
@@ -131,6 +146,10 @@ class _RemoteInventoryScreenState extends State<RemoteInventoryScreen>
   List<CloudBatch> get _filteredBatches {
     final q = _searchCtrl.text.trim().toLowerCase();
     return _batches.where((b) {
+      if (_batchExpiryFilter == 'expired' && !b.isExpired) return false;
+      if (_batchExpiryFilter == 'soon' && (b.isExpired || b.daysUntilExpiry > 90)) {
+        return false;
+      }
       if (q.isEmpty) return true;
       return b.medicineName.toLowerCase().contains(q) ||
           b.barcode.toLowerCase().contains(q) ||
@@ -813,69 +832,113 @@ class _RemoteInventoryScreenState extends State<RemoteInventoryScreen>
   }
 
   Widget _buildBatchesTable() {
+    final expiredCount = _batches.where((b) => b.isExpired).length;
+    final soonCount = _batches.where((b) => !b.isExpired && b.daysUntilExpiry <= 90).length;
     final list = _filteredBatches;
-    if (list.isEmpty) {
-      return const Center(
-        child: Text('لا توجد دفعات متزامنة حالياً', style: TextStyle(color: OwnerTheme.textMuted)),
-      );
-    }
 
-    return Container(
-      margin: const EdgeInsets.all(10),
-      decoration: OwnerTheme.cardDecoration(),
-      child: Scrollbar(
-        child: SingleChildScrollView(
-          scrollDirection: Axis.vertical,
+    return Column(
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(10, 8, 10, 2),
           child: SingleChildScrollView(
             scrollDirection: Axis.horizontal,
-            child: DataTable(
-              columnSpacing: 16,
-              horizontalMargin: 12,
-              columns: const [
-                DataColumn(label: Text('اسم الدواء')),
-                DataColumn(label: Text('الباركود')),
-                DataColumn(label: Text('رقم التشغيلة')),
-                DataColumn(label: Text('الكمية')),
-                DataColumn(label: Text('تاريخ الانتهاء')),
-                DataColumn(label: Text('سعر الشراء')),
-                DataColumn(label: Text('سعر البيع')),
-                DataColumn(label: Text('الحالة')),
+            child: Row(
+              children: [
+                ChoiceChip(
+                  label: Text('الكل (${_batches.length})', style: const TextStyle(fontSize: 11.5)),
+                  selected: _batchExpiryFilter == 'all',
+                  onSelected: (_) => setState(() => _batchExpiryFilter = 'all'),
+                ),
+                const SizedBox(width: 6),
+                ChoiceChip(
+                  avatar: const Icon(Icons.error_outline, size: 15, color: OwnerTheme.dangerRed),
+                  label: Text(
+                    'منتهي الصلاحية ($expiredCount)',
+                    style: const TextStyle(fontSize: 11.5, color: OwnerTheme.dangerRed, fontWeight: FontWeight.w700),
+                  ),
+                  selected: _batchExpiryFilter == 'expired',
+                  selectedColor: OwnerTheme.dangerRed.withOpacity(0.14),
+                  onSelected: (_) => setState(() => _batchExpiryFilter = 'expired'),
+                ),
+                const SizedBox(width: 6),
+                ChoiceChip(
+                  avatar: const Icon(Icons.warning_amber_rounded, size: 15, color: OwnerTheme.accentAmber),
+                  label: Text(
+                    'قريب الانتهاء ≤ 90 يوم ($soonCount)',
+                    style: const TextStyle(fontSize: 11.5, color: OwnerTheme.accentAmber, fontWeight: FontWeight.w700),
+                  ),
+                  selected: _batchExpiryFilter == 'soon',
+                  selectedColor: OwnerTheme.accentAmber.withOpacity(0.14),
+                  onSelected: (_) => setState(() => _batchExpiryFilter = 'soon'),
+                ),
               ],
-              rows: list.map((b) {
-                final expired = b.isExpired;
-                final near = b.daysUntilExpiry <= 90;
-                final color = expired
-                    ? OwnerTheme.dangerRed
-                    : (near ? OwnerTheme.accentAmber : OwnerTheme.successGreen);
-                final status = expired
-                    ? 'منتهي'
-                    : (near ? 'قريب الانتهاء (${b.daysUntilExpiry} ي)' : 'صالح');
-                final matchedMed = _liveMedicines.where((m) => m.localId == b.medicineId).firstOrNull;
-                final formattedBatchQty = matchedMed != null
-                    ? CloudMedicine.formatPackStripPill(
-                        totalPills: b.quantity,
-                        qtyPerPack: matchedMed.qtyPerPack,
-                        qtyPerStrip: matchedMed.qtyPerStrip,
-                        unitLabel: matchedMed.unit,
-                      )
-                    : '${b.quantity}';
-                return DataRow(
-                  cells: [
-                    DataCell(Text(b.medicineName, style: const TextStyle(fontWeight: FontWeight.w700))),
-                    DataCell(Text(b.barcode)),
-                    DataCell(Text(b.batchNumber)),
-                    DataCell(Text(formattedBatchQty, style: const TextStyle(fontWeight: FontWeight.w700, color: OwnerTheme.primaryTeal))),
-                    DataCell(Text(DateFormat('yyyy-MM-dd').format(b.expiryDate))),
-                    DataCell(Text('${_fmt.format(b.purchasePrice)} ر.ي')),
-                    DataCell(Text('${_fmt.format(b.sellingPrice)} ر.ي')),
-                    DataCell(Text(status, style: TextStyle(color: color, fontWeight: FontWeight.w700))),
-                  ],
-                );
-              }).toList(),
             ),
           ),
         ),
-      ),
+        Expanded(
+          child: list.isEmpty
+              ? const Center(
+                  child: Text('لا توجد دفعات مطابقة لهذا الفلتر', style: TextStyle(color: OwnerTheme.textMuted)),
+                )
+              : Container(
+                  margin: const EdgeInsets.all(10),
+                  decoration: OwnerTheme.cardDecoration(),
+                  child: Scrollbar(
+                    child: SingleChildScrollView(
+                      scrollDirection: Axis.vertical,
+                      child: SingleChildScrollView(
+                        scrollDirection: Axis.horizontal,
+                        child: DataTable(
+                          columnSpacing: 16,
+                          horizontalMargin: 12,
+                          columns: const [
+                            DataColumn(label: Text('اسم الدواء')),
+                            DataColumn(label: Text('الباركود')),
+                            DataColumn(label: Text('رقم التشغيلة')),
+                            DataColumn(label: Text('الكمية')),
+                            DataColumn(label: Text('تاريخ الانتهاء')),
+                            DataColumn(label: Text('سعر الشراء')),
+                            DataColumn(label: Text('سعر البيع')),
+                            DataColumn(label: Text('الحالة')),
+                          ],
+                          rows: list.map((b) {
+                            final expired = b.isExpired;
+                            final near = b.daysUntilExpiry <= 90;
+                            final color = expired
+                                ? OwnerTheme.dangerRed
+                                : (near ? OwnerTheme.accentAmber : OwnerTheme.successGreen);
+                            final status = expired
+                                ? 'منتهي'
+                                : (near ? 'قريب الانتهاء (${b.daysUntilExpiry} ي)' : 'صالح');
+                            final matchedMed = _liveMedicines.where((m) => m.localId == b.medicineId).firstOrNull;
+                            final formattedBatchQty = matchedMed != null
+                                ? CloudMedicine.formatPackStripPill(
+                                    totalPills: b.quantity,
+                                    qtyPerPack: matchedMed.qtyPerPack,
+                                    qtyPerStrip: matchedMed.qtyPerStrip,
+                                    unitLabel: matchedMed.unit,
+                                  )
+                                : '${b.quantity}';
+                            return DataRow(
+                              cells: [
+                                DataCell(Text(b.medicineName, style: const TextStyle(fontWeight: FontWeight.w700))),
+                                DataCell(Text(b.barcode)),
+                                DataCell(Text(b.batchNumber)),
+                                DataCell(Text(formattedBatchQty, style: const TextStyle(fontWeight: FontWeight.w700, color: OwnerTheme.primaryTeal))),
+                                DataCell(Text(DateFormat('yyyy-MM-dd').format(b.expiryDate))),
+                                DataCell(Text('${_fmt.format(b.purchasePrice)} ر.ي')),
+                                DataCell(Text('${_fmt.format(b.sellingPrice)} ر.ي')),
+                                DataCell(Text(status, style: TextStyle(color: color, fontWeight: FontWeight.w700))),
+                              ],
+                            );
+                          }).toList(),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+        ),
+      ],
     );
   }
 

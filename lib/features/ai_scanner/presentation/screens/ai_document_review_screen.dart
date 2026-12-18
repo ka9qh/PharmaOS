@@ -1,5 +1,6 @@
 // شاشة الاستيراد الذكي السريع بالذكاء الاصطناعي (Gemini 2.5 Flash) + المراجعة والتوجيه + الأرشفة الإلكترونية المربوطة - PharmaOS
 import 'dart:io';
+import 'package:drift/drift.dart' as drift;
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -25,9 +26,27 @@ import '../../../stocktake/presentation/screens/stocktake_screen.dart';
 import '../../../suppliers/domain/entities/suppliers_entity.dart';
 import '../../../suppliers/domain/repositories/suppliers_repository.dart';
 import '../../data/ai_document_scanner_service.dart';
+import '../widgets/ai_invoice_copilot_panel.dart';
 
 class AiDocumentReviewScreen extends ConsumerStatefulWidget {
-  const AiDocumentReviewScreen({super.key});
+  final int initialTabIndex;
+  final bool autoStartPicker;
+  final int? initialSupplierId;
+  final int? initialCustomerId;
+  final String? initialRouteMode; // 'purchase_invoice' | 'supplier_debt' | 'customer_debt' | 'stocktake'
+  final List<File>? initialFiles;
+  final bool forcePurchaseRoute;
+
+  const AiDocumentReviewScreen({
+    super.key,
+    this.initialTabIndex = 0,
+    this.autoStartPicker = false,
+    this.initialSupplierId,
+    this.initialCustomerId,
+    this.initialRouteMode,
+    this.initialFiles,
+    this.forcePurchaseRoute = false,
+  });
 
   @override
   ConsumerState<AiDocumentReviewScreen> createState() => _AiDocumentReviewScreenState();
@@ -38,9 +57,21 @@ class _AiDocumentReviewScreenState extends ConsumerState<AiDocumentReviewScreen>
   final _fmt = NumberFormat('#,##0.##', 'en');
 
   List<File> _pickedFiles = [];
+  List<File> _enhancedFiles = [];
+  bool _showClarifiedTextPanel = false; // التبديل بين الصورة الأصلية النقية وعرض النص الموضّح بالذكاء الاصطناعي
+  int _manualRotation = 0;
+  String _analyzeStepText = '🤖 جاري توضيح النصوص وقراءة الجداول عبر Gemini 4 Hydrogen...';
   int _activePreviewIndex = 0;
   bool _analyzing = false;
   bool _saving = false;
+
+  File get _activeDisplayFile {
+    if (_activePreviewIndex < _enhancedFiles.length &&
+        _enhancedFiles[_activePreviewIndex].existsSync()) {
+      return _enhancedFiles[_activePreviewIndex];
+    }
+    return _pickedFiles[_activePreviewIndex];
+  }
 
   AiDocumentScanResult? _result;
   List<AiExtractedPurchaseItem> _purchaseItems = [];
@@ -56,6 +87,9 @@ class _AiDocumentReviewScreenState extends ConsumerState<AiDocumentReviewScreen>
   String _currency = 'YER_OLD';
   String _targetRoute = 'purchase_invoice'; // purchase_invoice | supplier_debt | customer_debt | stocktake
   bool _importStatementDetailed = true;
+  bool _showCoPilot = true;
+  bool _payPurchaseCash = false; // false = آجل على حساب المورد الموحّد | true = مدفوع نقداً من الصندوق
+  final _customMarginCtrl = TextEditingController(text: '25');
 
   double get _liveTotalDebit => _statementRows.fold(0.0, (s, r) => s + r.debit);
   double get _liveTotalCredit => _statementRows.fold(0.0, (s, r) => s + r.credit);
@@ -76,8 +110,44 @@ class _AiDocumentReviewScreenState extends ConsumerState<AiDocumentReviewScreen>
   @override
   void initState() {
     super.initState();
-    _tabController = TabController(length: 2, vsync: this);
-    _loadInitial();
+    _tabController = TabController(
+      length: 2,
+      vsync: this,
+      initialIndex: widget.initialTabIndex.clamp(0, 1),
+    );
+    _loadInitial().then((_) {
+      if (!mounted) return;
+      if (widget.initialSupplierId != null) {
+        final match = _suppliers.where((s) => s.id == widget.initialSupplierId).firstOrNull;
+        if (match != null) {
+          setState(() {
+            _matchedSupplierId = match.id;
+            _partyNameCtrl.text = match.name;
+          });
+        }
+      }
+      if (widget.initialCustomerId != null) {
+        final match = _customers.where((c) => c.id == widget.initialCustomerId).firstOrNull;
+        if (match != null) {
+          setState(() {
+            _matchedCustomerId = match.id;
+            _partyNameCtrl.text = match.name;
+          });
+        }
+      }
+      if (widget.initialRouteMode != null && widget.initialRouteMode!.isNotEmpty) {
+        setState(() => _targetRoute = widget.initialRouteMode!);
+      }
+      if (widget.initialFiles != null && widget.initialFiles!.isNotEmpty) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) _analyzeFiles(widget.initialFiles!);
+        });
+      } else if (widget.autoStartPicker) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) _pickAndAnalyze();
+        });
+      }
+    });
   }
 
   @override
@@ -90,7 +160,79 @@ class _AiDocumentReviewScreenState extends ConsumerState<AiDocumentReviewScreen>
     _docDateCtrl.dispose();
     _manualAmountCtrl.dispose();
     _archiveSearchCtrl.dispose();
+    _customMarginCtrl.dispose();
     super.dispose();
+  }
+
+  void _applyMarginToAll(double pct) {
+    if (_purchaseItems.isEmpty) return;
+    setState(() {
+      for (final it in _purchaseItems) {
+        it.applyProfitMargin(pct);
+      }
+    });
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text('تم تسعير جميع الأصناف (${_purchaseItems.length}) بنسبة ربح +${pct.toStringAsFixed(pct % 1 == 0 ? 0 : 1)}% (باكت / شريط / حبة) ✓'),
+        backgroundColor: const Color(0xFF059669),
+        duration: const Duration(seconds: 2),
+      ),
+    );
+  }
+
+  void _roundAllPrices(double step) {
+    if (_purchaseItems.isEmpty) return;
+    setState(() {
+      for (final it in _purchaseItems) {
+        it.roundSellingPriceToNearest(step);
+      }
+    });
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text('تم تقريب أسعار البيع لأقرب ${step.toStringAsFixed(0)} ر.ي ✓'),
+        backgroundColor: const Color(0xFF0284C7),
+        duration: const Duration(seconds: 2),
+      ),
+    );
+  }
+
+  Future<void> _showCustomMarginDialog() async {
+    final ctrl = TextEditingController(text: _customMarginCtrl.text);
+    final pct = await showDialog<double>(
+      context: context,
+      builder: (ctx) => Directionality(
+        textDirection: TextDirection.rtl,
+        child: AlertDialog(
+          title: const Text('تسعير جميع الأصناف بنسبة ربح مخصصة %'),
+          content: TextField(
+            controller: ctrl,
+            autofocus: true,
+            keyboardType: const TextInputType.numberWithOptions(decimal: true),
+            decoration: const InputDecoration(
+              labelText: 'نسبة الربح المطلوبة % (مثال: 18 أو 35)',
+              border: OutlineInputBorder(),
+              suffixText: '%',
+            ),
+            onSubmitted: (_) {
+              final v = double.tryParse(ctrl.text.trim());
+              Navigator.pop(ctx, v);
+            },
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('إلغاء')),
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx, double.tryParse(ctrl.text.trim())),
+              child: const Text('تطبيق على الكل'),
+            ),
+          ],
+        ),
+      ),
+    );
+    ctrl.dispose();
+    if (pct != null && pct >= 0 && pct <= 500 && mounted) {
+      _customMarginCtrl.text = pct.toStringAsFixed(pct % 1 == 0 ? 0 : 1);
+      _applyMarginToAll(pct);
+    }
   }
 
   Future<void> _loadInitial() async {
@@ -114,20 +256,52 @@ class _AiDocumentReviewScreenState extends ConsumerState<AiDocumentReviewScreen>
     if (picked == null || picked.files.isEmpty) return;
 
     final files = picked.paths.whereType<String>().map((path) => File(path)).toList();
+    await _analyzeFiles(files);
+  }
+
+  Future<void> _analyzeFiles(List<File> files, {int rotationDegrees = 0}) async {
+    if (files.isEmpty) return;
     setState(() {
       _pickedFiles = files;
+      _enhancedFiles = [];
+      _manualRotation = rotationDegrees;
+      _showClarifiedTextPanel = false;
       _activePreviewIndex = 0;
       _analyzing = true;
+      _analyzeStepText = '🤖 جاري توضيح النصوص وقراءة كافة الجداول وتفقيد المبلغ عبر Gemini 4 Hydrogen...';
       _result = null;
     });
 
     final defaultMargin = await SmartPricingEngine.getDefaultMarginPct();
-    final res = await sl<AiDocumentScannerService>().analyzeImages(files, defaultMarginPct: defaultMargin);
+    final res = await sl<AiDocumentScannerService>().analyzeImages(
+      files,
+      defaultMarginPct: defaultMargin,
+      enhanceWithAi: true,
+      manualRotationDegrees: rotationDegrees,
+      onProgress: (step) {
+        if (mounted) setState(() => _analyzeStepText = step);
+      },
+    );
     if (!mounted) return;
 
     int? matchedSupId;
     int? matchedCustId;
-    if (res.partyName.isNotEmpty) {
+    String resolvedPartyName = res.partyName;
+
+    // إذا تم فتح الشاشة من داخل صفحة مورد أو عميل محدد، نُبقي نفس الجهة مثبتة بدقة دون استبدالها باسم الصيدلية
+    if (widget.initialSupplierId != null) {
+      final preset = _suppliers.where((s) => s.id == widget.initialSupplierId).firstOrNull;
+      if (preset != null) {
+        matchedSupId = preset.id;
+        resolvedPartyName = preset.name;
+      }
+    } else if (widget.initialCustomerId != null) {
+      final preset = _customers.where((c) => c.id == widget.initialCustomerId).firstOrNull;
+      if (preset != null) {
+        matchedCustId = preset.id;
+        resolvedPartyName = preset.name;
+      }
+    } else if (res.partyName.isNotEmpty) {
       final norm = res.partyName.toLowerCase();
       final supMatch = _suppliers.where((s) => s.name.toLowerCase().contains(norm) || norm.contains(s.name.toLowerCase())).firstOrNull;
       matchedSupId = supMatch?.id;
@@ -135,11 +309,13 @@ class _AiDocumentReviewScreenState extends ConsumerState<AiDocumentReviewScreen>
       matchedCustId = custMatch?.id;
     }
 
-    String defaultRoute = 'purchase_invoice';
-    if (res.documentType == 'supplier_statement' || res.statementRows.isNotEmpty) {
-      defaultRoute = 'supplier_debt';
-    } else if (res.documentType == 'legacy_debt') {
-      defaultRoute = matchedCustId != null && matchedSupId == null ? 'customer_debt' : 'supplier_debt';
+    String defaultRoute = widget.initialRouteMode ?? 'purchase_invoice';
+    if (!widget.forcePurchaseRoute && widget.initialRouteMode == null) {
+      if (res.documentType == 'supplier_statement' || res.statementRows.isNotEmpty) {
+        defaultRoute = 'supplier_debt';
+      } else if (res.documentType == 'legacy_debt') {
+        defaultRoute = matchedCustId != null && matchedSupId == null ? 'customer_debt' : 'supplier_debt';
+      }
     }
 
     final estAmount = res.reportedFinalBalance > 0
@@ -151,9 +327,10 @@ class _AiDocumentReviewScreenState extends ConsumerState<AiDocumentReviewScreen>
     setState(() {
       _analyzing = false;
       _result = res;
+      _enhancedFiles = List.of(res.enhancedFiles);
       _purchaseItems = List.of(res.purchaseItems);
       _statementRows = List.of(res.statementRows);
-      _partyNameCtrl.text = res.partyName;
+      _partyNameCtrl.text = resolvedPartyName;
       _invNoCtrl.text = res.invoiceNumber;
       if (res.docDate.isNotEmpty) _docDateCtrl.text = res.docDate;
       _manualAmountCtrl.text = estAmount > 0 ? estAmount.toStringAsFixed(0) : '';
@@ -367,47 +544,74 @@ class _AiDocumentReviewScreenState extends ConsumerState<AiDocumentReviewScreen>
         final supId = await _ensureSupplier();
         if (supId == null) throw Exception('يرجى اختيار المورد أو كتابة اسمه قبل الاعتماد.');
 
+        final db = sl<AppDatabase>();
         final lineItems = <PurchaseLineInput>[];
+        final itemExtras = <({int medicineId, int bonusQty, double marginPct})>[];
 
         for (final item in _purchaseItems) {
           if (item.name.trim().isEmpty) continue;
           final found = await medRepo.getAll(searchQuery: item.name.trim());
+          final packCost = item.effectiveUnitCost > 0 ? item.effectiveUnitCost : item.unitCost;
+          final packSell = item.packSellingPrice;
+          final stripCost = double.parse((packCost / item.safeStripsPerPack).toStringAsFixed(2));
+          final stripSell = item.stripSellingPrice;
+          final pillCost = double.parse((packCost / item.pillsPerPack).toStringAsFixed(2));
+          final pillSell = item.pillSellingPrice;
+
           int medId;
           String medName = item.name.trim();
           if (found.isNotEmpty) {
             medId = found.first.id;
             medName = found.first.nameAr;
+            // تحديث التعبئة وأسعار البيع المتعددة (باكت / شريط / حبة) للدواء المطابق
+            await (db.update(db.medicines)..where((m) => m.id.equals(medId))).write(
+              MedicinesCompanion(
+                purchasePrice: drift.Value(pillCost > 0 ? pillCost : packCost),
+                sellingPrice: drift.Value(pillSell > 0 ? pillSell : packSell),
+                qtyPerPack: drift.Value(item.safeStripsPerPack),
+                qtyPerStrip: drift.Value(item.safePillsPerStrip),
+                packPurchasePrice: drift.Value(packCost),
+                packSellingPrice: drift.Value(packSell),
+                stripPurchasePrice: drift.Value(stripCost),
+                stripSellingPrice: drift.Value(stripSell),
+              ),
+            );
           } else {
             final created = await medRepo.create(
               nameAr: item.name.trim(),
               nameEn: item.name.trim(),
-              unit: 'باكت',
+              unit: item.pillsPerPack > 1 ? 'حبة' : 'باكت',
               reorderLevel: 5,
-              purchasePrice: item.effectiveUnitCost,
-              sellingPrice: item.sellingPrice > 0 ? item.sellingPrice : item.effectiveUnitCost * 1.2,
-              packPurchasePrice: item.effectiveUnitCost,
-              packSellingPrice: item.sellingPrice > 0 ? item.sellingPrice : item.effectiveUnitCost * 1.2,
+              purchasePrice: pillCost > 0 ? pillCost : packCost,
+              sellingPrice: pillSell > 0 ? pillSell : packSell,
+              qtyPerPack: item.safeStripsPerPack,
+              qtyPerStrip: item.safePillsPerStrip,
+              packPurchasePrice: packCost,
+              packSellingPrice: packSell,
+              stripPurchasePrice: stripCost,
+              stripSellingPrice: stripSell,
             );
             medId = created.id;
           }
-          final totalQty = item.qty + item.bonusQty;
-          final safeQty = totalQty > 0 ? totalQty : 1;
+          final totalPacks = (item.qty + item.bonusQty).clamp(1, 999999);
+          final totalBaseQty = totalPacks * item.pillsPerPack;
           final exp = DateTime.tryParse(item.expiryDate) ?? DateTime.now().add(const Duration(days: 365));
           lineItems.add(PurchaseLineInput(
             medicineId: medId,
             medicineName: medName,
-            quantity: safeQty,
-            unitCost: item.effectiveUnitCost,
-            sellingPrice: item.sellingPrice > 0 ? item.sellingPrice : null,
+            quantity: totalBaseQty,
+            unitCost: item.pillsPerPack > 1 ? pillCost : packCost,
+            sellingPrice: item.pillsPerPack > 1 ? pillSell : packSell,
             unitName: 'باكت',
-            selectedQuantity: safeQty,
+            selectedQuantity: totalPacks,
             batchNumber: item.batchNo.isNotEmpty ? item.batchNo : 'AI-${DateTime.now().millisecondsSinceEpoch % 10000}',
             expiryDate: exp,
             qtyCarton: 0,
-            qtyPack: safeQty,
+            qtyPack: totalPacks,
             qtyStrip: 0,
             qtyPill: 0,
           ));
+          itemExtras.add((medicineId: medId, bonusQty: item.bonusQty, marginPct: item.profitMarginPct));
         }
 
         // حفظ الصورة الأصلية أولاً وتمريرها مباشرة لفاتورة المشتريات + ربطها بجدول الأرشفة
@@ -415,7 +619,7 @@ class _AiDocumentReviewScreenState extends ConsumerState<AiDocumentReviewScreen>
         int? archiveId;
         if (_pickedFiles.isNotEmpty) {
           final arch = await scanner.saveAndArchiveAttachment(
-            sourceFile: _pickedFiles.first,
+            sourceFile: _activeDisplayFile,
             docType: 'purchase_invoice',
             partyType: 'supplier',
             partyId: supId,
@@ -427,25 +631,40 @@ class _AiDocumentReviewScreenState extends ConsumerState<AiDocumentReviewScreen>
           archiveId = arch.archiveId;
         }
 
+        final computedInvoiceTotal = lineItems.fold<double>(0.0, (s, l) => s + (l.unitCost * l.quantity));
         final createdPurchase = await purchRepo.createPurchase(
           supplierId: supId,
           supplierInvoiceRef: _invNoCtrl.text.trim().isNotEmpty ? _invNoCtrl.text.trim() : null,
           items: lineItems,
-          paidAmount: 0.0, // فاتورة آجل افتراضياً ويمكن تسديدها من الموردين أو التقارير
+          paidAmount: _payPurchaseCash ? computedInvoiceTotal : 0.0,
           invoiceImagePath: savedPath,
         );
 
+        // حفظ العملة وسعر الصرف والبونص ونسبة الربح والربط الثنائي للأرشفة
+        final rate = await openRepo.getRateForCurrency(_currency);
+        await db.customStatement(
+          'UPDATE purchases SET currency_code = ?, exchange_rate = ? WHERE id = ?;',
+          [_currency, rate, createdPurchase.id],
+        );
+        for (final ex in itemExtras) {
+          await db.customStatement(
+            'UPDATE purchase_items SET bonus_qty = ?, margin_pct = ? WHERE purchase_id = ? AND medicine_id = ?;',
+            [ex.bonusQty, ex.marginPct, createdPurchase.id, ex.medicineId],
+          );
+        }
+
         // ربط ثنائي الاتجاه بين سجل الفاتورة والأرشيف الإلكتروني
         if (savedPath != null && archiveId != null) {
-          await sl<AppDatabase>().customStatement(
+          await db.customStatement(
             'UPDATE purchases SET invoice_image_path = ?, attachment_image_path = ?, archived_document_id = ? WHERE id = ?;',
             [savedPath, savedPath, archiveId, createdPurchase.id],
           );
-          await sl<AppDatabase>().customStatement(
+          await db.customStatement(
             'UPDATE archived_documents SET reference_id = ?, linked_table = \'purchases\', linked_record_id = ?, reference_number = ? WHERE id = ?;',
             [createdPurchase.id, createdPurchase.id, createdPurchase.purchaseNumber, archiveId],
           );
         }
+        AppRefreshBus.notify('ai_purchase_saved_${createdPurchase.id}');
 
         await _loadInitial();
         if (!mounted) return;
@@ -464,7 +683,7 @@ class _AiDocumentReviewScreenState extends ConsumerState<AiDocumentReviewScreen>
         int? archiveId;
         if (_pickedFiles.isNotEmpty) {
           final arch = await scanner.saveAndArchiveAttachment(
-            sourceFile: _pickedFiles.first,
+            sourceFile: _activeDisplayFile,
             docType: 'supplier_statement',
             partyType: 'supplier',
             partyId: supId,
@@ -556,7 +775,7 @@ class _AiDocumentReviewScreenState extends ConsumerState<AiDocumentReviewScreen>
         int? archiveId;
         if (_pickedFiles.isNotEmpty) {
           final arch = await scanner.saveAndArchiveAttachment(
-            sourceFile: _pickedFiles.first,
+            sourceFile: _activeDisplayFile,
             docType: 'customer_debt',
             partyType: 'customer',
             partyId: custId,
@@ -635,7 +854,7 @@ class _AiDocumentReviewScreenState extends ConsumerState<AiDocumentReviewScreen>
         }
         if (_pickedFiles.isNotEmpty) {
           await scanner.saveAndArchiveAttachment(
-            sourceFile: _pickedFiles.first,
+            sourceFile: _activeDisplayFile,
             docType: 'stocktake',
             partyName: _partyNameCtrl.text.trim(),
             referenceNumber: 'STK-$sessionId',
@@ -683,6 +902,19 @@ class _AiDocumentReviewScreenState extends ConsumerState<AiDocumentReviewScreen>
             ],
           ),
           actions: [
+            if (_pickedFiles.isNotEmpty && _targetRoute == 'purchase_invoice')
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 6),
+                child: FilledButton.tonalIcon(
+                  style: FilledButton.styleFrom(
+                    backgroundColor: _showCoPilot ? const Color(0xFFDBEAFE) : Colors.grey.shade100,
+                    foregroundColor: const Color(0xFF1D4ED8),
+                  ),
+                  icon: const Icon(Icons.auto_awesome, size: 18),
+                  label: Text(_showCoPilot ? 'إخفاء Co-Pilot' : 'فتح دردشة Co-Pilot'),
+                  onPressed: () => setState(() => _showCoPilot = !_showCoPilot),
+                ),
+              ),
             FilledButton.icon(
               icon: const Icon(Icons.add_a_photo_rounded, size: 18),
               label: const Text('رفع صورة / صور للتحليل السريع'),
@@ -696,15 +928,22 @@ class _AiDocumentReviewScreenState extends ConsumerState<AiDocumentReviewScreen>
           children: [
             // التبويب 1: المراجعة والتوجيه
             _analyzing
-                ? const Center(
+                ? Center(
                     child: Column(
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        CircularProgressIndicator(),
-                        SizedBox(height: 14),
-                        Text('جاري ضغط الصورة وتحليلها سريعاً عبر Gemini AI (3.8 / 3.5)...', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15)),
-                        SizedBox(height: 6),
-                        Text('الحد الأقصى للانتظار 30 ثانية — يتم استخراج الأصناف والكشوفات والتواريخ والأرصدة تلقائياً', style: TextStyle(fontSize: 12, color: Colors.blueGrey)),
+                        const CircularProgressIndicator(),
+                        const SizedBox(height: 14),
+                        Text(
+                          _analyzeStepText,
+                          textAlign: TextAlign.center,
+                          style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
+                        ),
+                        const SizedBox(height: 6),
+                        const Text(
+                          'يتم تدوير الورقة تلقائياً وإزالة الظلال ورفع حدة الحروف بالذكاء الاصطناعي ثم قراءة الجداول وتفقيد المبلغ بدقة عالية',
+                          style: TextStyle(fontSize: 12, color: Colors.blueGrey),
+                        ),
                       ],
                     ),
                   )
@@ -741,18 +980,43 @@ class _AiDocumentReviewScreenState extends ConsumerState<AiDocumentReviewScreen>
                               child: Column(
                                 children: [
                                   Padding(
-                                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
                                     child: Row(
                                       children: [
-                                        Text('الصورة ${_activePreviewIndex + 1} من ${_pickedFiles.length}', style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
+                                        Text('الصورة ${_activePreviewIndex + 1}/${_pickedFiles.length}', style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 12)),
+                                        const SizedBox(width: 6),
+                                        SegmentedButton<bool>(
+                                          style: ButtonStyle(
+                                            visualDensity: VisualDensity.compact,
+                                            backgroundColor: WidgetStateProperty.resolveWith((states) {
+                                              if (states.contains(WidgetState.selected)) return const Color(0xFF0D9488);
+                                              return const Color(0xFF1E293B);
+                                            }),
+                                            foregroundColor: WidgetStateProperty.all(Colors.white),
+                                            side: WidgetStateProperty.all(const BorderSide(color: Color(0xFF334155))),
+                                          ),
+                                          segments: const [
+                                            ButtonSegment(value: false, label: Text('📷 الصورة الأصلية', style: TextStyle(fontSize: 11))),
+                                            ButtonSegment(value: true, label: Text('✨ النص الموضّح AI', style: TextStyle(fontSize: 11))),
+                                          ],
+                                          selected: {_showClarifiedTextPanel},
+                                          onSelectionChanged: (s) => setState(() => _showClarifiedTextPanel = s.first),
+                                        ),
                                         const Spacer(),
                                         IconButton(
+                                          tooltip: 'تدوير الصورة 90° وإعادة القراءة بالذكاء الاصطناعي',
+                                          icon: const Icon(Icons.rotate_right_rounded, color: Colors.amberAccent, size: 20),
+                                          onPressed: _analyzing
+                                              ? null
+                                              : () => _analyzeFiles(_pickedFiles, rotationDegrees: (_manualRotation + 90) % 360),
+                                        ),
+                                        IconButton(
                                           tooltip: 'تكبير وطباعة الصورة الأصلية',
-                                          icon: const Icon(Icons.zoom_out_map_rounded, color: Colors.tealAccent),
+                                          icon: const Icon(Icons.zoom_out_map_rounded, color: Colors.tealAccent, size: 20),
                                           onPressed: () => OriginalDocumentViewerDialog.show(
                                             context,
-                                            imagePath: _pickedFiles[_activePreviewIndex].path,
-                                            title: 'معاينة الصورة المرفوعة',
+                                            imagePath: _activeDisplayFile.path,
+                                            title: 'الصورة الأصلية المرفوعة',
                                           ),
                                         ),
                                         if (_pickedFiles.length > 1) ...[
@@ -768,12 +1032,47 @@ class _AiDocumentReviewScreenState extends ConsumerState<AiDocumentReviewScreen>
                                       ],
                                     ),
                                   ),
-                                  Expanded(
-                                    child: InteractiveViewer(
-                                      minScale: 0.5,
-                                      maxScale: 4.0,
-                                      child: Image.file(_pickedFiles[_activePreviewIndex], fit: BoxFit.contain),
+                                  if (_result != null && _result!.doubleChecked)
+                                    Container(
+                                      width: double.infinity,
+                                      margin: const EdgeInsets.fromLTRB(10, 0, 10, 6),
+                                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                                      decoration: BoxDecoration(
+                                        color: const Color(0xFF0F766E).withValues(alpha: 0.3),
+                                        borderRadius: BorderRadius.circular(8),
+                                        border: Border.all(color: const Color(0xFF14B8A6).withValues(alpha: 0.5)),
+                                      ),
+                                      child: const Text(
+                                        '✨ تم توضيح النصوص والتدقيق المزدوج للأرقام وتفقيد المبلغ عبر Gemini 4 Hydrogen ✓',
+                                        style: TextStyle(color: Color(0xFFCCFBF1), fontSize: 11, fontWeight: FontWeight.w600),
+                                      ),
                                     ),
+                                  Expanded(
+                                    child: _showClarifiedTextPanel
+                                        ? Container(
+                                            width: double.infinity,
+                                            margin: const EdgeInsets.fromLTRB(10, 0, 10, 10),
+                                            padding: const EdgeInsets.all(14),
+                                            decoration: BoxDecoration(
+                                              color: Colors.white,
+                                              borderRadius: BorderRadius.circular(10),
+                                            ),
+                                            child: SingleChildScrollView(
+                                              child: SelectableText(
+                                                (_result?.clarifiedTranscript.isNotEmpty == true)
+                                                    ? _result!.clarifiedTranscript
+                                                    : (_result?.rawSummary.isNotEmpty == true
+                                                        ? _result!.rawSummary
+                                                        : 'لا يوجد نص موضّح مستخرج بعد — اضغط رفع صورة للتحليل.'),
+                                                style: const TextStyle(fontSize: 13.5, height: 1.7, color: Color(0xFF0F172A)),
+                                              ),
+                                            ),
+                                          )
+                                        : InteractiveViewer(
+                                            minScale: 0.5,
+                                            maxScale: 5.0,
+                                            child: Image.file(_activeDisplayFile, fit: BoxFit.contain),
+                                          ),
                                   ),
                                 ],
                               ),
@@ -926,6 +1225,17 @@ class _AiDocumentReviewScreenState extends ConsumerState<AiDocumentReviewScreen>
                                             selected: _targetRoute == 'stocktake',
                                             onSelected: (_) => setState(() => _targetRoute = 'stocktake'),
                                           ),
+                                          if (_targetRoute == 'purchase_invoice')
+                                            FilterChip(
+                                              avatar: Icon(
+                                                _payPurchaseCash ? Icons.payments_outlined : Icons.account_balance_wallet_outlined,
+                                                size: 16,
+                                                color: _payPurchaseCash ? Colors.green.shade800 : const Color(0xFF6D28D9),
+                                              ),
+                                              label: Text(_payPurchaseCash ? 'الدفع: نقداً من الصندوق' : 'الدفع: آجل على حساب المورد'),
+                                              selected: _payPurchaseCash,
+                                              onSelected: (v) => setState(() => _payPurchaseCash = v),
+                                            ),
                                           if (_targetRoute == 'supplier_debt' && _statementRows.isNotEmpty)
                                             FilterChip(
                                               label: Text(_importStatementDetailed ? 'استيراد كل حركات الكشف (${_statementRows.length})' : 'حفظ الرصيد النهائي فقط'),
@@ -942,7 +1252,7 @@ class _AiDocumentReviewScreenState extends ConsumerState<AiDocumentReviewScreen>
                                           ),
                                         ],
                                       ),
-                                        if (_result != null && _statementRows.isNotEmpty) ...[
+                                        if (_result != null && (_statementRows.isNotEmpty || _result!.finalBalanceInWords.isNotEmpty)) ...[
                                           const SizedBox(height: 8),
                                           Container(
                                             padding: const EdgeInsets.all(8),
@@ -951,9 +1261,22 @@ class _AiDocumentReviewScreenState extends ConsumerState<AiDocumentReviewScreen>
                                               borderRadius: BorderRadius.circular(8),
                                               border: Border.all(color: _isLiveBalanced ? Colors.green.shade200 : Colors.orange.shade300),
                                             ),
-                                            child: Text(
-                                              'فحص توازن الكشف (مباشر): إجمالي المدين (${_fmt.format(_liveTotalDebit)}) - إجمالي الدائن (${_fmt.format(_liveTotalCredit)}) = ${_fmt.format(_liveNetBalance)} | الرصيد بالكشف: ${_fmt.format(_result!.reportedFinalBalance)} ${_isLiveBalanced ? '✓ متوازن' : '⚠️ يمكنك التعديل أو إضافة سطر ناقص أدناه'}',
-                                              style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
+                                            child: Column(
+                                              crossAxisAlignment: CrossAxisAlignment.start,
+                                              children: [
+                                                if (_statementRows.isNotEmpty)
+                                                  Text(
+                                                    'فحص توازن الكشف (مباشر): إجمالي المدين (${_fmt.format(_liveTotalDebit)}) - إجمالي الدائن (${_fmt.format(_liveTotalCredit)}) = ${_fmt.format(_liveNetBalance)} | الرصيد بالكشف: ${_fmt.format(_result!.reportedFinalBalance)} ${_isLiveBalanced ? '✓ متوازن' : '⚠️ يمكنك التعديل أو إضافة سطر ناقص أدناه'}',
+                                                    style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
+                                                  ),
+                                                if (_result!.finalBalanceInWords.isNotEmpty) ...[
+                                                  const SizedBox(height: 4),
+                                                  Text(
+                                                    '📝 تفقيد المبلغ بالحروف من الورقة: «${_result!.finalBalanceInWords}»',
+                                                    style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.bold, color: Color(0xFF0F766E)),
+                                                  ),
+                                                ],
+                                              ],
                                             ),
                                           ),
                                         ],
@@ -963,7 +1286,7 @@ class _AiDocumentReviewScreenState extends ConsumerState<AiDocumentReviewScreen>
                                 Expanded(
                                   child: SingleChildScrollView(
                                     padding: const EdgeInsets.fromLTRB(12, 0, 0, 12),
-                                    child: (_targetRoute == 'supplier_debt' && _statementRows.isNotEmpty)
+                                    child: ((_targetRoute == 'supplier_debt' || _targetRoute == 'customer_debt') && _statementRows.isNotEmpty)
                                         ? _buildStatementTable()
                                         : _buildPurchaseItemsTable(),
                                   ),
@@ -971,6 +1294,16 @@ class _AiDocumentReviewScreenState extends ConsumerState<AiDocumentReviewScreen>
                               ],
                             ),
                           ),
+                          // لوحة الدردشة التفاعلية المدمجة بجانب الفاتورة (AI Invoice Co-Pilot)
+                          if (_showCoPilot && _targetRoute == 'purchase_invoice')
+                            AiInvoiceCoPilotPanel(
+                              items: _purchaseItems,
+                              reportedInvoiceTotal: _result?.reportedFinalBalance ?? 0.0,
+                              currencyCode: _currency,
+                              invoiceImages: _pickedFiles,
+                              onItemsUpdated: (updated) => setState(() => _purchaseItems = updated),
+                              onClose: () => setState(() => _showCoPilot = false),
+                            ),
                         ],
                       ),
 
@@ -1243,6 +1576,8 @@ class _AiDocumentReviewScreenState extends ConsumerState<AiDocumentReviewScreen>
     final costCtrl = TextEditingController(text: existing != null ? existing.unitCost.toStringAsFixed(2) : '0');
     final discCtrl = TextEditingController(text: existing != null ? existing.discountPct.toStringAsFixed(1) : '0');
     final marginCtrl = TextEditingController(text: existing != null ? existing.profitMarginPct.toStringAsFixed(1) : '20');
+    final stripsCtrl = TextEditingController(text: '${existing?.safeStripsPerPack ?? 1}');
+    final pillsCtrl = TextEditingController(text: '${existing?.safePillsPerStrip ?? 1}');
     final batchCtrl = TextEditingController(text: existing?.batchNo ?? '');
     DateTime expiryDate = DateTime.tryParse(existing?.expiryDate ?? '') ?? DateTime.now().add(const Duration(days: 365));
 
@@ -1319,6 +1654,26 @@ class _AiDocumentReviewScreenState extends ConsumerState<AiDocumentReviewScreen>
                       ],
                     ),
                     const SizedBox(height: 10),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: TextField(
+                            controller: stripsCtrl,
+                            keyboardType: TextInputType.number,
+                            decoration: const InputDecoration(labelText: 'شرائط في الباكت', border: OutlineInputBorder(), isDense: true),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: TextField(
+                            controller: pillsCtrl,
+                            keyboardType: TextInputType.number,
+                            decoration: const InputDecoration(labelText: 'حبات في الشريط', border: OutlineInputBorder(), isDense: true),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 10),
                     InkWell(
                       onTap: () async {
                         final d = await showDatePicker(
@@ -1363,6 +1718,14 @@ class _AiDocumentReviewScreenState extends ConsumerState<AiDocumentReviewScreen>
       final cost = double.tryParse(costCtrl.text.trim()) ?? 0.0;
       final disc = double.tryParse(discCtrl.text.trim()) ?? 0.0;
       final margin = double.tryParse(marginCtrl.text.trim()) ?? 20.0;
+      final strips = (int.tryParse(stripsCtrl.text.trim()) ?? 1).clamp(1, 500);
+      final pills = (int.tryParse(pillsCtrl.text.trim()) ?? 1).clamp(1, 500);
+      final effCost = SmartPricingEngine.calculateEffectiveUnitCostWithBonus(
+        unitCost: cost,
+        paidQty: qty,
+        bonusQty: bonus,
+        discountPct: disc,
+      );
       final item = AiExtractedPurchaseItem(
         name: nameCtrl.text.trim(),
         qty: qty,
@@ -1370,7 +1733,9 @@ class _AiDocumentReviewScreenState extends ConsumerState<AiDocumentReviewScreen>
         unitCost: cost,
         discountPct: disc,
         profitMarginPct: margin,
-        sellingPrice: SmartPricingEngine.calculateSellingPrice(cost: cost, marginPct: margin),
+        sellingPrice: SmartPricingEngine.calculateSellingPrice(cost: effCost > 0 ? effCost : cost, marginPct: margin),
+        stripsPerPack: strips,
+        pillsPerStrip: pills,
         expiryDate: DateFormat('yyyy-MM-dd').format(expiryDate),
         batchNo: batchCtrl.text.trim(),
         section: existing?.section ?? 'أدوية',
@@ -1390,18 +1755,73 @@ class _AiDocumentReviewScreenState extends ConsumerState<AiDocumentReviewScreen>
     costCtrl.dispose();
     discCtrl.dispose();
     marginCtrl.dispose();
+    stripsCtrl.dispose();
+    pillsCtrl.dispose();
     batchCtrl.dispose();
   }
 
   Widget _buildPurchaseItemsTable() {
+    final totalPurchaseCost = _purchaseItems.fold<double>(0.0, (s, i) => s + i.lineTotal);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
+        // شريط أزرار التسعير الفورية بالنسبة (+20% | +25% | +30% | نسبة مخصصة % | تقريب 50)
+        Container(
+          margin: const EdgeInsets.only(bottom: 10),
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+          decoration: BoxDecoration(
+            color: const Color(0xFFF0FDF4),
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(color: const Color(0xFFBBF7D0)),
+          ),
+          child: Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              const Icon(Icons.price_change_outlined, size: 18, color: Color(0xFF15803D)),
+              const Text('تسعير فوري للكل:', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12, color: Color(0xFF166534))),
+              ActionChip(
+                backgroundColor: Colors.white,
+                side: const BorderSide(color: Color(0xFF86EFAC)),
+                label: const Text('+20%', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12)),
+                onPressed: () => _applyMarginToAll(20),
+              ),
+              ActionChip(
+                backgroundColor: Colors.white,
+                side: const BorderSide(color: Color(0xFF86EFAC)),
+                label: const Text('+25%', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12)),
+                onPressed: () => _applyMarginToAll(25),
+              ),
+              ActionChip(
+                backgroundColor: Colors.white,
+                side: const BorderSide(color: Color(0xFF86EFAC)),
+                label: const Text('+30%', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12)),
+                onPressed: () => _applyMarginToAll(30),
+              ),
+              ActionChip(
+                backgroundColor: const Color(0xFFDCFCE7),
+                side: const BorderSide(color: Color(0xFF4ADE80)),
+                label: const Text('نسبة مخصصة %', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12, color: Color(0xFF166534))),
+                onPressed: _showCustomMarginDialog,
+              ),
+              ActionChip(
+                backgroundColor: Colors.white,
+                side: const BorderSide(color: Color(0xFF93C5FD)),
+                label: const Text('تقريب لأقرب 50 ر.ي', style: TextStyle(fontSize: 11.5, color: Color(0xFF1D4ED8))),
+                onPressed: () => _roundAllPrices(50),
+              ),
+            ],
+          ),
+        ),
         Padding(
           padding: const EdgeInsets.only(bottom: 8),
           child: Row(
             children: [
-              Text('الأصناف المستخرجة (${_purchaseItems.length})', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
+              Text(
+                'الأصناف المستخرجة (${_purchaseItems.length}) • الإجمالي: ${_fmt.format(totalPurchaseCost)} $_currency',
+                style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+              ),
               const Spacer(),
               FilledButton.tonalIcon(
                 icon: const Icon(Icons.add_circle_outline, size: 17),
@@ -1421,31 +1841,48 @@ class _AiDocumentReviewScreenState extends ConsumerState<AiDocumentReviewScreen>
             scrollDirection: Axis.horizontal,
             child: DataTable(
               headingRowColor: WidgetStateProperty.all(const Color(0xFFE2E8F0)),
+              columnSpacing: 16,
               columns: const [
+                DataColumn(label: Text('#')),
                 DataColumn(label: Text('الصنف')),
-                DataColumn(label: Text('الكمية')),
-                DataColumn(label: Text('بونص')),
-                DataColumn(label: Text('الشراء')),
+                DataColumn(label: Text('الكمية + بونص')),
+                DataColumn(label: Text('التعبئة')),
+                DataColumn(label: Text('التكلفة')),
                 DataColumn(label: Text('ربح %')),
-                DataColumn(label: Text('البيع التلقائي')),
-                DataColumn(label: Text('الصلاحية')),
+                DataColumn(label: Text('بيع: باكت / شريط / حبة')),
+                DataColumn(label: Text('الصلاحية / التشغيلة')),
                 DataColumn(label: Text('تعديل / حذف')),
               ],
               rows: List.generate(_purchaseItems.length, (i) {
                 final item = _purchaseItems[i];
+                final packLabel = '${item.safeStripsPerPack}×${item.safePillsPerStrip}';
                 return DataRow(cells: [
-                  DataCell(SizedBox(width: 170, child: Text(item.name, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w600)))),
-                  DataCell(Text('${item.qty}')),
-                  DataCell(Text('${item.bonusQty}')),
+                  DataCell(Text('${i + 1}', style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.blueGrey))),
+                  DataCell(SizedBox(width: 155, child: Text(item.name, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w600)))),
+                  DataCell(Text(item.bonusQty > 0 ? '${item.qty} + ${item.bonusQty} بونص' : '${item.qty}')),
+                  DataCell(Text(packLabel, style: const TextStyle(fontSize: 11.5, color: Color(0xFF475569)))),
                   DataCell(Text(_fmt.format(item.unitCost))),
-                  DataCell(Text('${item.profitMarginPct.toStringAsFixed(0)}%')),
-                  DataCell(Text('${_fmt.format(item.sellingPrice)} ر.ي', style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.green))),
-                  DataCell(Text(item.expiryDate.isNotEmpty ? item.expiryDate : '-')),
+                  DataCell(Text('${item.profitMarginPct.toStringAsFixed(0)}%', style: const TextStyle(fontWeight: FontWeight.bold, color: Color(0xFF0284C7)))),
+                  DataCell(
+                    Column(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text('باكت: ${_fmt.format(item.packSellingPrice)}', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12, color: Color(0xFF15803D))),
+                        if (item.safeStripsPerPack > 1 || item.safePillsPerStrip > 1)
+                          Text(
+                            'شريط: ${_fmt.format(item.stripSellingPrice)} | حبة: ${_fmt.format(item.pillSellingPrice)}',
+                            style: const TextStyle(fontSize: 10, color: Color(0xFF475569)),
+                          ),
+                      ],
+                    ),
+                  ),
+                  DataCell(Text('${item.expiryDate.isNotEmpty ? item.expiryDate : '-'}${item.batchNo.isNotEmpty ? ' (${item.batchNo})' : ''}', style: const TextStyle(fontSize: 11.5))),
                   DataCell(Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
                       IconButton(
-                        tooltip: 'تعديل الصنف',
+                        tooltip: 'تعديل الصنف والتعبئة',
                         icon: const Icon(Icons.edit_outlined, color: Color(0xFF0284C7), size: 18),
                         onPressed: () => _editOrAddPurchaseItemDialog(index: i),
                       ),

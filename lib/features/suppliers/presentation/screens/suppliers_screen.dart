@@ -206,9 +206,14 @@ class _SuppliersScreenState extends ConsumerState<SuppliersScreen> {
             child: Row(
               mainAxisAlignment: MainAxisAlignment.center,
               children: [
-                IconButton(
-                  icon: const Icon(Icons.person, color: Colors.purple, size: 20),
-                  tooltip: 'ملف المورد',
+                OutlinedButton.icon(
+                  icon: const Icon(Icons.account_balance_wallet_outlined, size: 16),
+                  label: const Text('الحساب الموحّد', style: TextStyle(fontSize: 12)),
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: const Color(0xFF6D28D9),
+                    side: const BorderSide(color: Color(0xFFDDD6FE)),
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                  ),
                   onPressed: () {
                     Navigator.push(
                       context,
@@ -218,6 +223,7 @@ class _SuppliersScreenState extends ConsumerState<SuppliersScreen> {
                     );
                   },
                 ),
+                const SizedBox(width: 4),
                 IconButton(
                   icon: const Icon(Icons.edit_outlined, color: Colors.blue, size: 20),
                   tooltip: 'تعديل بيانات المورد',

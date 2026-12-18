@@ -11,6 +11,7 @@ import '../widgets/assign_box_barcode_dialog.dart';
 import 'medicine_form_screen.dart';
 import '../../../barcode/presentation/widgets/barcode_widget.dart';
 import '../../../../core/hardware/label_printer_service.dart';
+import '../../../../core/utils/product_catalog_profiles.dart';
 import '../../../../core/utils/unit_converter.dart';
 import '../../../inventory/presentation/widgets/receive_stock_dialog.dart';
 import '../../../settings/presentation/screens/medicine_import_screen.dart';
@@ -403,11 +404,11 @@ class _MedicinesScreenState extends ConsumerState<MedicinesScreen> {
 
     var displayedItems = state.items;
     if (_activeFilter == MedicinesFilter.cosmeticsAndDiapers) {
-      displayedItems = displayedItems.where((m) => m.medicineType == 4 || m.medicineType == 5).toList();
+      displayedItems = displayedItems.where((m) => ProductCatalogProfiles.isCosmeticType(m.medicineType)).toList();
     } else if (_activeFilter == MedicinesFilter.incomplete) {
       displayedItems = displayedItems.where((m) =>
           (m.nameEn == null || m.nameEn!.isEmpty) ||
-          (m.nameScientific == null || m.nameScientific!.isEmpty) ||
+          (!ProductCatalogProfiles.isCosmeticType(m.medicineType) && (m.nameScientific == null || m.nameScientific!.isEmpty)) ||
           (m.companyName == null || m.companyName!.isEmpty) ||
           (m.supplierName == null || m.supplierName!.isEmpty) ||
           m.medicineType == 0).toList();
@@ -473,15 +474,26 @@ class _MedicinesScreenState extends ConsumerState<MedicinesScreen> {
                       ),
                       const SizedBox(width: 12),
                       FilledButton.icon(
-                        icon: const Icon(Icons.add),
-                        label: const Text('إضافة دواء جديد'),
+                        icon: Icon(_activeFilter == MedicinesFilter.cosmeticsAndDiapers ? Icons.spa_rounded : Icons.add),
+                        label: Text(
+                          _activeFilter == MedicinesFilter.cosmeticsAndDiapers
+                              ? 'إضافة صنف تجميل / أطفال / حفاضات'
+                              : 'إضافة دواء جديد',
+                        ),
                         style: FilledButton.styleFrom(
+                          backgroundColor: _activeFilter == MedicinesFilter.cosmeticsAndDiapers
+                              ? const Color(0xFF0F766E)
+                              : null,
                           padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
                           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
                         ),
                         onPressed: () => Navigator.push(
                           context,
-                          MaterialPageRoute(builder: (_) => const MedicineFormScreen()),
+                          MaterialPageRoute(
+                            builder: (_) => MedicineFormScreen(
+                              initialCosmeticMode: _activeFilter == MedicinesFilter.cosmeticsAndDiapers,
+                            ),
+                          ),
                         ).then((_) => ref.read(medicinesNotifierProvider.notifier).loadAll()),
                       ),
                     ],
@@ -584,15 +596,28 @@ class _MedicinesScreenState extends ConsumerState<MedicinesScreen> {
                                 children: [
                                   const Icon(Icons.search_off, size: 64, color: Colors.grey),
                                   const SizedBox(height: 12),
-                                  const Text('لا توجد أدوية مطابقة للبحث', style: TextStyle(fontSize: 16, color: Colors.grey)),
+                                  Text(
+                                    _activeFilter == MedicinesFilter.cosmeticsAndDiapers
+                                        ? 'لا توجد أصناف تجميل أو أطفال أو حفاضات مضافة بعد'
+                                        : 'لا توجد أدوية مطابقة للبحث',
+                                    style: const TextStyle(fontSize: 16, color: Colors.grey),
+                                  ),
                                   const SizedBox(height: 8),
                                   OutlinedButton.icon(
                                     icon: const Icon(Icons.add),
-                                    label: const Text('إضافة هذا الدواء كصنف جديد'),
+                                    label: Text(
+                                      _activeFilter == MedicinesFilter.cosmeticsAndDiapers
+                                          ? 'إضافة صنف تجميل / حفاضات / أطفال جديد'
+                                          : 'إضافة هذا الدواء كصنف جديد',
+                                    ),
                                     onPressed: () => Navigator.push(
                                       context,
-                                      MaterialPageRoute(builder: (_) => const MedicineFormScreen()),
-                                    ),
+                                      MaterialPageRoute(
+                                        builder: (_) => MedicineFormScreen(
+                                          initialCosmeticMode: _activeFilter == MedicinesFilter.cosmeticsAndDiapers,
+                                        ),
+                                      ),
+                                    ).then((_) => ref.read(medicinesNotifierProvider.notifier).loadAll()),
                                   ),
                                 ],
                               ),

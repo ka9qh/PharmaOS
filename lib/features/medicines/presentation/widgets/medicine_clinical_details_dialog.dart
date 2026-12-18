@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import '../../../../core/di/service_locator.dart';
 import '../../../../core/database/app_database.dart';
 import '../../../../core/services/medicine_clinical_helper.dart';
+import '../../../../core/utils/product_catalog_profiles.dart';
 import '../../domain/entities/medicines_entity.dart';
 import '../../domain/repositories/medicines_repository.dart';
 
@@ -216,28 +217,61 @@ class _MedicineClinicalDetailsDialogState extends State<MedicineClinicalDetailsD
 
                           const SizedBox(height: 16),
 
-                          // 2. المادة الفعالة والتركيب
-                          const Text('المادة الفعالة والتركيب العلمي:', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
-                          const SizedBox(height: 6),
-                          Container(
-                            width: double.infinity,
-                            padding: const EdgeInsets.all(12),
-                            decoration: BoxDecoration(
-                              color: Colors.blue.shade50,
-                              borderRadius: BorderRadius.circular(10),
-                              border: Border.all(color: Colors.blue.shade200),
+                          // 2. المادة الفعالة (للأدوية فقط — أما التجميل والأطفال فيعرض نوع الصنف والمرحلة/المقاس)
+                          if (_medicine != null && ProductCatalogProfiles.isCosmeticType(_medicine!.medicineType)) ...[
+                            const Text('مواصفات الصنف (قسم التجميل / الأطفال / العناية):', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
+                            const SizedBox(height: 6),
+                            Container(
+                              width: double.infinity,
+                              padding: const EdgeInsets.all(12),
+                              decoration: BoxDecoration(
+                                color: const Color(0xFFFDF2F8),
+                                borderRadius: BorderRadius.circular(10),
+                                border: Border.all(color: const Color(0xFFF9A8D4)),
+                              ),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    'نوع الصنف: ${_medicine?.reserveField1 ?? "تجميل وعناية"}',
+                                    style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: Color(0xFF9D174D)),
+                                  ),
+                                  if ((_medicine?.reserveField2 ?? '').trim().isNotEmpty)
+                                    Padding(
+                                      padding: const EdgeInsets.only(top: 4),
+                                      child: Text('المرحلة / الوزن / المقاس: ${_medicine!.reserveField2!}', style: const TextStyle(fontSize: 12.5)),
+                                    ),
+                                  if ((_medicine?.reserveField3 ?? '').trim().isNotEmpty)
+                                    Padding(
+                                      padding: const EdgeInsets.only(top: 4),
+                                      child: Text('الماركة / النكهة: ${_medicine!.reserveField3!}', style: const TextStyle(fontSize: 12.5)),
+                                    ),
+                                ],
+                              ),
                             ),
-                            child: Text(
-                              (_medicine?.nameScientific != null && _medicine!.nameScientific!.isNotEmpty)
-                                  ? _medicine!.nameScientific!
-                                  : (_medicine?.nameAr ?? 'تركيبة دوائية علاجية معتمدة'),
-                              style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13, color: Colors.blue.shade900),
+                          ] else ...[
+                            const Text('المادة الفعالة والتركيب العلمي:', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
+                            const SizedBox(height: 6),
+                            Container(
+                              width: double.infinity,
+                              padding: const EdgeInsets.all(12),
+                              decoration: BoxDecoration(
+                                color: Colors.blue.shade50,
+                                borderRadius: BorderRadius.circular(10),
+                                border: Border.all(color: Colors.blue.shade200),
+                              ),
+                              child: Text(
+                                (_medicine?.nameScientific != null && _medicine!.nameScientific!.isNotEmpty)
+                                    ? _medicine!.nameScientific!
+                                    : 'لم يُسجل اسم علمي لهذا الدواء بعد',
+                                style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13, color: Colors.blue.shade900),
+                              ),
                             ),
-                          ),
+                          ],
 
                           const SizedBox(height: 16),
 
-                          // 3. دواعي الاستعمال والوصفات الطبية والجرعات ومأمونية الحمل والقلب
+                          // 3. دواعي الاستعمال والوصفات الطبية والجرعات ومأمونية الحمل والقلب (للأدوية فقط — وبلا وصفات عشوائية!)
                           Builder(
                             builder: (context) {
                               final profile = MedicineClinicalHelper.getFullClinicalProfile(
@@ -246,12 +280,49 @@ class _MedicineClinicalDetailsDialogState extends State<MedicineClinicalDetailsD
                                 categoryName: _medicine?.categoryName,
                                 rawReserve1: _medicine?.reserveField1,
                                 formOrPack: _medicine?.reserveField2,
+                                medicineType: _medicine?.medicineType,
                               );
 
                               final clinicalInfo = profile.prescription;
                               final preg = profile.pregnancy;
                               final cardiac = profile.cardiac;
                               final generalWarns = profile.generalWarnings;
+
+                              // إذا كان الصنف غير دوائي (حفاضات / حليب / تجميل / عطور): لا تُعرض أي وصفات أدوية أو مأمونية حمل وقلب!
+                              if (clinicalInfo.isNonDrugCosmetic) {
+                                if (clinicalInfo.instructions.trim().isEmpty) {
+                                  return const SizedBox.shrink();
+                                }
+                                return Container(
+                                  width: double.infinity,
+                                  padding: const EdgeInsets.all(12),
+                                  decoration: BoxDecoration(
+                                    color: const Color(0xFFF0FDFA),
+                                    borderRadius: BorderRadius.circular(10),
+                                    border: Border.all(color: const Color(0xFF99F6E4)),
+                                  ),
+                                  child: Column(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    children: [
+                                      const Row(
+                                        children: [
+                                          Icon(Icons.spa_outlined, size: 17, color: Color(0xFF0F766E)),
+                                          SizedBox(width: 6),
+                                          Text(
+                                            'إرشادات العناية والاستخدام:',
+                                            style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: Color(0xFF0F766E)),
+                                          ),
+                                        ],
+                                      ),
+                                      const SizedBox(height: 6),
+                                      Text(
+                                        clinicalInfo.instructions,
+                                        style: const TextStyle(fontSize: 12.5, height: 1.45, color: Color(0xFF1E293B)),
+                                      ),
+                                    ],
+                                  ),
+                                );
+                              }
 
                               return Column(
                                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -454,109 +525,129 @@ class _MedicineClinicalDetailsDialogState extends State<MedicineClinicalDetailsD
 
                                   const SizedBox(height: 14),
 
-                                  // دواعي الاستعمال
-                                  const Row(
-                                    children: [
-                                      Icon(Icons.medical_information_outlined, size: 18, color: Colors.amber),
-                                      SizedBox(width: 6),
-                                      Text('دواعي الاستعمال والاستخدامات الطبية المعتمدة:',
-                                          style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
-                                    ],
-                                  ),
-                                  const SizedBox(height: 6),
-                                  Container(
-                                    width: double.infinity,
-                                    padding: const EdgeInsets.all(12),
-                                    decoration: BoxDecoration(
-                                      color: Colors.amber.shade50,
-                                      borderRadius: BorderRadius.circular(10),
-                                      border: Border.all(color: Colors.amber.shade200),
+                                  // دواعي الاستعمال (تُعرض فقط إن كانت مؤكدة سريرياً أو مدخلة يدوياً — لا تخمين عشوائي)
+                                  if (clinicalInfo.indications.trim().isNotEmpty) ...[
+                                    const Row(
+                                      children: [
+                                        Icon(Icons.medical_information_outlined, size: 18, color: Colors.amber),
+                                        SizedBox(width: 6),
+                                        Text('دواعي الاستعمال والوصفة المعتمدة:',
+                                            style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
+                                      ],
                                     ),
-                                    child: Text(
-                                      clinicalInfo.indications,
-                                      style: TextStyle(fontSize: 13, color: Colors.amber.shade900, height: 1.4),
+                                    const SizedBox(height: 6),
+                                    Container(
+                                      width: double.infinity,
+                                      padding: const EdgeInsets.all(12),
+                                      decoration: BoxDecoration(
+                                        color: Colors.amber.shade50,
+                                        borderRadius: BorderRadius.circular(10),
+                                        border: Border.all(color: Colors.amber.shade200),
+                                      ),
+                                      child: Text(
+                                        clinicalInfo.indications,
+                                        style: TextStyle(fontSize: 13, color: Colors.amber.shade900, height: 1.4),
+                                      ),
                                     ),
-                                  ),
+                                    const SizedBox(height: 14),
+                                  ] else ...[
+                                    Container(
+                                      width: double.infinity,
+                                      padding: const EdgeInsets.all(12),
+                                      decoration: BoxDecoration(
+                                        color: const Color(0xFFF8FAFC),
+                                        borderRadius: BorderRadius.circular(10),
+                                        border: Border.all(color: const Color(0xFFCBD5E1)),
+                                      ),
+                                      child: const Text(
+                                        'ℹ️ لم تُسجّل وصفة سريرية مطابقة لهذا الدواء في الدليل المحلي بعد (لا يتم عرض جرعات عشوائية حفاظاً على الدقة الطبية). يمكنك إضافة الوصفة المعتمدة من شاشة تعديل الدواء أو عبر Gemini AI.',
+                                        style: TextStyle(fontSize: 12.5, color: Color(0xFF475569), height: 1.45),
+                                      ),
+                                    ),
+                                    const SizedBox(height: 14),
+                                  ],
 
-                                  const SizedBox(height: 14),
-
-                                  // جرعة البالغين
-                                  Row(
-                                    children: [
-                                      Icon(Icons.person, size: 18, color: Colors.teal.shade700),
-                                      const SizedBox(width: 6),
-                                      Text('الوصفة والجرعة المعتمدة للبالغين (Adult Dosage):',
-                                          style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: Colors.teal.shade900)),
-                                    ],
-                                  ),
-                                  const SizedBox(height: 6),
-                                  Container(
-                                    width: double.infinity,
-                                    padding: const EdgeInsets.all(12),
-                                    decoration: BoxDecoration(
-                                      color: Colors.teal.shade50,
-                                      borderRadius: BorderRadius.circular(10),
-                                      border: Border.all(color: Colors.teal.shade200),
+                                  // جرعة البالغين (تُعرض فقط عند التطابق السريري المؤكد)
+                                  if (clinicalInfo.adultDosage.trim().isNotEmpty) ...[
+                                    Row(
+                                      children: [
+                                        Icon(Icons.person, size: 18, color: Colors.teal.shade700),
+                                        const SizedBox(width: 6),
+                                        Text('الوصفة والجرعة المعتمدة للبالغين (Adult Dosage):',
+                                            style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: Colors.teal.shade900)),
+                                      ],
                                     ),
-                                    child: Text(
-                                      clinicalInfo.adultDosage,
-                                      style: TextStyle(fontSize: 13, color: Colors.teal.shade900, height: 1.4, fontWeight: FontWeight.w500),
+                                    const SizedBox(height: 6),
+                                    Container(
+                                      width: double.infinity,
+                                      padding: const EdgeInsets.all(12),
+                                      decoration: BoxDecoration(
+                                        color: Colors.teal.shade50,
+                                        borderRadius: BorderRadius.circular(10),
+                                        border: Border.all(color: Colors.teal.shade200),
+                                      ),
+                                      child: Text(
+                                        clinicalInfo.adultDosage,
+                                        style: TextStyle(fontSize: 13, color: Colors.teal.shade900, height: 1.4, fontWeight: FontWeight.w500),
+                                      ),
                                     ),
-                                  ),
+                                    const SizedBox(height: 14),
+                                  ],
 
-                                  const SizedBox(height: 14),
-
-                                  // جرعة الأطفال
-                                  Row(
-                                    children: [
-                                      Icon(Icons.child_care, size: 18, color: Colors.blue.shade700),
-                                      const SizedBox(width: 6),
-                                      Text('الوصفة والجرعة المعتمدة للأطفال (Pediatric Dosage):',
-                                          style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: Colors.blue.shade900)),
-                                    ],
-                                  ),
-                                  const SizedBox(height: 6),
-                                  Container(
-                                    width: double.infinity,
-                                    padding: const EdgeInsets.all(12),
-                                    decoration: BoxDecoration(
-                                      color: Colors.blue.shade50,
-                                      borderRadius: BorderRadius.circular(10),
-                                      border: Border.all(color: Colors.blue.shade200),
+                                  // جرعة الأطفال (تُعرض فقط عند التطابق السريري المؤكد)
+                                  if (clinicalInfo.pediatricDosage.trim().isNotEmpty) ...[
+                                    Row(
+                                      children: [
+                                        Icon(Icons.child_care, size: 18, color: Colors.blue.shade700),
+                                        const SizedBox(width: 6),
+                                        Text('الوصفة والجرعة المعتمدة للأطفال (Pediatric Dosage):',
+                                            style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: Colors.blue.shade900)),
+                                      ],
                                     ),
-                                    child: Text(
-                                      clinicalInfo.pediatricDosage,
-                                      style: TextStyle(fontSize: 13, color: Colors.blue.shade900, height: 1.4, fontWeight: FontWeight.w500),
+                                    const SizedBox(height: 6),
+                                    Container(
+                                      width: double.infinity,
+                                      padding: const EdgeInsets.all(12),
+                                      decoration: BoxDecoration(
+                                        color: Colors.blue.shade50,
+                                        borderRadius: BorderRadius.circular(10),
+                                        border: Border.all(color: Colors.blue.shade200),
+                                      ),
+                                      child: Text(
+                                        clinicalInfo.pediatricDosage,
+                                        style: TextStyle(fontSize: 13, color: Colors.blue.shade900, height: 1.4, fontWeight: FontWeight.w500),
+                                      ),
                                     ),
-                                  ),
-
-                                  const SizedBox(height: 14),
+                                    const SizedBox(height: 14),
+                                  ],
 
                                   // طريقة الاستخدام والإرشادات
-                                  Row(
-                                    children: [
-                                      Icon(Icons.health_and_safety_outlined, size: 18, color: Colors.indigo.shade700),
-                                      const SizedBox(width: 6),
-                                      Text('طريقة الاستخدام والإرشادات والتحذيرات:',
-                                          style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: Colors.indigo.shade900)),
-                                    ],
-                                  ),
-                                  const SizedBox(height: 6),
-                                  Container(
-                                    width: double.infinity,
-                                    padding: const EdgeInsets.all(12),
-                                    decoration: BoxDecoration(
-                                      color: Colors.indigo.shade50,
-                                      borderRadius: BorderRadius.circular(10),
-                                      border: Border.all(color: Colors.indigo.shade200),
-                                    ),
-                                    child: Column(
-                                      crossAxisAlignment: CrossAxisAlignment.start,
+                                  if (clinicalInfo.instructions.trim().isNotEmpty || generalWarns.warnings.isNotEmpty) ...[
+                                    Row(
                                       children: [
-                                        Text(
-                                          clinicalInfo.instructions,
-                                          style: TextStyle(fontSize: 13, color: Colors.indigo.shade900, height: 1.4),
-                                        ),
+                                        Icon(Icons.health_and_safety_outlined, size: 18, color: Colors.indigo.shade700),
+                                        const SizedBox(width: 6),
+                                        Text('طريقة الاستخدام والإرشادات والتحذيرات:',
+                                            style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: Colors.indigo.shade900)),
+                                      ],
+                                    ),
+                                    const SizedBox(height: 6),
+                                    Container(
+                                      width: double.infinity,
+                                      padding: const EdgeInsets.all(12),
+                                      decoration: BoxDecoration(
+                                        color: Colors.indigo.shade50,
+                                        borderRadius: BorderRadius.circular(10),
+                                        border: Border.all(color: Colors.indigo.shade200),
+                                      ),
+                                      child: Column(
+                                        crossAxisAlignment: CrossAxisAlignment.start,
+                                        children: [
+                                          if (clinicalInfo.instructions.trim().isNotEmpty)
+                                            Text(
+                                              clinicalInfo.instructions,
+                                              style: TextStyle(fontSize: 13, color: Colors.indigo.shade900, height: 1.4),
+                                            ),
                                         if (generalWarns.warnings.isNotEmpty) ...[
                                           const SizedBox(height: 8),
                                           const Divider(),
@@ -570,9 +661,10 @@ class _MedicineClinicalDetailsDialogState extends State<MedicineClinicalDetailsD
                                             ),
                                           ),
                                         ],
-                                      ],
+                                        ],
+                                      ),
                                     ),
-                                  ),
+                                  ],
                                 ],
                               );
                             },

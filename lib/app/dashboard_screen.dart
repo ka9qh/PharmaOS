@@ -46,7 +46,6 @@ import '../features/suppliers/presentation/screens/medicine_supplier_finder_scre
 import '../features/medicines/presentation/screens/wanted_medicines_screen.dart';
 import '../core/widgets/floating_ai_assistant.dart';
 import '../features/settings/presentation/screens/dashboard_layout_manager_screen.dart';
-import '../features/inventory/presentation/widgets/receive_stock_dialog.dart';
 import '../features/reports/presentation/screens/reports_screen.dart';
 import '../features/hardware/presentation/screens/hardware_management_screen.dart';
 import '../features/doctors/presentation/screens/doctors_screen.dart';
@@ -66,6 +65,8 @@ import '../features/ai_scanner/presentation/screens/ai_document_review_screen.da
 import '../features/messaging/presentation/screens/messaging_center_screen.dart';
 import '../features/reports/presentation/screens/erp_reports_hub_screen.dart';
 import '../features/erp_modules/presentation/screens/erp_advanced_modules_screen.dart';
+import '../features/returns/presentation/screens/returns_screen.dart';
+import '../features/supplier_returns/presentation/screens/supplier_returns_screen.dart';
 
 class DashboardScreen extends ConsumerWidget {
   const DashboardScreen({super.key});
@@ -232,7 +233,76 @@ class DashboardScreen extends ConsumerWidget {
                     ],
                   ),
                 ),
-                const SizedBox(height: 20),
+                const SizedBox(height: 16),
+
+                // ---------------- شريط تنبيه عاجل للأصناف المنتهية وقريبة الانتهاء ----------------
+                if (notificationsState.expiredCount > 0 || notificationsState.expiringSoonCount > 0) ...[
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                    decoration: BoxDecoration(
+                      color: notificationsState.expiredCount > 0
+                          ? const Color(0xFFFEF2F2)
+                          : const Color(0xFFFFFBEB),
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(
+                        color: notificationsState.expiredCount > 0
+                            ? const Color(0xFFFCA5A5)
+                            : const Color(0xFFFCD34D),
+                        width: 1.4,
+                      ),
+                    ),
+                    child: Row(
+                      children: [
+                        Icon(
+                          notificationsState.expiredCount > 0
+                              ? Icons.dangerous_rounded
+                              : Icons.event_busy_rounded,
+                          color: notificationsState.expiredCount > 0
+                              ? const Color(0xFFDC2626)
+                              : const Color(0xFFD97706),
+                          size: 26,
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                notificationsState.expiredCount > 0
+                                    ? '🚨 تنبيه صلاحية عاجل: يوجد ${notificationsState.expiredCount} دفعة منتهية الصلاحية و ${notificationsState.expiringSoonCount} دفعة قريبة الانتهاء!'
+                                    : '⚠️ تنبيه صلاحية مبكر: يوجد ${notificationsState.expiringSoonCount} دفعة تقترب من انتهاء صلاحيتها خلال 90 يوماً.',
+                                style: TextStyle(
+                                  fontWeight: FontWeight.bold,
+                                  fontSize: 13.5,
+                                  color: notificationsState.expiredCount > 0
+                                      ? const Color(0xFF991B1B)
+                                      : const Color(0xFF92400E),
+                                ),
+                              ),
+                              const SizedBox(height: 2),
+                              const Text(
+                                'يمكنك استعراض الدفعات المنتهية وقريبة الانتهاء وعمل إرجاع أو استبدال فوري للمورد بضغطة زر.',
+                                style: TextStyle(fontSize: 12, color: Color(0xFF475569)),
+                              ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        FilledButton.icon(
+                          style: FilledButton.styleFrom(
+                            backgroundColor: notificationsState.expiredCount > 0
+                                ? const Color(0xFFDC2626)
+                                : const Color(0xFFD97706),
+                          ),
+                          icon: const Icon(Icons.assignment_return_rounded, size: 18),
+                          label: const Text('مراجعة والارتجاع للموردين'),
+                          onPressed: () => _navigate(context, const StockAlertsScreen(initialTabIndex: 0)),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+                ],
 
                 // ---------------- بطاقات الإحصائيات السريعة ----------------
                 Row(
@@ -286,89 +356,140 @@ class DashboardScreen extends ConsumerWidget {
                 ),
                 const SizedBox(height: 24),
 
-                // ---------------- الجرد السريع، ضمار المحل، والذكاء الاصطناعي (ERP) ----------------
-                const DashboardSectionHeader(title: 'الجرد السريع، الأرصدة القديمة، الذكاء الاصطناعي، والتقارير المتقدمة (ERP)'),
+                // =========================================================================
+                // إعادة الهيكلة الاحترافية: 7 أقسام رئيسية مرتبة ومفصولة تماماً
+                // =========================================================================
+
+                // ---------------- 1. المبيعات ونقطة البيع ----------------
+                const _StructuredSectionCard(
+                  number: '1',
+                  title: 'المبيعات ونقطة البيع',
+                  subtitle: 'الكاشير السريع، عروض الأسعار، تقفيل الوردية (Z-Report)، والوصفات الطبية',
+                  accentColor: Color(0xFF0D9488),
+                  icon: Icons.point_of_sale_rounded,
+                  children: [],
+                ),
                 Wrap(children: [
                   DashboardNavButton(
-                    icon: Icons.inventory_rounded,
-                    label: 'الجرد الافتتاحي والسنوي السريع',
-                    onTap: () => _navigate(context, const StocktakeScreen()),
+                    icon: Icons.point_of_sale_rounded,
+                    label: 'نقطة البيع السريعة (POS)',
+                    onTap: () => context.go('/pos'),
                   ),
                   DashboardNavButton(
-                    icon: Icons.history_rounded,
-                    label: 'الديون القديمة والأرصدة الافتتاحية',
-                    onTap: () => _navigate(context, const LegacyBalancesScreen()),
+                    icon: Icons.request_quote_outlined,
+                    label: 'عروض الأسعار',
+                    onTap: () => _navigate(context, const ErpAdvancedModulesScreen(initialTabIndex: 3)),
                   ),
                   DashboardNavButton(
-                    icon: Icons.account_balance_rounded,
-                    label: 'مطابقة الجرد وضمار المحل',
-                    onTap: () => _navigate(context, const CapitalReconciliationScreen()),
+                    icon: Icons.lock_clock_outlined,
+                    label: 'تقفيل الوردية (Z-Report)',
+                    onTap: () => _navigate(context, const DailyClosingScreen()),
                   ),
                   DashboardNavButton(
-                    icon: Icons.document_scanner_rounded,
-                    label: 'قارئ الفواتير والكشوفات (AI)',
-                    onTap: () => _navigate(context, const AiDocumentReviewScreen()),
+                    icon: Icons.receipt_long,
+                    label: 'الوصفات الطبية',
+                    onTap: () => _navigate(context, const PrescriptionsScreen()),
                   ),
                   DashboardNavButton(
-                    icon: Icons.assessment_rounded,
-                    label: 'حزمة التقارير الشاملة (ERP)',
-                    onTap: () => _navigate(context, const ErpReportsHubScreen()),
+                    icon: Icons.medical_services_outlined,
+                    label: 'أطباء وعيادات',
+                    onTap: () => _navigate(context, const DoctorsScreen()),
                   ),
                   DashboardNavButton(
-                    icon: Icons.currency_exchange_rounded,
-                    label: 'أسعار الصرف وتعدد العملات',
-                    onTap: () => _navigate(context, const ExchangeRatesScreen()),
-                  ),
-                  DashboardNavButton(
-                    icon: Icons.chat_rounded,
-                    label: 'مركز الرسائل وتذكير التحصيل',
-                    onTap: () => _navigate(context, const MessagingCenterScreen()),
-                  ),
-                  DashboardNavButton(
-                    icon: Icons.warehouse_rounded,
-                    label: 'المستودعات والأصول والشيكات والعروض',
-                    onTap: () => _navigate(context, const ErpAdvancedModulesScreen()),
+                    icon: Icons.wifi_channel_rounded,
+                    label: 'غرفة الروشتات والاستشارات',
+                    onTap: () => TeleConsultationDialog.show(context),
                   ),
                 ]),
                 const SizedBox(height: 16),
 
-                // ---------------- أقسام النظام المصنفة ----------------
-                const DashboardSectionHeader(title: 'دليل الأدوية، المخزون، والشركات'),
+                // ---------------- 2. قسم الفواتير الشامل ----------------
+                const _StructuredSectionCard(
+                  number: '2',
+                  title: 'قسم الفواتير الشامل',
+                  subtitle: 'المبيعات، المشتريات، مرتجعات المبيعات والموردين، الاستيراد بالـ AI، والأرشفة الإلكترونية',
+                  accentColor: Color(0xFF2563EB),
+                  icon: Icons.receipt_long_rounded,
+                  children: [],
+                ),
                 Wrap(children: [
                   DashboardNavButton(
-                    icon: Icons.medication_outlined,
-                    label: 'قائمة الأدوية الشاملة',
-                    onTap: () => _navigate(context, const MedicinesScreen()),
+                    icon: Icons.receipt_long_outlined,
+                    label: 'جميع الفواتير الشاملة',
+                    onTap: () => _navigate(context, const InvoicesScreen(initialTabIndex: 0)),
                   ),
                   DashboardNavButton(
-                    icon: Icons.inventory_2_outlined,
-                    label: 'مخزون الصيدلية المتوفر',
-                    onTap: () => _navigate(context, const InventoryScreen()),
+                    icon: Icons.sell_outlined,
+                    label: 'فواتير المبيعات',
+                    onTap: () => _navigate(context, const InvoicesScreen(initialTabIndex: 1)),
                   ),
                   DashboardNavButton(
-                    icon: Icons.fact_check_outlined,
-                    label: 'التسوية الجردية',
-                    onTap: () => _navigate(context, const InventoryReconciliationScreen()),
+                    icon: Icons.shopping_cart_checkout,
+                    label: 'فواتير المشتريات والتوريد',
+                    onTap: () => _navigate(context, const PurchasesScreen()),
                   ),
                   DashboardNavButton(
-                    icon: Icons.face_retouching_natural,
-                    label: 'تجميل وحفاضات',
-                    onTap: () => _navigate(context, const MedicinesScreen(filter: MedicinesFilter.cosmeticsAndDiapers)),
+                    icon: Icons.assignment_return_outlined,
+                    label: 'مرتجعات المبيعات',
+                    onTap: () => _navigate(context, const ReturnsScreen()),
                   ),
                   DashboardNavButton(
-                    icon: Icons.warning_amber_rounded,
-                    label: 'نواقص الأدوية',
-                    onTap: () => _navigate(context, const MedicinesScreen(filter: MedicinesFilter.incomplete)),
+                    icon: Icons.keyboard_return_rounded,
+                    label: 'مرتجعات الموردين',
+                    onTap: () => _navigate(context, const SupplierReturnsScreen()),
                   ),
                   DashboardNavButton(
-                    icon: Icons.add_alert_outlined,
-                    label: 'النواقص وطلبات العملاء',
-                    onTap: () => _navigate(context, const WantedMedicinesScreen()),
+                    icon: Icons.document_scanner_rounded,
+                    label: 'الاستيراد الذكي للفواتير (AI)',
+                    onTap: () => _navigate(context, const AiDocumentReviewScreen(initialTabIndex: 0)),
                   ),
                   DashboardNavButton(
-                    icon: Icons.category_outlined,
-                    label: 'التصنيفات الدوائية',
-                    onTap: () => _navigate(context, const CategoriesScreen()),
+                    icon: Icons.folder_copy_outlined,
+                    label: 'الأرشفة الإلكترونية للوثائق',
+                    onTap: () => _navigate(context, const AiDocumentReviewScreen(initialTabIndex: 1)),
+                  ),
+                ]),
+                const SizedBox(height: 16),
+
+                // ---------------- 3. قسم الموردين والشركات (مستقل 100%) ----------------
+                const _StructuredSectionCard(
+                  number: '3',
+                  title: 'قسم الموردين والشركات',
+                  subtitle: 'دليل الموردين بصفحة حساب موحّدة لكل مورد (ديون قديمة + مشتريات + مرتجعات + سداد)',
+                  accentColor: Color(0xFF7C3AED),
+                  icon: Icons.local_shipping_rounded,
+                  children: [],
+                ),
+                Wrap(children: [
+                  DashboardNavButton(
+                    icon: Icons.local_shipping_outlined,
+                    label: 'دليل الموردين والحسابات الموحّدة',
+                    onTap: () => _navigate(context, const SuppliersScreen()),
+                  ),
+                  DashboardNavButton(
+                    icon: Icons.handshake_outlined,
+                    label: 'الموردون المتعامل معهم',
+                    onTap: () => _navigate(context, const ActiveSuppliersScreen()),
+                  ),
+                  DashboardNavButton(
+                    icon: Icons.history_rounded,
+                    label: 'ديون الموردين القديمة والأرصدة',
+                    onTap: () => _navigate(context, const LegacyBalancesScreen(initialTabIndex: 1)),
+                  ),
+                  DashboardNavButton(
+                    icon: Icons.money_off_csred_outlined,
+                    label: 'ديون الصيدلية للموردين',
+                    onTap: () => _navigate(context, const PharmacyDebtsScreen()),
+                  ),
+                  DashboardNavButton(
+                    icon: Icons.payment_outlined,
+                    label: 'سندات سداد الموردين',
+                    onTap: () => _navigate(context, const VendorPaymentsScreen()),
+                  ),
+                  DashboardNavButton(
+                    icon: Icons.person_search_outlined,
+                    label: 'البحث عن مورد الدواء',
+                    onTap: () => _navigate(context, const MedicineSupplierFinderScreen()),
                   ),
                   DashboardNavButton(
                     icon: Icons.business_center_outlined,
@@ -377,106 +498,146 @@ class DashboardScreen extends ConsumerWidget {
                   ),
                   DashboardNavButton(
                     icon: Icons.factory_outlined,
-                    label: 'دليل الشركات العام',
+                    label: 'دليل الشركات المصنّعة',
                     onTap: () => _navigate(context, const CompaniesScreen()),
                   ),
                 ]),
                 const SizedBox(height: 16),
 
-                // ---------------- أقسام الإدارة الطبية والربط السحابي ----------------
-                const DashboardSectionHeader(title: 'الربط السحابي، تطبيق المدير، وغرفة الروشتات (Tele-Pharmacy)'),
+                // ---------------- 4. قسم العملاء (مستقل 100%) ----------------
+                const _StructuredSectionCard(
+                  number: '4',
+                  title: 'قسم العملاء والتحصيل',
+                  subtitle: 'دليل العملاء بصفحة حساب موحّدة لكل عميل + الديون القديمة + تذكير التحصيل التلقائي',
+                  accentColor: Color(0xFF059669),
+                  icon: Icons.people_alt_rounded,
+                  children: [],
+                ),
                 Wrap(children: [
                   DashboardNavButton(
-                    icon: Icons.wifi_channel_rounded,
-                    label: 'غرفة الروشتات والاستشارات',
-                    onTap: () => TeleConsultationDialog.show(context),
+                    icon: Icons.people_outline,
+                    label: 'دليل العملاء والحسابات الموحّدة',
+                    onTap: () => _navigate(context, const CustomersScreen()),
                   ),
                   DashboardNavButton(
-                    icon: Icons.phone_android_rounded,
-                    label: 'بوابة وتطبيق المدير السحابي',
-                    onTap: () => _navigate(context, const OwnerPortalScreen()),
+                    icon: Icons.history_toggle_off_rounded,
+                    label: 'ديون العملاء القديمة والأرصدة',
+                    onTap: () => _navigate(context, const LegacyBalancesScreen(initialTabIndex: 0)),
                   ),
                   DashboardNavButton(
-                    icon: Icons.receipt_long,
-                    label: 'الوصفات الطبية (Prescriptions)',
-                    onTap: () => _navigate(context, const PrescriptionsScreen()),
-                  ),
-                  DashboardNavButton(
-                    icon: Icons.medical_services,
-                    label: 'أطباء وعيادات',
-                    onTap: () => _navigate(context, const DoctorsScreen()),
+                    icon: Icons.chat_rounded,
+                    label: 'مركز الرسائل وتذكير التحصيل',
+                    onTap: () => _navigate(context, const MessagingCenterScreen()),
                   ),
                 ]),
                 const SizedBox(height: 16),
 
-                const DashboardSectionHeader(title: 'المشتريات والموردون وديون الصيدلية'),
+                // ---------------- 5. المخزون والجرد والمستودعات ----------------
+                const _StructuredSectionCard(
+                  number: '5',
+                  title: 'المخزون والجرد والمستودعات',
+                  subtitle: 'دليل الأدوية والتعبئة، الجرد السريع/السنوي، التسوية المخزنية المستقلة، المستودعات، والنواقص',
+                  accentColor: Color(0xFFD97706),
+                  icon: Icons.inventory_2_rounded,
+                  children: [],
+                ),
                 Wrap(children: [
                   DashboardNavButton(
-                    icon: Icons.person_search_outlined,
-                    label: 'البحث عن مورد الدواء',
-                    onTap: () => _navigate(context, const MedicineSupplierFinderScreen()),
+                    icon: Icons.medication_outlined,
+                    label: 'دليل الأدوية والتعبئة الشامل',
+                    onTap: () => _navigate(context, const MedicinesScreen()),
                   ),
                   DashboardNavButton(
-                    icon: Icons.handshake_outlined,
-                    label: 'الموردون المتعامل معهم',
-                    onTap: () => _navigate(context, const ActiveSuppliersScreen()),
+                    icon: Icons.inventory_2_outlined,
+                    label: 'مخزون الصيدلية المتوفر',
+                    onTap: () => _navigate(context, const InventoryScreen()),
                   ),
                   DashboardNavButton(
-                    icon: Icons.local_shipping_outlined,
-                    label: 'دليل الموردين العام',
-                    onTap: () => _navigate(context, const SuppliersScreen()),
+                    icon: Icons.inventory_rounded,
+                    label: 'الجرد الافتتاحي والسنوي السريع',
+                    onTap: () => _navigate(context, const StocktakeScreen()),
                   ),
                   DashboardNavButton(
-                    icon: Icons.shopping_cart_checkout,
-                    label: 'فواتير المشتريات والتوريد',
-                    onTap: () => _navigate(context, const PurchasesScreen()),
+                    icon: Icons.fact_check_outlined,
+                    label: 'التسوية المخزنية (مستقلة)',
+                    onTap: () => _navigate(context, const InventoryReconciliationScreen()),
                   ),
                   DashboardNavButton(
-                    icon: Icons.money_off_csred_outlined,
-                    label: 'ديون الصيدلية (المحاسب الذكي)',
-                    onTap: () => _navigate(context, const PharmacyDebtsScreen()),
+                    icon: Icons.warehouse_rounded,
+                    label: 'المستودعات والتحويلات المخزنية',
+                    onTap: () => _navigate(context, const ErpAdvancedModulesScreen(initialTabIndex: 0)),
                   ),
                   DashboardNavButton(
-                    icon: Icons.payment_outlined,
-                    label: 'سداد دفعات الموردين',
-                    onTap: () => _navigate(context, const VendorPaymentsScreen()),
+                    icon: Icons.notifications_active_outlined,
+                    label: 'النواقص وقريب الانتهاء',
+                    onTap: () => _navigate(context, const StockAlertsScreen()),
+                  ),
+                  DashboardNavButton(
+                    icon: Icons.warning_amber_rounded,
+                    label: 'أصناف ناقصة البيانات',
+                    onTap: () => _navigate(context, const MedicinesScreen(filter: MedicinesFilter.incomplete)),
+                  ),
+                  DashboardNavButton(
+                    icon: Icons.add_alert_outlined,
+                    label: 'النواقص وطلبات العملاء',
+                    onTap: () => _navigate(context, const WantedMedicinesScreen()),
+                  ),
+                  DashboardNavButton(
+                    icon: Icons.face_retouching_natural,
+                    label: 'تجميل وحفاضات',
+                    onTap: () => _navigate(context, const MedicinesScreen(filter: MedicinesFilter.cosmeticsAndDiapers)),
+                  ),
+                  DashboardNavButton(
+                    icon: Icons.category_outlined,
+                    label: 'التصنيفات الدوائية',
+                    onTap: () => _navigate(context, const CategoriesScreen()),
                   ),
                 ]),
+                const SizedBox(height: 16),
 
-                const DashboardSectionHeader(title: 'المالية، المصاريف، وإغلاق اليومية'),
+                // ---------------- 6. المالية والتقارير ----------------
+                const _StructuredSectionCard(
+                  number: '6',
+                  title: 'المالية والتقارير الشاملة',
+                  subtitle: 'الصندوق والمصاريف، مطابقة ضمار المحل، الأصول والشيكات، أسعار الصرف، ومركز التقارير',
+                  accentColor: Color(0xFF0284C7),
+                  icon: Icons.account_balance_rounded,
+                  children: [],
+                ),
                 Wrap(children: [
                   DashboardNavButton(
-                    icon: Icons.receipt_long_outlined,
-                    label: 'الفواتير الشاملة',
-                    onTap: () => _navigate(context, const InvoicesScreen()),
-                  ),
-                  DashboardNavButton(
-                    icon: Icons.people_outline,
-                    label: 'سجل العملاء والديون',
-                    onTap: () => _navigate(context, const CustomersScreen()),
-                  ),
-                  DashboardNavButton(
                     icon: Icons.money_off_outlined,
-                    label: 'مصاريف الصيدلية',
+                    label: 'الصندوق ومصاريف الصيدلية',
                     onTap: () => _navigate(context, const ExpensesScreen()),
                   ),
                   DashboardNavButton(
-                    icon: Icons.lock_clock_outlined,
-                    label: 'إغلاق اليومية والنوبات',
-                    onTap: () => _navigate(context, const DailyClosingScreen()),
+                    icon: Icons.account_balance_rounded,
+                    label: 'مطابقة الجرد وضمار المحل',
+                    onTap: () => _navigate(context, const CapitalReconciliationScreen()),
                   ),
                   DashboardNavButton(
-                    icon: Icons.badge_outlined,
-                    label: 'كادر العمل والرواتب',
-                    onTap: () => _navigate(context, const WorkersScreen()),
+                    icon: Icons.domain_rounded,
+                    label: 'الأصول الثابتة',
+                    onTap: () => _navigate(context, const ErpAdvancedModulesScreen(initialTabIndex: 1)),
                   ),
-                ]),
-
-                const DashboardSectionHeader(title: 'التقارير، التنبيهات، والذكاء الاصطناعي'),
-                Wrap(children: [
+                  DashboardNavButton(
+                    icon: Icons.payments_outlined,
+                    label: 'الشيكات وتقارير الشيكات',
+                    onTap: () => _navigate(context, const ErpAdvancedModulesScreen(initialTabIndex: 2)),
+                  ),
+                  DashboardNavButton(
+                    icon: Icons.currency_exchange_rounded,
+                    label: 'أسعار الصرف وتعدد العملات',
+                    onTap: () => _navigate(context, const ExchangeRatesScreen()),
+                  ),
+                  DashboardNavButton(
+                    icon: Icons.assessment_rounded,
+                    label: 'مركز التقارير الشامل (ERP)',
+                    onTap: () => _navigate(context, const ErpReportsHubScreen()),
+                  ),
                   DashboardNavButton(
                     icon: Icons.analytics_outlined,
-                    label: 'التقارير الشاملة والأرباح',
+                    label: 'التقارير والأرباح السريعة',
                     onTap: () => _navigate(context, const ReportsScreen()),
                   ),
                   DashboardNavButton(
@@ -485,34 +646,33 @@ class DashboardScreen extends ConsumerWidget {
                     onTap: () => _navigate(context, const AnalyticsScreen()),
                   ),
                   DashboardNavButton(
-                    icon: Icons.auto_awesome,
-                    label: 'المساعد الصيدلاني الذكي (AI)',
-                    onTap: () => FloatingAiDialog.show(context),
+                    icon: Icons.badge_outlined,
+                    label: 'كادر العمل والرواتب',
+                    onTap: () => _navigate(context, const WorkersScreen()),
                   ),
                   DashboardNavButton(
-                    icon: Icons.notifications_active_outlined,
-                    label: 'تنبيهات الصلاحية والنواقص',
-                    onTap: () => _navigate(context, const StockAlertsScreen()),
+                    icon: Icons.account_tree_outlined,
+                    label: 'شجرة الحسابات (GL)',
+                    onTap: () => context.push('/accounting/chart'),
                   ),
                   DashboardNavButton(
-                    icon: Icons.history_edu_outlined,
-                    label: 'سجل العمليات والرقابة',
-                    onTap: () => _navigate(context, const AuditLogsScreen()),
+                    icon: Icons.menu_book_outlined,
+                    label: 'دفتر القيود اليومية',
+                    onTap: () => context.push('/accounting/journals'),
                   ),
                 ]),
+                const SizedBox(height: 16),
 
-                const DashboardSectionHeader(title: 'الإعدادات، الأمان، وإدارة النظام'),
+                // ---------------- 7. الإدارة والإعدادات ----------------
+                const _StructuredSectionCard(
+                  number: '7',
+                  title: 'الإدارة والإعدادات والأمان',
+                  subtitle: 'المستخدمين والصلاحيات، بيانات دخول المدير، النسخ الاحتياطي، تطبيق المدير، وGemini API',
+                  accentColor: Color(0xFF475569),
+                  icon: Icons.admin_panel_settings_rounded,
+                  children: [],
+                ),
                 Wrap(children: [
-                  DashboardNavButton(
-                    icon: Icons.dashboard_customize_outlined,
-                    label: 'لوحة التحكم وتخصيص الأقسام',
-                    onTap: () => _navigate(context, const DashboardLayoutManagerScreen()),
-                  ),
-                  DashboardNavButton(
-                    icon: Icons.settings_outlined,
-                    label: 'إعدادات الصيدلية',
-                    onTap: () => _navigate(context, const SettingsScreen()),
-                  ),
                   DashboardNavButton(
                     icon: Icons.manage_accounts_outlined,
                     label: 'المستخدمون والصلاحيات',
@@ -524,14 +684,39 @@ class DashboardScreen extends ConsumerWidget {
                     onTap: () => _navigate(context, const PermissionsScreen()),
                   ),
                   DashboardNavButton(
+                    icon: Icons.settings_outlined,
+                    label: 'إعدادات النظام وبيانات المدير وAI',
+                    onTap: () => _navigate(context, const SettingsScreen()),
+                  ),
+                  DashboardNavButton(
+                    icon: Icons.cloud_sync_outlined,
+                    label: 'النسخ الاحتياطي والاستعادة',
+                    onTap: () => _navigate(context, const BackupScreen()),
+                  ),
+                  DashboardNavButton(
+                    icon: Icons.phone_android_rounded,
+                    label: 'بوابة وتطبيق المدير السحابي',
+                    onTap: () => _navigate(context, const OwnerPortalScreen()),
+                  ),
+                  DashboardNavButton(
                     icon: Icons.print_outlined,
                     label: 'الطابعات والأجهزة والباركود',
                     onTap: () => _navigate(context, const HardwareManagementScreen()),
                   ),
                   DashboardNavButton(
-                    icon: Icons.cloud_sync_outlined,
-                    label: 'النسخ الاحتياطي والحماية',
-                    onTap: () => _navigate(context, const BackupScreen()),
+                    icon: Icons.history_edu_outlined,
+                    label: 'سجل العمليات والرقابة',
+                    onTap: () => _navigate(context, const AuditLogsScreen()),
+                  ),
+                  DashboardNavButton(
+                    icon: Icons.dashboard_customize_outlined,
+                    label: 'تخصيص لوحة التحكم',
+                    onTap: () => _navigate(context, const DashboardLayoutManagerScreen()),
+                  ),
+                  DashboardNavButton(
+                    icon: Icons.auto_awesome,
+                    label: 'المستشار الصيدلاني الذكي (AI)',
+                    onTap: () => FloatingAiDialog.show(context),
                   ),
                 ]),
                 const SizedBox(height: 24),
@@ -586,6 +771,88 @@ class DashboardScreen extends ConsumerWidget {
       );
   }
 }
+class _StructuredSectionCard extends StatelessWidget {
+  final String number;
+  final String title;
+  final String subtitle;
+  final Color accentColor;
+  final IconData icon;
+  final List<Widget> children;
+
+  const _StructuredSectionCard({
+    required this.number,
+    required this.title,
+    required this.subtitle,
+    required this.accentColor,
+    required this.icon,
+    required this.children,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      margin: const EdgeInsets.only(top: 6, bottom: 10),
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(12),
+        border: Border(
+          right: BorderSide(color: accentColor, width: 4),
+          top: const BorderSide(color: Color(0xFFE2E8F0)),
+          left: const BorderSide(color: Color(0xFFE2E8F0)),
+          bottom: const BorderSide(color: Color(0xFFE2E8F0)),
+        ),
+      ),
+      child: Row(
+        children: [
+          Container(
+            width: 34,
+            height: 34,
+            decoration: BoxDecoration(
+              color: accentColor.withOpacity(0.12),
+              borderRadius: BorderRadius.circular(10),
+            ),
+            child: Icon(icon, color: accentColor, size: 20),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                      decoration: BoxDecoration(
+                        color: accentColor,
+                        borderRadius: BorderRadius.circular(6),
+                      ),
+                      child: Text(
+                        'القسم $number',
+                        style: const TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.bold),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Text(
+                      title,
+                      style: const TextStyle(fontSize: 15, fontWeight: FontWeight.bold, color: Color(0xFF0F172A)),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  subtitle,
+                  style: const TextStyle(fontSize: 11.5, color: Color(0xFF64748B)),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
 class _CashAndOwnerCapitalRow extends StatelessWidget {
   final VoidCallback onOpenCash;
   final VoidCallback onOpenCapital;

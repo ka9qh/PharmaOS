@@ -28,7 +28,7 @@ class UsersRepositoryImpl implements UsersRepository {
   }) async {
     final exists = await dataSource.usernameExists(username.trim());
     if (exists) {
-      throw AppException('ط§ط³ظ… ط§ظ„ظ…ط³طھط®ط¯ظ… "$username" ظ…ط³طھط®ط¯ظ… ط¨ط§ظ„ظپط¹ظ„ - ط§ط®طھط± ط§ط³ظ…ظ‹ط§ ط¢ط®ط±');
+      throw AppException('اسم المستخدم "$username" مستخدم بالفعل - اختر اسماً آخر');
     }
 
     final row = await dataSource.createUser(
@@ -66,5 +66,98 @@ class UsersRepositoryImpl implements UsersRepository {
       tableName: 'users',
       recordId: userId.toString(),
     );
+  }
+
+  @override
+  Future<void> adminChangeUserPassword({
+    required int actingUserId,
+    required int targetUserId,
+    required String newPassword,
+  }) async {
+    final actor = await dataSource.getUserById(actingUserId);
+    if (actor == null || !actor.isActive || !RoleGuard.isAdminRoleName(actor.role)) {
+      throw AppException('مرفوض أمنياً: تغيير كلمات مرور المستخدمين متاح للمدير فقط.');
+    }
+
+    final cleanPass = newPassword.trim();
+    if (cleanPass.length < 4) {
+      throw AppException('كلمة المرور الجديدة يجب أن تكون 4 أحرف على الأقل.');
+    }
+
+    final target = await dataSource.getUserById(targetUserId);
+    if (target == null) {
+      throw AppException('المستخدم المطلوب غير موجود في النظام.');
+    }
+
+    await dataSource.resetPassword(targetUserId, PasswordHasher.hash(cleanPass));
+
+    // توثيق أمني في audit_log بدون أي كلمة مرور صريحة نهائياً
+    await auditLogger.log(
+      actionType: 'USER_PASSWORD_CHANGED',
+      tableName: 'users',
+      recordId: targetUserId.toString(),
+      userId: actor.id,
+      newValue: '{"targetUsername":"${target.username}","changedByAdmin":"${actor.username}","passwordChanged":true}',
+    );
+  }
+
+  @override
+  Future<UserAccountEntity> updateOwnAdminCredentials({
+    required int actingUserId,
+    required String currentPassword,
+    String? newUsername,
+    String? newPassword,
+  }) async {
+    final actor = await dataSource.getUserById(actingUserId);
+    if (actor == null || !actor.isActive || !RoleGuard.isAdminRoleName(actor.role)) {
+      throw AppException('مرفوض أمنياً: تعديل بيانات دخول المدير متاح للمدير فقط.');
+    }
+
+    if (currentPassword.isEmpty || !PasswordHasher.verify(currentPassword, actor.passwordHash)) {
+      throw AppException('كلمة المرور الحالية غير صحيحة.');
+    }
+
+    final trimmedUser = newUsername?.trim();
+    final trimmedPass = newPassword?.trim();
+
+    final usernameChanged = trimmedUser != null && trimmedUser.isNotEmpty && trimmedUser != actor.username;
+    final passwordChanged = trimmedPass != null && trimmedPass.isNotEmpty;
+
+    if (trimmedUser != null && trimmedUser.isEmpty) {
+      throw AppException('اسم المستخدم لا يمكن أن يكون فارغاً.');
+    }
+    if (!usernameChanged && !passwordChanged) {
+      throw AppException('لم يتم إجراء أي تغيير — أدخل اسم مستخدم جديد أو كلمة مرور جديدة.');
+    }
+    if (usernameChanged) {
+      if (trimmedUser.length < 3) {
+        throw AppException('اسم المستخدم يجب أن يكون 3 أحرف على الأقل.');
+      }
+      final dup = await dataSource.usernameExistsExcluding(trimmedUser, actingUserId);
+      if (dup) {
+        throw AppException('اسم المستخدم "$trimmedUser" مستخدم بالفعل لحساب آخر — اختر اسماً آخر.');
+      }
+    }
+    if (passwordChanged && trimmedPass.length < 4) {
+      throw AppException('كلمة المرور الجديدة يجب أن تكون 4 أحرف على الأقل.');
+    }
+
+    final updatedRow = await dataSource.updateCredentials(
+      userId: actingUserId,
+      newUsername: usernameChanged ? trimmedUser : null,
+      newPasswordHash: passwordChanged ? PasswordHasher.hash(trimmedPass) : null,
+    );
+
+    // توثيق أمني في audit_log بدون أي كلمة مرور كنص صريح
+    await auditLogger.log(
+      actionType: 'ADMIN_CREDENTIALS_UPDATED',
+      tableName: 'users',
+      recordId: actor.id.toString(),
+      userId: actor.id,
+      oldValue: '{"username":"${actor.username}"}',
+      newValue: '{"username":"${updatedRow.username}","usernameChanged":$usernameChanged,"passwordChanged":$passwordChanged}',
+    );
+
+    return updatedRow.toAccountEntity();
   }
 }

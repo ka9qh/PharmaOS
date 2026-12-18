@@ -4,6 +4,7 @@
 import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import '../../app/app_route_registry.dart';
 
 enum AiActionType {
   addToCart,
@@ -195,23 +196,49 @@ class AiChatHistoryService {
   }
 
   /// تحليل رد الذكاء الاصطناعي واستخراج علامات الأوامر الذكية
-  /// مثل: [ACTION:ADD_TO_CART|id=12|name=بنادول|qty=2|price=1200]
-  /// ومثل: [ACTION:NAVIGATE|screen=pos|title=شاشة المبيعات]
-  /// ومثل: [ACTION:CREATE_PURCHASE_ORDER|title=تجهيز طلبية النواقص]
+  /// يدعم الصيغتين:
+  /// - [ACTION:ADD_TO_CART|id=12|name=بنادول|qty=2|price=1200]
+  /// - [ACTION:NAVIGATE|screen=supplier_returns|title=فتح مرتجعات الموردين ↗]
+  /// - [ACTION:NAVIGATE:supplier_returns:مرتجعات الموردين]
+  /// - [ACTION:CREATE_PURCHASE_ORDER|title=تجهيز طلبية النواقص]
   static List<AiAction> parseActions(String text) {
     final actions = <AiAction>[];
-    final regex = RegExp(r'\[ACTION:([^\|\]]+)(?:\|([^\]]+))?\]');
+    final regex = RegExp(r'\[ACTION:([^\]]+)\]');
     final matches = regex.allMatches(text);
 
     for (final match in matches) {
-      final actionTypeStr = match.group(1)?.trim().toUpperCase() ?? '';
-      final paramsStr = match.group(2) ?? '';
+      final body = match.group(1)?.trim() ?? '';
+      if (body.isEmpty) continue;
+
+      // دعم الصيغة المختصرة: NAVIGATE:route_key:اسم الشاشة
+      if (body.toUpperCase().startsWith('NAVIGATE:') && !body.contains('|')) {
+        final colonParts = body.split(':');
+        final rawKey = colonParts.length > 1 ? colonParts[1].trim() : 'pos';
+        final rawTitle = colonParts.length > 2 ? colonParts.sublist(2).join(':').trim() : '';
+        final resolved = AppRouteRegistry.resolve(rawKey);
+        final displayName = rawTitle.isNotEmpty ? rawTitle : (resolved?.titleAr ?? 'الشاشة المطلوبة');
+        final formattedTitle = displayName.startsWith('فتح ')
+            ? (displayName.endsWith('↗') ? displayName : '$displayName ↗')
+            : 'فتح $displayName ↗';
+        actions.add(AiAction(
+          type: AiActionType.navigate,
+          rawType: 'NAVIGATE',
+          targetScreen: resolved?.key ?? rawKey.toLowerCase(),
+          title: formattedTitle,
+        ));
+        continue;
+      }
+
+      final pipeParts = body.split('|');
+      final actionTypeStr = pipeParts.first.trim().toUpperCase();
       final params = <String, String>{};
 
-      for (final part in paramsStr.split('|')) {
-        final kv = part.split('=');
-        if (kv.length == 2) {
-          params[kv[0].trim().toLowerCase()] = kv[1].trim();
+      for (final part in pipeParts.skip(1)) {
+        final eqIdx = part.indexOf('=');
+        if (eqIdx > 0) {
+          final k = part.substring(0, eqIdx).trim().toLowerCase();
+          final v = part.substring(eqIdx + 1).trim();
+          params[k] = v;
         }
       }
 
@@ -230,13 +257,18 @@ class AiChatHistoryService {
           title: '🛒 إضافة $name ($qty) لسلة المبيعات',
         ));
       } else if (actionTypeStr == 'NAVIGATE') {
-        final screen = params['screen']?.toLowerCase() ?? 'pos';
-        final title = params['title'] ?? 'الانتقال للشاشة';
+        final rawKey = (params['screen'] ?? params['route'] ?? 'pos').toLowerCase();
+        final resolved = AppRouteRegistry.resolve(rawKey);
+        final rawTitle = (params['title'] ?? '').trim();
+        final displayName = rawTitle.isNotEmpty ? rawTitle : (resolved?.titleAr ?? 'الشاشة المطلوبة');
+        final formattedTitle = displayName.startsWith('فتح ')
+            ? (displayName.endsWith('↗') ? displayName : '$displayName ↗')
+            : 'فتح $displayName ↗';
         actions.add(AiAction(
           type: AiActionType.navigate,
           rawType: 'NAVIGATE',
-          targetScreen: screen,
-          title: '📋 $title',
+          targetScreen: resolved?.key ?? rawKey,
+          title: formattedTitle,
         ));
       } else if (actionTypeStr == 'CREATE_PURCHASE_ORDER') {
         final title = params['title'] ?? 'تجهيز طلبية شراء النواقص';

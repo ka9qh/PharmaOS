@@ -125,7 +125,10 @@ class DayClosingService {
     final rows = await (_db.select(_db.expenses)
           ..where((e) => e.createdAt.isBetweenValues(start, end)))
         .get();
-    return rows.fold<double>(0, (sum, e) => sum + e.amount);
+    // استثناء سندات تصفير الدرج/التوريد للخزنة من المصروفات التشغيلية حتى لا ينخفض صافي الربح خطأً
+    return rows
+        .where((e) => e.category != 'تصفير الدرج وتوريد للخزنة')
+        .fold<double>(0, (sum, e) => sum + e.amount);
   }
 
   Future<double> _sumVendorPayments(DateTime start, DateTime end) async {

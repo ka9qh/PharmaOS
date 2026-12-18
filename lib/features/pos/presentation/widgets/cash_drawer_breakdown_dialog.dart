@@ -1,10 +1,13 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../../core/di/service_locator.dart';
+import '../../../../core/security/role_guard.dart';
 import '../../../../core/services/official_date_time_service.dart';
 import '../../../../core/services/shift_manager_service.dart';
+import '../../../auth/presentation/providers/auth_provider.dart';
 import '../../../cash_register/domain/repositories/cash_register_repository.dart';
 
-class CashDrawerBreakdownDialog extends StatefulWidget {
+class CashDrawerBreakdownDialog extends ConsumerStatefulWidget {
   final VoidCallback? onRefresh;
 
   const CashDrawerBreakdownDialog({super.key, this.onRefresh});
@@ -17,10 +20,10 @@ class CashDrawerBreakdownDialog extends StatefulWidget {
   }
 
   @override
-  State<CashDrawerBreakdownDialog> createState() => _CashDrawerBreakdownDialogState();
+  ConsumerState<CashDrawerBreakdownDialog> createState() => _CashDrawerBreakdownDialogState();
 }
 
-class _CashDrawerBreakdownDialogState extends State<CashDrawerBreakdownDialog> {
+class _CashDrawerBreakdownDialogState extends ConsumerState<CashDrawerBreakdownDialog> {
   bool _isLoading = true;
   bool _showFullDay = true; // افتراضياً نعرض ملخص اليوم بالكامل ليطابق «مبيعات اليوم» و«درج الصيدلية» بلا أي تضارب
   LiveShiftStats? _todayStats;
@@ -63,6 +66,113 @@ class _CashDrawerBreakdownDialogState extends State<CashDrawerBreakdownDialog> {
         setState(() => _isLoading = false);
       }
     }
+  }
+
+  Future<void> _confirmAndZeroDrawer() async {
+    final user = ref.read(authNotifierProvider).user;
+    if (user == null || !RoleGuard.isAdminRole(user.role)) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('🔒 ميزة تصفير الدرج وتوريد النقدية متاحة للمدير (Admin/Owner) فقط.'),
+          backgroundColor: Colors.red,
+        ),
+      );
+      return;
+    }
+
+    final currentBal = _todayStats?.expectedCashInDrawer ?? 0.0;
+    if (currentBal.abs() < 0.01) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('رصيد الدرج يساوي 0 ر.ي بالفعل ✓')),
+      );
+      return;
+    }
+
+    final reasonCtrl = TextEditingController(text: 'توريد النقدية للخزنة الرئيسية (استلام المدير)');
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => Directionality(
+        textDirection: TextDirection.rtl,
+        child: AlertDialog(
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+          title: const Row(
+            children: [
+              Icon(Icons.cleaning_services_rounded, color: Color(0xFFDC2626)),
+              SizedBox(width: 8),
+              Text('تأكيد تصفير درج الصيدلية'),
+            ],
+          ),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFFEF2F2),
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: const Color(0xFFFCA5A5)),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'المبلغ الحالي بالدرج: ${currentBal.toStringAsFixed(0)} ر.ي',
+                      style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15, color: Color(0xFF991B1B)),
+                    ),
+                    const SizedBox(height: 4),
+                    const Text(
+                      'سيتم تصفير رصيد الدرج ليصبح 0 ر.ي مع تسجيل سند توريد للخزنة وتوثيقه في سجل الرقابة، دون أي مساس بمبيعات أو أرباح اليوم.',
+                      style: TextStyle(fontSize: 12, color: Color(0xFF475569)),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: reasonCtrl,
+                decoration: const InputDecoration(
+                  labelText: 'سبب التصفير / جهة التوريد',
+                  border: OutlineInputBorder(),
+                  isDense: true,
+                ),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('إلغاء')),
+            FilledButton.icon(
+              style: FilledButton.styleFrom(backgroundColor: const Color(0xFFDC2626)),
+              icon: const Icon(Icons.check_circle_outline, size: 18),
+              label: const Text('تأكيد تصفير الدرج إلى 0 ر.ي'),
+              onPressed: () => Navigator.pop(ctx, true),
+            ),
+          ],
+        ),
+      ),
+    );
+
+    if (confirmed == true && mounted) {
+      final res = await ShiftManagerService.zeroCashDrawer(
+        actingUserId: user.id,
+        actingUserName: user.fullName,
+        reason: reasonCtrl.text.trim().isEmpty ? 'تصفير الدرج وتوريد للخزنة' : reasonCtrl.text.trim(),
+      );
+      await _loadData();
+      widget.onRefresh?.call();
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            backgroundColor: const Color(0xFF059669),
+            content: Text(
+              '✅ تم تصفير الدرج بنجاح (سُحب ${res.withdrawnAmount.toStringAsFixed(0)} ر.ي وأصبح الرصيد 0 ر.ي)',
+            ),
+          ),
+        );
+      }
+    }
+    reasonCtrl.dispose();
   }
 
   @override
@@ -387,15 +497,29 @@ class _CashDrawerBreakdownDialogState extends State<CashDrawerBreakdownDialog> {
                       ),
 
                       const SizedBox(height: 14),
-                      Align(
-                        alignment: Alignment.centerLeft,
-                        child: FilledButton.tonal(
-                          onPressed: () => Navigator.of(context).pop(),
-                          style: FilledButton.styleFrom(
-                            padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 10),
+                      Row(
+                        children: [
+                          if (ref.watch(authNotifierProvider).user != null &&
+                              RoleGuard.isAdminRole(ref.watch(authNotifierProvider).user!.role))
+                            OutlinedButton.icon(
+                              onPressed: _confirmAndZeroDrawer,
+                              icon: const Icon(Icons.cleaning_services_rounded, size: 17),
+                              label: const Text('تصفير الدرج (توريد للخزنة)'),
+                              style: OutlinedButton.styleFrom(
+                                foregroundColor: const Color(0xFFDC2626),
+                                side: const BorderSide(color: Color(0xFFFCA5A5)),
+                                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                              ),
+                            ),
+                          const Spacer(),
+                          FilledButton.tonal(
+                            onPressed: () => Navigator.of(context).pop(),
+                            style: FilledButton.styleFrom(
+                              padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 10),
+                            ),
+                            child: const Text('إغلاق'),
                           ),
-                          child: const Text('إغلاق'),
-                        ),
+                        ],
                       ),
                     ],
                   ),

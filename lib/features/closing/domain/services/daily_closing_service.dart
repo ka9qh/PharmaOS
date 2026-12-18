@@ -197,11 +197,15 @@ class DailyClosingService {
         .get();
     final totalPurchases = purchases.fold<double>(0, (sum, p) => sum + p.totalAmount);
 
-    // 4. المصاريف
+    // 4. المصاريف التشغيلية (تستثني تصفير الدرج وتوريد للخزنة حتى لا ينقص صافي الربح)
     final expenses = await (db.select(db.expenses)
           ..where((e) => e.createdAt.isBiggerOrEqualValue(startOfToday)))
         .get();
-    final totalExpenses = expenses.fold<double>(0, (sum, e) => sum + e.amount);
+    final totalExpenses = expenses
+        .where((e) =>
+            e.category != 'تصفير الدرج وتوريد للخزنة' &&
+            e.category != 'فوارق وتسويات افتتاحية')
+        .fold<double>(0, (sum, e) => sum + e.amount);
 
     final netProfit = (totalSales - totalReturns) - totalCost - totalExpenses;
 
@@ -291,11 +295,15 @@ class DailyClosingService {
       }
     }
 
-    // المصاريف
+    // المصاريف التشغيلية (تستثني تصفير الدرج وتوريد للخزنة حتى لا ينقص صافي الربح)
     final expenses = await (db.select(db.expenses)
           ..where((e) => e.createdAt.isBiggerOrEqualValue(startDate) & e.createdAt.isSmallerOrEqualValue(endInclusive)))
         .get();
-    final totalExpenses = expenses.fold<double>(0, (sum, e) => sum + e.amount);
+    final totalExpenses = expenses
+        .where((e) =>
+            e.category != 'تصفير الدرج وتوريد للخزنة' &&
+            e.category != 'فوارق وتسويات افتتاحية')
+        .fold<double>(0, (sum, e) => sum + e.amount);
 
     // المرتجعات (مرتجعات العملاء في الفترة) مع خصم تكلفتها من COGS
     final returns = await (db.select(db.returns)

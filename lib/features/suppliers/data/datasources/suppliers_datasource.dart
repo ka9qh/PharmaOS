@@ -131,7 +131,44 @@ class SuppliersDataSourceImpl implements SuppliersDataSource {
       }
     } catch (_) {}
 
-    // 3. سندات التسديد المستقلة غير الموزعة على فواتير مشتريات
+    // 3. خصم مرتجعات الموردين (supplier_returns + purchase_returns) ليتطابق مع الحساب الموحّد
+    try {
+      final srRows = await _db.customSelect(
+        "SELECT supplier_id, settlement_method, "
+        "CASE WHEN currency_code = 'YER_OLD' THEN total_amount ELSE total_amount * exchange_rate END AS base_amt, "
+        "CASE WHEN currency_code = 'YER_OLD' THEN COALESCE(replacement_total, 0) ELSE COALESCE(replacement_total, 0) * exchange_rate END AS base_rep "
+        "FROM supplier_returns;",
+      ).get();
+      for (final r in srRows) {
+        final sid = r.read<int>('supplier_id');
+        final method = r.readNullable<String>('settlement_method') ?? 'deduct_balance';
+        final amt = (r.data['base_amt'] as num?)?.toDouble() ?? 0.0;
+        final rep = (r.data['base_rep'] as num?)?.toDouble() ?? 0.0;
+        if (debts.containsKey(sid)) {
+          if (method == 'deduct_balance') {
+            debts[sid]!['totalAmountPaid'] = (debts[sid]!['totalAmountPaid'] as double) + amt;
+          } else if (method == 'replace_same_item' || method == 'replace_other_item' || method == 'replacement') {
+            final diff = rep - amt;
+            if (diff < 0) {
+              debts[sid]!['totalAmountPaid'] = (debts[sid]!['totalAmountPaid'] as double) + diff.abs();
+            } else if (diff > 0) {
+              debts[sid]!['totalPurchases'] = (debts[sid]!['totalPurchases'] as double) + diff;
+            }
+          }
+        }
+      }
+    } catch (_) {}
+
+    try {
+      final prRows = await _db.select(_db.purchaseReturns).get();
+      for (final pr in prRows) {
+        if (debts.containsKey(pr.supplierId)) {
+          debts[pr.supplierId]!['totalAmountPaid'] = (debts[pr.supplierId]!['totalAmountPaid'] as double) + pr.totalAmount;
+        }
+      }
+    } catch (_) {}
+
+    // 4. سندات التسديد المستقلة غير الموزعة على فواتير مشتريات
     for (final sid in debts.keys.toList()) {
       final supPurchases = purchases.where((p) => p.supplierId == sid).toList();
       final supPayments = payments.where((v) => v.supplierId == sid).toList();
