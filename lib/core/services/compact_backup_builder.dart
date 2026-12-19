@@ -59,30 +59,45 @@ class CompactBackupBuilder {
           ResultSet rows;
           if (name == 'medicines') {
             final unions = <String>[];
-            if (existingNames.contains('batches')) {
-              unions.add('SELECT DISTINCT medicine_id FROM batches');
+            for (final refTable in const [
+              'batches',
+              'sale_items',
+              'purchase_items',
+              'return_items',
+              'stocktake_items',
+              'supplier_return_items',
+              'supplier_return_replacements',
+              'inventory_write_offs',
+              'inventory_reconciliations',
+              'warehouse_transfer_items',
+              'quotation_items',
+            ]) {
+              if (existingNames.contains(refTable)) {
+                unions.add('SELECT DISTINCT medicine_id FROM "$refTable"');
+              }
             }
-            if (existingNames.contains('sale_items')) {
-              unions.add('SELECT DISTINCT medicine_id FROM sale_items');
-            }
-            if (existingNames.contains('purchase_items')) {
-              unions.add('SELECT DISTINCT medicine_id FROM purchase_items');
-            }
-            if (existingNames.contains('return_items')) {
-              unions.add('SELECT DISTINCT medicine_id FROM return_items');
-            }
-            if (existingNames.contains('inventory_write_offs')) {
-              unions.add('SELECT DISTINCT medicine_id FROM inventory_write_offs');
-            }
-            if (existingNames.contains('inventory_reconciliations')) {
-              unions.add('SELECT DISTINCT medicine_id FROM inventory_reconciliations');
-            }
+
+            // استثناء الأدوية المبذورة غير المعدّلة (التي تشترك في نفس طابع البذر/الترجمة الجماعي)
+            // والاحتفاظ فقط بالأصناف المستخدمة فعلياً في الصيدلية أو المضافة أو المعدّلة يدوياً بعد البذر
+            final seedBaseline = src.select(
+              'SELECT MAX(updated_at) AS max_bulk FROM ('
+              '  SELECT updated_at FROM medicines '
+              '  WHERE id <= 33558 AND updated_at IS NOT NULL '
+              '  GROUP BY updated_at HAVING COUNT(*) >= 20'
+              ')',
+            );
+            final rawCutoff = seedBaseline.isNotEmpty
+                ? (seedBaseline.first['max_bulk'] as num?)?.toInt() ?? 0
+                : 0;
+            final cutoffClause = rawCutoff > 0
+                ? 'updated_at > $rawCutoff'
+                : 'updated_at > created_at';
 
             final inClause = unions.isNotEmpty
                 ? 'id IN (${unions.join(' UNION ')}) OR '
                 : '';
             rows = src.select(
-              'SELECT * FROM medicines WHERE ${inClause}updated_at > created_at OR id > 33558',
+              'SELECT * FROM medicines WHERE ${inClause}id > 33558 OR $cutoffClause',
             );
           } else {
             rows = src.select('SELECT * FROM "$name"');
@@ -148,7 +163,7 @@ class CompactBackupBuilder {
   static Future<int> pruneOldBackupsInDirectory(
     Directory dir, {
     required File keepFile,
-    List<String> extensions = const ['.pharmaos_backup', '.db', '.gz'],
+    List<String> extensions = const ['.pharmaos_backup', '.db', '.gz', '.sqlite'],
   }) async {
     int deletedCount = 0;
     try {

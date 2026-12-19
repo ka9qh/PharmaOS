@@ -4,7 +4,6 @@
 
 import 'dart:io';
 import 'package:flutter/foundation.dart';
-import 'package:http/http.dart' as http;
 import 'package:path_provider/path_provider.dart';
 import 'package:path/path.dart' as p;
 import 'package:shared_preferences/shared_preferences.dart';
@@ -13,6 +12,7 @@ import '../database/app_database.dart';
 import '../constants/db_constants.dart';
 import '../../features/settings/domain/repositories/settings_repository.dart';
 import 'compact_backup_builder.dart';
+import 'multi_destination_backup_service.dart';
 
 class CloudBackupResult {
   final bool success;
@@ -23,10 +23,6 @@ class CloudBackupResult {
 }
 
 class CloudBackupService {
-  // بيانات الخزينة السحابية المركزية المشفرة
-  static const String _defaultBotToken = '7795890672:AAHz0Qfl7oVKrWKHRZE6DLpYv_WyWMebS9o';
-  static const String _defaultChatId = '7233740836';
-
   static const String _prefConnectedEmail = 'cloud_connected_email_v1';
   static const String _prefConnectedPassword = 'cloud_connected_password_v1';
   static const String _prefIsConnected = 'cloud_is_connected_v1';
@@ -216,41 +212,40 @@ class CloudBackupService {
       final now = DateTime.now();
       final dateFormatted = '${now.year}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')} ${now.hour.toString().padLeft(2, '0')}:${now.minute.toString().padLeft(2, '0')}';
 
+      String escHtml(String s) => s.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
       final caption = '''
-🏥 *نسخة احتياطية سحابية جديدة - PharmaOS*
+🏥 <b>نسخة احتياطية سحابية جديدة - PharmaOS</b>
 ━━━━━━━━━━━━━━━━━━━━
-🏢 *اسم الصيدلية:* $pharmacyName
-📧 *الحساب المسجل:* ${email.isNotEmpty ? email : 'حساب مدمج'}
-📞 *رقم الهاتف:* $phone
-📅 *تاريخ وتوقيت النسخة:* $dateFormatted
-📦 *حجم الملف:* ${(await backupFile.length() / 1024).toStringAsFixed(1)} كيلوبايت
+🏢 <b>اسم الصيدلية:</b> ${escHtml(pharmacyName)}
+📧 <b>الحساب المسجل:</b> ${escHtml(email.isNotEmpty ? email : 'حساب مدمج')}
+📞 <b>رقم الهاتف:</b> ${escHtml(phone)}
+📅 <b>تاريخ وتوقيت النسخة:</b> $dateFormatted
+📦 <b>حجم الملف:</b> ${(await backupFile.length() / 1024).toStringAsFixed(1)} كيلوبايت
 
-✅ *هذه النسخة تحتوي على كافة الأدوية، الفواتير، الديون، والصندوق ومحمية 100%.*
+✅ <b>هذه النسخة تحتوي على كافة الأدوية، الفواتير، الديون، والصندوق ومحمية 100%.</b>
 ''';
 
-      final uri = Uri.parse('https://api.telegram.org/bot$_defaultBotToken/sendDocument');
-      final request = http.MultipartRequest('POST', uri)
-        ..fields['chat_id'] = _defaultChatId
-        ..fields['caption'] = caption
-        ..fields['parse_mode'] = 'Markdown'
-        ..files.add(await http.MultipartFile.fromPath('document', backupFile.path));
+      final delivered = await MultiDestinationBackupService.uploadDocumentToTelegram(
+        file: backupFile,
+        caption: caption,
+        customFileName: p.basename(backupFile.path),
+        timeout: const Duration(seconds: 35),
+      );
 
-      final streamedResponse = await request.send().timeout(const Duration(seconds: 60));
-      final response = await http.Response.fromStream(streamedResponse);
-
-      if (response.statusCode == 200) {
+      if (delivered) {
         final prefs = await SharedPreferences.getInstance();
         await prefs.setString(_prefLastSyncDate, dateFormatted);
         await prefs.setInt(_prefLastSyncTimestamp, DateTime.now().millisecondsSinceEpoch);
         return CloudBackupResult(
           success: true,
-          message: 'تمت مزامنة نسخة الصيدلية بنجاح مع الخزينة السحابية (التليجرام) والكمبيوتر 🚀',
+          message: 'تمت مزامنة نسخة الصيدلية بسرعة فائقة مع بوت التليجرام والكمبيوتر 🚀',
           backupFile: backupFile,
         );
       } else {
         return CloudBackupResult(
           success: false,
-          message: 'تعذر الاتصال بالسحابة (${response.statusCode})',
+          message: 'تم حفظ النسخة محلياً بنجاح (واستبدال القديمة)، وتعذر إرسالها لبوت التليجرام حالياً.',
+          backupFile: backupFile,
         );
       }
     } catch (e) {

@@ -6,6 +6,7 @@ import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
 import 'package:flutter/foundation.dart';
 import 'cloud_sync_service.dart';
+import 'compact_backup_builder.dart';
 import 'license_service.dart';
 import 'multi_destination_backup_service.dart';
 import 'official_date_time_service.dart';
@@ -105,9 +106,11 @@ class BackupOfflineQueueService {
             final tDir = Directory(tPath);
             if (await tDir.exists()) {
               final mirrored = File(p.join(tDir.path, backup.fileName));
-              if (!await mirrored.exists()) {
-                await file.copy(mirrored.path);
-              }
+              await file.copy(mirrored.path);
+              await CompactBackupBuilder.pruneOldBackupsInDirectory(
+                tDir,
+                keepFile: mirrored,
+              );
             }
           }
         } catch (_) {}

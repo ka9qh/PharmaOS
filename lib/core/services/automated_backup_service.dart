@@ -3,6 +3,8 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
+import '../constants/db_constants.dart';
+import 'compact_backup_builder.dart';
 
 class AutomatedBackupService {
   static final AutomatedBackupService _instance = AutomatedBackupService._internal();
@@ -41,20 +43,29 @@ class AutomatedBackupService {
     if (_syncDirectory == null || _syncDirectory!.isEmpty) return false;
 
     try {
-      final docDir = await getApplicationDocumentsDirectory();
-      final dbPath = p.join(docDir.path, 'pharmaos', 'pharmaos.sqlite');
-      
-      final dbFile = File(dbPath);
+      final supportDir = await getApplicationSupportDirectory();
+      final dbFile = File(p.join(supportDir.path, DbConstants.databaseFileName));
       if (!await dbFile.exists()) return false;
 
-      final now = DateTime.now();
-      final timestamp = '${now.year}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}_${now.hour}-${now.minute}';
-      
-      final backupFileName = 'pharmaos_backup_$timestamp.sqlite';
-      final backupPath = p.join(_syncDirectory!, backupFileName);
+      final syncDir = Directory(_syncDirectory!);
+      if (!await syncDir.exists()) await syncDir.create(recursive: true);
 
-      await dbFile.copy(backupPath);
-      debugPrint('تمت المزامنة السحابية بنجاح إلى: $backupPath');
+      final now = DateTime.now();
+      final timestamp =
+          '${now.year}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}_${now.hour.toString().padLeft(2, '0')}-${now.minute.toString().padLeft(2, '0')}-${now.second.toString().padLeft(2, '0')}';
+
+      final backupFileName = 'pharmaos_backup_$timestamp.pharmaos_backup';
+      final backupFile = File(p.join(syncDir.path, backupFileName));
+
+      await CompactBackupBuilder.buildCompactBackup(
+        sourceDbFile: dbFile,
+        targetFile: backupFile,
+      );
+      await CompactBackupBuilder.pruneOldBackupsInDirectory(
+        syncDir,
+        keepFile: backupFile,
+      );
+      debugPrint('تمت المزامنة الأوفلاين واستبدال النسخة القديمة بنجاح: ${backupFile.path}');
       return true;
     } catch (e) {
       debugPrint('خطأ في المزامنة السحابية: $e');

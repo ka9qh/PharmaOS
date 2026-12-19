@@ -31,6 +31,16 @@ class BackupFileInfo {
 
 class BackupService {
   Future<Directory> _backupsDir() async {
+    if (Platform.isWindows) {
+      final profile = Platform.environment['USERPROFILE'] ?? '';
+      if (profile.isNotEmpty) {
+        final desktopDir = Directory(p.join(profile, 'Desktop', 'PharmaOS_Backups'));
+        if (!await desktopDir.exists()) {
+          await desktopDir.create(recursive: true);
+        }
+        return desktopDir;
+      }
+    }
     final supportDir = await getApplicationSupportDirectory();
     final dir = Directory(p.join(supportDir.path, 'backups'));
     if (!await dir.exists()) {
@@ -50,17 +60,27 @@ class BackupService {
 
     final backupsDir = await _backupsDir();
     final now = DateTime.now();
-    final stamp = '${now.year}-${_two(now.month)}-${_two(now.day)}_${_two(now.hour)}-${_two(now.minute)}';
-    final backupFile = File(p.join(backupsDir.path, 'pharmaos_backup_$stamp.pharmaos_backup'));
+    final stamp = '${now.year}-${_two(now.month)}-${_two(now.day)}_${_two(now.hour)}-${_two(now.minute)}-${_two(now.second)}';
+    final backupFile = File(p.join(backupsDir.path, 'pharmaos_offline_backup_$stamp.pharmaos_backup'));
 
     await CompactBackupBuilder.buildCompactBackup(
       sourceDbFile: dbFile,
       targetFile: backupFile,
     );
+    // حذف أي نسخة أوفلاين قديمة في نفس المجلد واستبدالها بأحدث نسخة فقط
     await CompactBackupBuilder.pruneOldBackupsInDirectory(
       backupsDir,
       keepFile: backupFile,
     );
+    // تنظيف أي نسخ قديمة متراكمة في مجلد AppData/backups أيضاً
+    final legacyDir = Directory(p.join(supportDir.path, 'backups'));
+    if (p.normalize(legacyDir.path).toLowerCase() != p.normalize(backupsDir.path).toLowerCase() &&
+        await legacyDir.exists()) {
+      await CompactBackupBuilder.pruneOldBackupsInDirectory(
+        legacyDir,
+        keepFile: backupFile,
+      );
+    }
     return backupFile.path;
   }
 

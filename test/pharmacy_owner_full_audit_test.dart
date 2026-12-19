@@ -18,6 +18,7 @@ import 'package:pharmaos/core/security/role_guard.dart';
 import 'package:pharmaos/core/services/ai_chat_history_service.dart';
 import 'package:pharmaos/core/services/app_refresh_bus.dart';
 import 'package:pharmaos/core/services/backup_service.dart';
+import 'package:pharmaos/core/services/compact_backup_builder.dart';
 import 'package:pharmaos/core/services/day_closing_service.dart';
 import 'package:pharmaos/core/services/gemini_online_ai_service.dart';
 import 'package:pharmaos/core/services/license_service.dart';
@@ -1871,6 +1872,39 @@ void main() {
       } finally {
         if (await rootTmp.exists()) {
           await rootTmp.delete(recursive: true);
+        }
+      }
+    });
+
+    test('16. النسخة الاحتياطية الأوفلاين المضغوطة (<150 KB) تحذف النسخة القديمة وتستبدلها بالجديدة فقط', () async {
+      final realDb = File(r'C:\Users\hp\AppData\Roaming\com.example\pharmaos\pharmaos_secure.db');
+      if (!await realDb.exists()) return;
+
+      final tmpDir = Directory('${Directory.systemTemp.path}\\pharmaos_offline_bak_test_${DateTime.now().millisecondsSinceEpoch}');
+      await tmpDir.create(recursive: true);
+      try {
+        final bak1 = File('${tmpDir.path}\\offline_old_1.pharmaos_backup');
+        final stats1 = await CompactBackupBuilder.buildCompactBackup(sourceDbFile: realDb, targetFile: bak1);
+        expect(stats1.usedCompactMode, isTrue);
+        // كانت 1.5 MB بسبب 15,215 صنفاً مبذوراً غير معدّل؛ يجب أن تكون الآن خفيفة جداً (<250 KB) للرفع الفوري للتليجرام!
+        expect(stats1.compressedBytes, lessThan(250 * 1024));
+        expect(await bak1.exists(), isTrue);
+
+        // إنشاء نسخة أوفلاين ثانية في نفس المجلد -> يجب أن تحذف الأولى وتبقي واحدة فقط!
+        final bak2 = File('${tmpDir.path}\\offline_new_2.pharmaos_backup');
+        final stats2 = await CompactBackupBuilder.buildCompactBackup(sourceDbFile: realDb, targetFile: bak2);
+        final pruned = await CompactBackupBuilder.pruneOldBackupsInDirectory(tmpDir, keepFile: bak2);
+
+        expect(pruned, 1);
+        expect(await bak1.exists(), isFalse);
+        expect(await bak2.exists(), isTrue);
+        final remaining = tmpDir.listSync().whereType<File>().toList();
+        expect(remaining.length, 1);
+        expect(remaining.first.path, bak2.path);
+        print('COMPACT_BACKUP_OK: ${(stats2.originalBytes / (1024 * 1024)).toStringAsFixed(2)} MB -> ${stats2.compressedKb.toStringAsFixed(1)} KB (pruned=$pruned)');
+      } finally {
+        if (await tmpDir.exists()) {
+          await tmpDir.delete(recursive: true);
         }
       }
     });

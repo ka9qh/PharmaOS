@@ -4,6 +4,7 @@
 // 2. مزامنة مع مجلدات Google Drive والحساب السحابي المربوط
 // 3. إرسال صامت فوري إلى الخزينة السحابية (Telegram Bot API) متضمناً اسم الصيدلية وتاريخ ووقت النسخ بدقة
 
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/foundation.dart';
@@ -112,12 +113,17 @@ class MultiDestinationBackupService {
     }
   }
 
-  /// رفع ملف النسخة الاحتياطية إلى الخزينة السحابية المشفرة باستخدام Native HttpClient بموثوقية 100%
+  static String _escapeHtml(String input) => input
+      .replaceAll('&', '&amp;')
+      .replaceAll('<', '&lt;')
+      .replaceAll('>', '&gt;');
+
+  /// رفع ملف النسخة الاحتياطية إلى الخزينة السحابية المشفرة بسرعة فائقة مع حذف الرسالة القديمة في الخلفية
   static Future<bool> uploadDocumentToTelegram({
     required File file,
     required String caption,
     String? customFileName,
-    Duration timeout = const Duration(seconds: 45),
+    Duration timeout = const Duration(seconds: 35),
   }) async {
     final token = await getEffectiveBotToken();
     final chatId = await getEffectiveChatId();
@@ -125,16 +131,16 @@ class MultiDestinationBackupService {
     try {
       final uri = Uri.parse('https://api.telegram.org/bot$token/sendDocument');
       final request = http.MultipartRequest('POST', uri);
-      
+
       request.fields['chat_id'] = chatId;
       request.fields['caption'] = caption;
       request.fields['parse_mode'] = 'HTML';
-      
+
       final fileName = customFileName ?? p.basename(file.path);
       request.files.add(
         await http.MultipartFile.fromPath(
-          'document', 
-          file.path, 
+          'document',
+          file.path,
           filename: fileName,
         ),
       );
@@ -143,26 +149,29 @@ class MultiDestinationBackupService {
       final responseBody = await streamedResponse.stream.bytesToString();
 
       if (streamedResponse.statusCode == 200) {
-        debugPrint('✅ Telegram silent cloud vault backup delivered successfully');
-        try {
-          final parsed = jsonDecode(responseBody);
-          final tgResult = parsed is Map ? parsed['result'] : null;
-          final newMsgId = tgResult is Map ? tgResult['message_id'] : null;
-          if (newMsgId is int) {
-            final prefs = await SharedPreferences.getInstance();
-            final oldMsgId = prefs.getInt(prefLastTelegramMsgId);
-            await prefs.setInt(prefLastTelegramMsgId, newMsgId);
-            if (oldMsgId != null && oldMsgId != newMsgId) {
-              await http
-                  .post(
-                    Uri.parse('https://api.telegram.org/bot$token/deleteMessage'),
-                    headers: {'Content-Type': 'application/json'},
-                    body: jsonEncode({'chat_id': chatId, 'message_id': oldMsgId}),
-                  )
-                  .timeout(const Duration(seconds: 6));
+        debugPrint('✅ Telegram cloud vault backup delivered successfully');
+        // حذف الرسالة القديمة في الخلفية بدون تأخير سرعة الرد للمستخدم
+        unawaited(() async {
+          try {
+            final parsed = jsonDecode(responseBody);
+            final tgResult = parsed is Map ? parsed['result'] : null;
+            final newMsgId = tgResult is Map ? tgResult['message_id'] : null;
+            if (newMsgId is int) {
+              final prefs = await SharedPreferences.getInstance();
+              final oldMsgId = prefs.getInt(prefLastTelegramMsgId);
+              await prefs.setInt(prefLastTelegramMsgId, newMsgId);
+              if (oldMsgId != null && oldMsgId != newMsgId) {
+                await http
+                    .post(
+                      Uri.parse('https://api.telegram.org/bot$token/deleteMessage'),
+                      headers: {'Content-Type': 'application/json'},
+                      body: jsonEncode({'chat_id': chatId, 'message_id': oldMsgId}),
+                    )
+                    .timeout(const Duration(seconds: 6));
+              }
             }
-          }
-        } catch (_) {}
+          } catch (_) {}
+        }());
         return true;
       } else {
         debugPrint('⚠️ Telegram upload failed (${streamedResponse.statusCode}): $responseBody');
@@ -385,14 +394,17 @@ class MultiDestinationBackupService {
             final fileLengthKb = (fileSize / 1024).toStringAsFixed(1);
             final fileLengthMb = (fileSize / (1024 * 1024)).toStringAsFixed(2);
 
+            final safeTitle = _escapeHtml(pharmacyName);
+            final safePhone = _escapeHtml(pharmacyPhone);
+            final safeReason = _escapeHtml(triggerReason);
             final caption = '''
 🏥 <b>نسخة احتياطية مشفرة ومضغوطة - PharmaOS Cloud Vault</b>
 ━━━━━━━━━━━━━━━━━━━━
-🏢 <b>الصيدلية:</b> $pharmacyName
-📞 <b>الهاتف:</b> $pharmacyPhone
+🏢 <b>الصيدلية:</b> $safeTitle
+📞 <b>الهاتف:</b> $safePhone
 📅 <b>التوقيت الرسمي:</b> $officialTimeFormatted
 📦 <b>الحجم المضغوط:</b> $fileLengthKb كيلوبايت ($fileLengthMb ميجابايت)
-🏷️ <b>الحدث:</b> $triggerReason
+🏷️ <b>الحدث:</b> $safeReason
 🔒 <b>الحماية:</b> SQLite AES-256 + GZIP Encrypted Vault
 ━━━━━━━━━━━━━━━━━━━━
 ✅ <b>نسخة أمان شاملة ومضغوطة للبيانات والفواتير والمخزون.</b>
