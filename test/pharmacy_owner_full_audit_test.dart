@@ -1,5 +1,7 @@
 // اختبار المحاكاة الشاملة كمالك صيدلية كبيرة — فحص كل الأقسام والربط المحاسبي والمخزني والورديات - PharmaOS
+import 'dart:convert';
 import 'dart:io';
+import 'package:archive/archive_io.dart';
 import 'package:drift/drift.dart' as drift;
 import 'package:drift/native.dart';
 import 'package:flutter/material.dart';
@@ -23,6 +25,7 @@ import 'package:pharmaos/core/services/medicine_clinical_helper.dart';
 import 'package:pharmaos/core/services/report_export_service.dart';
 import 'package:pharmaos/core/services/shift_manager_service.dart';
 import 'package:pharmaos/core/services/stock_alert_service.dart';
+import 'package:pharmaos/core/services/update_service.dart';
 import 'package:pharmaos/core/utils/product_catalog_profiles.dart';
 import 'package:pharmaos/core/utils/smart_pricing_engine.dart';
 import 'package:pharmaos/core/utils/unit_converter.dart';
@@ -1817,6 +1820,59 @@ void main() {
       expect(milkRx.isNonDrugCosmetic, isTrue);
       expect(milkRx.adultDosage, isEmpty);
       expect(milkRx.instructions, contains('المكاييل'));
+    });
+
+    test('15. محرك التحديث الذاتي (PowerShell UTF-8 BOM) يثبّت التحديث داخل مسار عربي دون تعليق find/tasklist وبحماية كاملة لقاعدة البيانات', () async {
+      final rootTmp = Directory('${Directory.systemTemp.path}\\pharmaos_ota_arabic_test_${DateTime.now().millisecondsSinceEpoch}');
+      final appDir = Directory('${rootTmp.path}\\نظام_الصيدلية_PharmaOS');
+      final stageDir = Directory('${rootTmp.path}\\stage');
+      final rollDir = Directory('${rootTmp.path}\\rollback');
+      final logFile = File('${rootTmp.path}\\update.log');
+      final zipFile = File('${rootTmp.path}\\update.zip');
+      final ps1File = File('${rootTmp.path}\\apply.ps1');
+
+      try {
+        await appDir.create(recursive: true);
+        // ملفات النسخة القديمة + قاعدة بيانات العميل (يجب ألا تُمسّ أبداً!)
+        final markerFile = File('${appDir.path}\\native_assets.json');
+        await markerFile.writeAsString('OLD_VERSION_105');
+        final dbFile = File('${appDir.path}\\pharmaos_secure.db');
+        await dbFile.writeAsString('CUSTOMER_LIVE_DATABASE_DO_NOT_OVERWRITE');
+
+        // إنشاء حزمة ZIP تحتوي على النسخة الجديدة + ملف DB مزيف يجب تجاهله
+        final archive = Archive()
+          ..addFile(ArchiveFile('native_assets.json', 15, utf8.encode('NEW_VERSION_107')))
+          ..addFile(ArchiveFile('pharmaos_secure.db', 12, utf8.encode('FAKE_EMPTYDB')));
+        await zipFile.writeAsBytes(ZipEncoder().encode(archive)!);
+
+        // استخدام PID غير موجود حتى لا ينتظر، ومسار exe وهمي غير موجود حتى لا يطلق نافذة فعلية أثناء الاختبار
+        final script = UpdateService.buildPowerShellUpdaterScript(
+          targetPid: 999999,
+          exePath: '${appDir.path}\\nonexistent_test_launcher.exe',
+          appDir: appDir.path,
+          zipPath: zipFile.path,
+          stagingDir: stageDir.path,
+          rollbackDir: rollDir.path,
+          logPath: logFile.path,
+        );
+        expect(script.contains('tasklist'), isFalse);
+        expect(script.contains('find /I'), isFalse);
+
+        await ps1File.writeAsBytes([0xEF, 0xBB, 0xBF, ...utf8.encode(script)], flush: true);
+        final proc = await Process.run(
+          'powershell.exe',
+          ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', ps1File.path],
+        ).timeout(const Duration(seconds: 25));
+
+        expect(proc.exitCode, 0, reason: 'PS1 failed: ${proc.stdout} | ${proc.stderr}');
+        // التحقق من تحديث ملف النظام داخل المسار العربي وحماية قاعدة بيانات العميل 100%
+        expect(await markerFile.readAsString(), 'NEW_VERSION_107');
+        expect(await dbFile.readAsString(), 'CUSTOMER_LIVE_DATABASE_DO_NOT_OVERWRITE');
+      } finally {
+        if (await rootTmp.exists()) {
+          await rootTmp.delete(recursive: true);
+        }
+      }
     });
   });
 }

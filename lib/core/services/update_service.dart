@@ -16,8 +16,8 @@ import 'multi_destination_backup_service.dart';
 
 class UpdateService {
   // الإصدار الحالي للنظام المكتبي
-  static const String currentVersion = '1.0.6';
-  static const int currentBuildNumber = 6;
+  static const String currentVersion = '1.0.7';
+  static const int currentBuildNumber = 7;
 
   // رابط احتياطي من GitHub
   static const String defaultUpdateManifestUrl =
@@ -258,7 +258,7 @@ class UpdateService {
     return null;
   }
 
-  /// استعادة النسخة الاحتياطية الشاملة لما قبل التحديث ثم إعادة تشغيل النظام
+  /// استعادة النسخة الاحتياطية الشاملة لما قبل التحديث عبر PowerShell UTF-8 BOM ثم إعادة تشغيل النظام
   static Future<bool> restoreLatestPreUpdateBackup() async {
     try {
       final backupFile = await getLatestPreUpdateBackup();
@@ -266,30 +266,35 @@ class UpdateService {
       if (backupFile == null || targetDb == null) return false;
 
       final tempDir = await getTemporaryDirectory();
-      final restoreScript = File(p.join(tempDir.path, 'pharmaos_restore_db.bat'));
+      final restoreScript = File(p.join(tempDir.path, 'pharmaos_restore_db.ps1'));
       final exePath = Platform.resolvedExecutable;
+      final appDir = File(exePath).parent.path;
 
-      final script = '''@echo off
-chcp 65001 > nul
-title PharmaOS Safe Restore
-:wait_exit
-tasklist /FI "PID eq $pid" 2>nul | find /I "$pid" >nul
-if "%ERRORLEVEL%"=="0" (
-  timeout /t 1 /nobreak > nul
-  goto wait_exit
-)
-copy /Y "${backupFile.path}" "${targetDb.path}" > nul
-if exist "${backupFile.path}-wal" copy /Y "${backupFile.path}-wal" "${targetDb.path}-wal" > nul
-if exist "${backupFile.path}-shm" copy /Y "${backupFile.path}-shm" "${targetDb.path}-shm" > nul
-if exist "$exePath" start "" "$exePath"
-del "%~f0" > nul 2>&1
-exit
+      final qBackup = _psSingleQuote(backupFile.path);
+      final qTarget = _psSingleQuote(targetDb.path);
+      final qExe = _psSingleQuote(exePath);
+      final qApp = _psSingleQuote(appDir);
+
+      final script = '''
+\$targetPid = $pid
+for (\$i = 0; \$i -lt 16; \$i++) {
+  if (-not (Get-Process -Id \$targetPid -ErrorAction SilentlyContinue)) { break }
+  Start-Sleep -Milliseconds 500
+}
+Stop-Process -Id \$targetPid -Force -ErrorAction SilentlyContinue
+Start-Sleep -Milliseconds 800
+Copy-Item -LiteralPath '$qBackup' -Destination '$qTarget' -Force
+if (Test-Path -LiteralPath '$qBackup-wal') { Copy-Item -LiteralPath '$qBackup-wal' -Destination '$qTarget-wal' -Force -ErrorAction SilentlyContinue }
+if (Test-Path -LiteralPath '$qBackup-shm') { Copy-Item -LiteralPath '$qBackup-shm' -Destination '$qTarget-shm' -Force -ErrorAction SilentlyContinue }
+if (Test-Path -LiteralPath '$qExe') { Start-Process -FilePath '$qExe' -WorkingDirectory '$qApp' }
+Start-Sleep -Milliseconds 400
+Remove-Item -LiteralPath \$MyInvocation.MyCommand.Path -Force -ErrorAction SilentlyContinue
 ''';
 
-      await restoreScript.writeAsString(script, encoding: utf8);
+      await restoreScript.writeAsBytes([0xEF, 0xBB, 0xBF, ...utf8.encode(script)], flush: true);
       await Process.start(
-        'cmd.exe',
-        ['/c', restoreScript.path],
+        'powershell.exe',
+        ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', restoreScript.path],
         mode: ProcessStartMode.detached,
       );
       exit(0);
@@ -441,69 +446,178 @@ exit
     }
   }
 
-  /// إغلاق النظام وتثبيت التحديث تلقائياً مع استرجاع ذاتي عند أي خطأ ثم إعادة الفتح فوراً
+  /// هل يعمل النظام حالياً من داخل مجلد مؤقت لبرنامج فك ضغط (مثل تشغيله من داخل WinRAR دون فك الضغط)؟
+  static bool isRunningInsideArchiveTemp() {
+    final lower = Platform.resolvedExecutable.toLowerCase();
+    return lower.contains(r'\temp\rar$') ||
+        lower.contains(r'\temp\7z') ||
+        lower.contains(r'\temp\wzse');
+  }
+
+  static String _psSingleQuote(String value) => value.replaceAll("'", "''");
+
+  /// بناء محتوى سكريبت PowerShell الآمن (يدعم المسارات العربية بدون تعليق find/tasklist نهائياً)
+  static String buildPowerShellUpdaterScript({
+    required int targetPid,
+    required String exePath,
+    required String appDir,
+    required String zipPath,
+    required String stagingDir,
+    required String rollbackDir,
+    required String logPath,
+  }) {
+    final qExe = _psSingleQuote(exePath);
+    final qApp = _psSingleQuote(appDir);
+    final qZip = _psSingleQuote(zipPath);
+    final qStage = _psSingleQuote(stagingDir);
+    final qRoll = _psSingleQuote(rollbackDir);
+    final qLog = _psSingleQuote(logPath);
+
+    return '''
+\$ErrorActionPreference = 'Stop'
+\$Host.UI.RawUI.WindowTitle = 'PharmaOS Auto Updater'
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+
+\$targetPid = $targetPid
+\$exePath   = '$qExe'
+\$appDir    = '$qApp'
+\$zipPath   = '$qZip'
+\$stage     = '$qStage'
+\$rollback  = '$qRoll'
+\$logPath   = '$qLog'
+
+function Write-Log([string]\$msg) {
+  \$line = "[\$(Get-Date -Format 'HH:mm:ss')] \$msg"
+  Write-Host \$line
+  Add-Content -Path \$logPath -Value \$line -Encoding UTF8 -ErrorAction SilentlyContinue
+}
+
+Write-Log '=== PharmaOS Auto Updater Started ==='
+Write-Log "Waiting for PharmaOS (PID=\$targetPid) to exit..."
+
+# 1. انتظار إغلاق البرنامج بحد أقصى 8 ثوانٍ ثم إغلاقه إجبارياً (يمنع التعليق اللانهائي تماماً!)
+for (\$i = 0; \$i -lt 16; \$i++) {
+  \$p = Get-Process -Id \$targetPid -ErrorAction SilentlyContinue
+  if (-not \$p) { break }
+  Start-Sleep -Milliseconds 500
+}
+\$stillRunning = Get-Process -Id \$targetPid -ErrorAction SilentlyContinue
+if (\$stillRunning) {
+  Write-Log 'Force stopping remaining PharmaOS process...'
+  Stop-Process -Id \$targetPid -Force -ErrorAction SilentlyContinue
+  Start-Sleep -Milliseconds 1000
+}
+# التأكد من عدم وجود نسخة أخرى من نفس المجلد تقفل الملفات
+Get-Process -Name 'pharmaos' -ErrorAction SilentlyContinue | Where-Object {
+  try { \$_.Path -eq \$exePath } catch { \$false }
+} | ForEach-Object {
+  Stop-Process -Id \$_.Id -Force -ErrorAction SilentlyContinue
+}
+Start-Sleep -Milliseconds 800
+
+try {
+  if (Test-Path -LiteralPath \$stage) { Remove-Item -LiteralPath \$stage -Recurse -Force -ErrorAction SilentlyContinue }
+  if (Test-Path -LiteralPath \$rollback) { Remove-Item -LiteralPath \$rollback -Recurse -Force -ErrorAction SilentlyContinue }
+  New-Item -ItemType Directory -Path \$stage -Force | Out-Null
+  New-Item -ItemType Directory -Path \$rollback -Force | Out-Null
+
+  # 2. حفظ نسخة سريعة للملفات التنفيذية فقط للرجوع عند الخطأ (بدون لمس قاعدة البيانات pharmaos_secure.db)
+  Write-Log 'Creating fast binary rollback point...'
+  Get-ChildItem -LiteralPath \$appDir -Force -ErrorAction SilentlyContinue | Where-Object {
+    \$_.Name -notlike '*.db*' -and \$_.Name -ne 'backups_local' -and \$_.Name -ne 'build_backups'
+  } | ForEach-Object {
+    Copy-Item -LiteralPath \$_.FullName -Destination \$rollback -Recurse -Force -ErrorAction SilentlyContinue
+  }
+
+  # 3. فك ضغط حزمة التحديث بأمان (يدعم Expand-Archive و .NET ZipFile للأجهزة القديمة)
+  Write-Log "Extracting update archive: \$zipPath"
+  try {
+    Add-Type -AssemblyName System.IO.Compression.FileSystem -ErrorAction Stop
+    [System.IO.Compression.ZipFile]::ExtractToDirectory(\$zipPath, \$stage)
+  } catch {
+    Expand-Archive -LiteralPath \$zipPath -DestinationPath \$stage -Force
+  }
+
+  \$sourceDir = \$stage
+  \$exeCheck = Get-ChildItem -LiteralPath \$stage -Filter 'pharmaos.exe' -Recurse -File | Select-Object -First 1
+  if (\$exeCheck) { \$sourceDir = \$exeCheck.DirectoryName }
+
+  # 4. نسخ ملفات التحديث الجديدة مع الحفاظ التام على قاعدة بيانات العميل
+  Write-Log "Copying updated files into: \$appDir"
+  Get-ChildItem -LiteralPath \$sourceDir -Force | Where-Object {
+    \$_.Name -notlike '*.db*'
+  } | ForEach-Object {
+    Copy-Item -LiteralPath \$_.FullName -Destination \$appDir -Recurse -Force
+  }
+
+  Write-Log 'Update applied successfully!'
+} catch {
+  Write-Log "ERROR during update: \$(\$_.Exception.Message)"
+  Write-Log 'Restoring previous binaries from rollback...'
+  if (Test-Path -LiteralPath \$rollback) {
+    Get-ChildItem -LiteralPath \$rollback -Force -ErrorAction SilentlyContinue | ForEach-Object {
+      Copy-Item -LiteralPath \$_.FullName -Destination \$appDir -Recurse -Force -ErrorAction SilentlyContinue
+    }
+  }
+} finally {
+  if (Test-Path -LiteralPath \$stage) { Remove-Item -LiteralPath \$stage -Recurse -Force -ErrorAction SilentlyContinue }
+  if (Test-Path -LiteralPath \$zipPath) { Remove-Item -LiteralPath \$zipPath -Force -ErrorAction SilentlyContinue }
+}
+
+if (Test-Path -LiteralPath \$exePath) {
+  Write-Log 'Relaunching PharmaOS...'
+  Start-Process -FilePath \$exePath -WorkingDirectory \$appDir
+} else {
+  Write-Log 'WARNING: pharmaos.exe not found after update!'
+}
+
+Start-Sleep -Milliseconds 600
+Remove-Item -LiteralPath \$MyInvocation.MyCommand.Path -Force -ErrorAction SilentlyContinue
+''';
+  }
+
+  /// إغلاق النظام وتثبيت التحديث تلقائياً عبر PowerShell UTF-8 BOM (بدون تعليق cmd/find نهائياً)
   static Future<bool> applyUpdateAndRestart(File zipFile) async {
     try {
+      if (isRunningInsideArchiveTemp()) {
+        debugPrint('⚠️ Cannot self-update while running inside WinRAR/7-Zip temp folder.');
+        return false;
+      }
+
       final exePath = Platform.resolvedExecutable;
       final appDir = File(exePath).parent.path;
       final tempDir = await getTemporaryDirectory();
       final stagingDir = p.join(tempDir.path, 'pharmaos_update_stage');
       final rollbackDir = p.join(tempDir.path, 'pharmaos_update_rollback');
-      final scriptFile = File(p.join(tempDir.path, 'pharmaos_apply_update.bat'));
+      final logPath = p.join(tempDir.path, 'pharmaos_update_log.txt');
+      final scriptFile = File(p.join(tempDir.path, 'pharmaos_apply_update.ps1'));
       final zipPath = zipFile.path;
 
-      final scriptContent = '''@echo off
-chcp 65001 > nul
-title PharmaOS Auto Updater
-echo =========================================================
-echo   جاري تثبيت تحديث نظام PharmaOS تلقائياً...
-echo =========================================================
+      final scriptContent = buildPowerShellUpdaterScript(
+        targetPid: pid,
+        exePath: exePath,
+        appDir: appDir,
+        zipPath: zipPath,
+        stagingDir: stagingDir,
+        rollbackDir: rollbackDir,
+        logPath: logPath,
+      );
 
-:wait_proc
-tasklist /FI "PID eq $pid" 2>nul | find /I "$pid" >nul
-if "%ERRORLEVEL%"=="0" (
-  timeout /t 1 /nobreak > nul
-  goto wait_proc
-)
-
-powershell -ExecutionPolicy Bypass -NoProfile -Command ^
-  "\$ErrorActionPreference = 'Stop'; ^
-   \$appDir = '$appDir'; ^
-   \$zipPath = '$zipPath'; ^
-   \$stage = '$stagingDir'; ^
-   \$rollback = '$rollbackDir'; ^
-   if (Test-Path \$stage) { Remove-Item \$stage -Recurse -Force }; ^
-   if (Test-Path \$rollback) { Remove-Item \$rollback -Recurse -Force }; ^
-   New-Item -ItemType Directory -Path \$stage -Force | Out-Null; ^
-   New-Item -ItemType Directory -Path \$rollback -Force | Out-Null; ^
-   Copy-Item -Path (Join-Path \$appDir '*') -Destination \$rollback -Recurse -Force -ErrorAction SilentlyContinue; ^
-   try { ^
-     Expand-Archive -Path \$zipPath -DestinationPath \$stage -Force; ^
-     \$sourceDir = \$stage; ^
-     \$exeCheck = Get-ChildItem -Path \$stage -Filter 'pharmaos.exe' -Recurse -File | Select-Object -First 1; ^
-     if (\$exeCheck) { \$sourceDir = \$exeCheck.DirectoryName }; ^
-     Copy-Item -Path (Join-Path \$sourceDir '*') -Destination \$appDir -Recurse -Force; ^
-   } catch { ^
-     Write-Host 'Update failed, restoring previous files...'; ^
-     Copy-Item -Path (Join-Path \$rollback '*') -Destination \$appDir -Recurse -Force -ErrorAction SilentlyContinue; ^
-   } finally { ^
-     if (Test-Path \$stage) { Remove-Item \$stage -Recurse -Force -ErrorAction SilentlyContinue }; ^
-     if (Test-Path \$zipPath) { Remove-Item \$zipPath -Force -ErrorAction SilentlyContinue }; ^
-   }"
-
-if exist "$exePath" (
-  echo تم التحديث بنجاح! جاري فتح النظام...
-  start "" "$exePath"
-)
-del "%~f0" > nul 2>&1
-exit
-''';
-
-      await scriptFile.writeAsString(scriptContent, encoding: utf8);
+      // كتابة السكريبت بـ UTF-8 BOM لضمان قراءة المسارات العربية 100% بدقة في Windows PowerShell 5.1
+      final utf8WithBom = <int>[0xEF, 0xBB, 0xBF, ...utf8.encode(scriptContent)];
+      await scriptFile.writeAsBytes(utf8WithBom, flush: true);
 
       await Process.start(
-        'cmd.exe',
-        ['/c', scriptFile.path],
+        'powershell.exe',
+        [
+          '-NoProfile',
+          '-ExecutionPolicy',
+          'Bypass',
+          '-WindowStyle',
+          'Hidden',
+          '-File',
+          scriptFile.path,
+        ],
         mode: ProcessStartMode.detached,
       );
 
@@ -538,6 +652,15 @@ exit
         builder: (context, setDialogState) {
           Future<void> startUpdateFlow() async {
             countdownTimer?.cancel();
+            if (isRunningInsideArchiveTemp()) {
+              setDialogState(() {
+                autoCountdown = 0;
+                isDownloading = false;
+                errorText =
+                    '⚠️ يبدو أن النظام يعمل حالياً من داخل ملف مضغوط (WinRAR) دون فك الضغط!\nيرجى فك ضغط الملف أولاً إلى مجلد دائم على القرص D أو سطح المكتب ثم فتح النظام والتحديث.';
+              });
+              return;
+            }
             setDialogState(() {
               autoCountdown = 0;
               isDownloading = true;
