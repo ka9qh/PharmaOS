@@ -15,6 +15,7 @@ class OwnerApiService {
   // حالة الاتصال والسحابة + نطاق العرض (الكل / فرع محدد / جهاز محدد)
   static final ValueNotifier<bool> isCloudOnline = ValueNotifier<bool>(true);
   static final ValueNotifier<String?> lastSyncError = ValueNotifier<String?>(null);
+  static final ValueNotifier<String?> licenseBlockedReason = ValueNotifier<String?>(null);
   static final ValueNotifier<OwnerViewScope> activeScope =
       ValueNotifier<OwnerViewScope>(OwnerViewScope.all);
   static final ValueNotifier<List<CloudBranch>> branchesNotifier =
@@ -123,8 +124,21 @@ class OwnerApiService {
           .timeout(const Duration(seconds: 8));
       if (res.statusCode == 200) {
         final data = jsonDecode(res.body);
+        if (data is List && data.isEmpty) {
+          licenseBlockedReason.value =
+              'تم إلغاء وحذف ترخيص هذه الصيدلية من لوحة تحكم المطور.';
+          await clearConfig();
+          return cfg;
+        }
         if (data is List && data.isNotEmpty) {
           final p = data.first as Map<String, dynamic>;
+          if (p['is_active'] != true) {
+            licenseBlockedReason.value =
+                'تم إيقاف ترخيص هذه الصيدلية مؤقتاً من قِبل الإدارة.';
+            await clearConfig();
+            return cfg;
+          }
+          licenseBlockedReason.value = null;
           final updated = OwnerConfig(
             pharmacyId: (p['id'] as num?)?.toInt() ?? cfg.pharmacyId,
             branchId: cfg.branchId,

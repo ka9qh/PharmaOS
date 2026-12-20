@@ -23,16 +23,16 @@ class TenantConfig {
   bool get isSinglePharmacy => licenseType == 'single';
 
   const TenantConfig({
-    this.pharmacyId = '2',
-    this.pharmacyName = 'صيدلية نموذجية',
-    this.licenseKey = 'PHARMAOS-COMMERCIAL-LIFETIME',
-    this.branchId = '2',
+    this.pharmacyId = '0',
+    this.pharmacyName = 'غير مفعل',
+    this.licenseKey = '',
+    this.branchId = '0',
     this.branchName = 'الفرع الرئيسي',
-    this.deviceId = 'POS-01',
+    this.deviceId = '',
     this.isCloudSyncEnabled = true,
     this.cloudServerUrl = '',
     this.licenseExpiry,
-    this.isActivated = true,
+    this.isActivated = false,
     this.licenseType = 'single',
     this.subscriptionType = 'lifetime',
     this.subscriptionEnd,
@@ -93,25 +93,26 @@ class TenantConfig {
   }
 
   factory TenantConfig.fromMap(Map<String, dynamic> map) {
+    final rawKey = (map['licenseKey'] ?? '').toString().trim();
     return TenantConfig(
       pharmacyId: (map['pharmacyId'] != null && map['pharmacyId'].toString().trim().isNotEmpty && map['pharmacyId'] != 'PHARM-LOCAL-01')
           ? map['pharmacyId'].toString()
-          : '2',
-      pharmacyName: map['pharmacyName'] ?? 'صيدلية نموذجية',
-      licenseKey: map['licenseKey'] ?? 'PHARMAOS-COMMERCIAL-LIFETIME',
+          : '0',
+      pharmacyName: (map['pharmacyName'] ?? 'غير مفعل').toString(),
+      licenseKey: rawKey,
       branchId: (map['branchId'] != null && map['branchId'].toString().trim().isNotEmpty && map['branchId'] != 'main')
           ? map['branchId'].toString()
-          : '2',
-      branchName: map['branchName'] ?? 'الفرع الرئيسي',
-      deviceId: map['deviceId'] ?? 'POS-01',
-      isCloudSyncEnabled: map['isCloudSyncEnabled'] ?? false,
-      cloudServerUrl: map['cloudServerUrl'] ?? '',
-      licenseExpiry: map['licenseExpiry'] != null ? DateTime.tryParse(map['licenseExpiry']) : null,
-      isActivated: map['isActivated'] ?? true,
-      licenseType: map['licenseType'] ?? 'single',
-      subscriptionType: map['subscriptionType'] ?? 'lifetime',
-      subscriptionEnd: map['subscriptionEnd'] != null ? DateTime.tryParse(map['subscriptionEnd']) : null,
-      pausedByAdmin: map['pausedByAdmin'] ?? false,
+          : '0',
+      branchName: (map['branchName'] ?? 'الفرع الرئيسي').toString(),
+      deviceId: (map['deviceId'] ?? '').toString(),
+      isCloudSyncEnabled: map['isCloudSyncEnabled'] ?? true,
+      cloudServerUrl: (map['cloudServerUrl'] ?? '').toString(),
+      licenseExpiry: map['licenseExpiry'] != null ? DateTime.tryParse(map['licenseExpiry'].toString()) : null,
+      isActivated: map['isActivated'] == true && rawKey.isNotEmpty,
+      licenseType: (map['licenseType'] ?? 'single').toString(),
+      subscriptionType: (map['subscriptionType'] ?? 'lifetime').toString(),
+      subscriptionEnd: map['subscriptionEnd'] != null ? DateTime.tryParse(map['subscriptionEnd'].toString()) : null,
+      pausedByAdmin: map['pausedByAdmin'] == true,
     );
   }
 

@@ -302,7 +302,7 @@ class DeviceBranchManagerService {
     return newDev;
   }
 
-  /// مزامنة بيانات الصيدلية الرسمية والفروع وكافة الأجهزة المسجلة مع السحابة
+  /// مزامنة الأجهزة المحلية المسجلة مع السحابة (بدون أي تعديل على جدول pharmacies المحمي)
   static Future<void> syncTopologyToCloud({
     required String supabaseUrl,
     required String apiKey,
@@ -312,8 +312,9 @@ class DeviceBranchManagerService {
     required String branchName,
     required String licenseType,
     required String currentDeviceId,
-    String licenseKey = 'PHARMAOS-COMMERCIAL-LIFETIME',
+    required String licenseKey,
   }) async {
+    if (licenseKey.trim().isEmpty || pharmacyIntId <= 0) return;
     final headers = {
       'apikey': apiKey,
       'Authorization': 'Bearer $apiKey',
@@ -323,21 +324,7 @@ class DeviceBranchManagerService {
     };
 
     try {
-      // 1) تحديث اسم الصيدلية ونوع الترخيص في جدول pharmacies
-      await http
-          .patch(
-            Uri.parse('$supabaseUrl/rest/v1/pharmacies?id=eq.$pharmacyIntId'),
-            headers: headers,
-            body: jsonEncode({
-              'name': pharmacyName,
-              'license_type': licenseType,
-            }),
-          )
-          .timeout(const Duration(seconds: 8));
-    } catch (_) {}
-
-    try {
-      // 2) مزامنة الجهاز الحالي وكافة الأجهزة المحلية في جدول cloud_devices
+      // مزامنة الجهاز الحالي وكافة الأجهزة المحلية في جدول cloud_devices فقط
       final devices = await getDevices();
       final branches = await getBranches();
       final branchNameById = {for (final b in branches) b.id: b.name};

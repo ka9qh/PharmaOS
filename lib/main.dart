@@ -46,11 +46,21 @@ Future<void> main() async {
   // 2) تهيئة خدمة الوقت والتاريخ الرسمي ورصد منتصف الليل التلقائي
   OfficialDateTimeService.initialize();
 
-  // 3) فحص التفعيل الدائم (ثلاثي الطبقات: SharedPreferences + ملف الخزنة + SQLite)
-  final bool isValid = await LicenseService.isLicenseValid();
+  // 3) فحص التفعيل الدائم مع التحقق من بصمة الجهاز والحالة السحابية الصارمة
+  final bool isValid = await LicenseService.isLicenseValid(checkCloudNow: true);
 
   // 4) فتح مسار التطبيق الأساسي فوراً بدون تحميل عمليات ثقيلة أثناء الإقلاع
   final router = AppRouter.build(initialLocation: isValid ? '/login' : '/activation');
+
+  // ربط القفل الفوري عن بُعد: فور إيقاف أو حذف الصيدلية من SuperAdmin يُطرد التطبيق فوراً إلى شاشة التفعيل
+  LicenseService.onLicenseRevokedOrPaused = (reason) {
+    OwnerLiveSyncService.stop();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      try {
+        router.go('/activation');
+      } catch (_) {}
+    });
+  };
 
   runApp(
     ProviderScope(

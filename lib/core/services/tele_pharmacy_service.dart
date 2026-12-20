@@ -91,7 +91,7 @@ class TeleConsultation {
 }
 
 class TelePharmacyService {
-  static String _cachedLicenseKey = 'PHARMAOS-COMMERCIAL-LIFETIME';
+  static String _cachedLicenseKey = '';
 
   static Map<String, String> _getHeaders(String apiKey, {String? licenseKey}) {
     final lKey = (licenseKey != null && licenseKey.trim().isNotEmpty)

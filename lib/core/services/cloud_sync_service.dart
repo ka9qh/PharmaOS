@@ -285,44 +285,36 @@ class CloudSyncService {
       int syncedMedsCount = 0;
       int syncedClosingsCount = 0;
 
-      // 1. تسجيل/التحقق من الصيدلية في جدول pharmacies
-      final pharmacyPayload = {
-        'name': tenantConfig.pharmacyName,
-        'license_key': tenantConfig.licenseKey,
-        'is_active': true,
-        'updated_at': DateTime.now().toIso8601String(),
-      };
-
-      final pRes = await _safePost(
-        '$supabaseUrl/rest/v1/pharmacies',
-        {
-          ...headers,
-          'Prefer': 'return=representation,resolution=merge-duplicates',
-        },
-        pharmacyPayload,
+      // 1. التحقق السحابي الصارم (قراءة فقط — ممنوع نهائياً إنشاء أو تعديل جدول pharmacies من تطبيق العميل!)
+      final cloudValid = await LicenseService.verifyLicenseCloudNow(
+        timeout: const Duration(seconds: 8),
+        notifyOnFailure: true,
       );
-
-      if (pRes == null) {
-        await _markPendingDirty(true);
-        return const CloudSyncResult(
+      if (!cloudValid) {
+        return CloudSyncResult(
           isSuccess: false,
-          message: 'تعذر الوصول إلى السيرفر حالياً؛ العمليات محفوظة وستتم مزامنتها تلقائياً عند توفر الإنترنت.',
+          message: LicenseService.lockReasonNotifier.value ??
+              'ترخيص هذه الصيدلية موقوف أو ملغي من لوحة التحكم.',
         );
       }
 
-      if (pRes.statusCode >= 200 && pRes.statusCode < 300) {
-        final pData = jsonDecode(pRes.body);
-        if (pData is List && pData.isNotEmpty) {
-          final realId = pData.first['id'].toString();
-          if (tenantConfig.pharmacyId != realId) {
-            tenantConfig = tenantConfig.copyWith(pharmacyId: realId);
-            await LicenseService.saveTenantConfig(tenantConfig);
-          }
-        }
+      // إعادة تحميل بيانات الصيدلية الموثقة بعد التحقق السحابي
+      tenantConfig = await LicenseService.getTenantConfig();
+      if (!tenantConfig.isActivated || tenantConfig.pausedByAdmin) {
+        return const CloudSyncResult(
+          isSuccess: false,
+          message: 'ترخيص هذه الصيدلية موقوف حالياً.',
+        );
       }
 
-      final pharmacyIntId = _resolveIntId(tenantConfig.pharmacyId, 2);
-      final branchIntId = _resolveIntId(tenantConfig.branchId, 2);
+      final pharmacyIntId = _resolveIntId(tenantConfig.pharmacyId, 0);
+      final branchIntId = _resolveIntId(tenantConfig.branchId, 0);
+      if (pharmacyIntId <= 0) {
+        return const CloudSyncResult(
+          isSuccess: false,
+          message: 'معرّف الصيدلية غير موثق بعد — أعد التفعيل عند توفر الإنترنت.',
+        );
+      }
 
       // مزامنة بيانات الصيدلية الرسمية والأجهزة المرتبطة بها
       await DeviceBranchManagerService.syncTopologyToCloud(

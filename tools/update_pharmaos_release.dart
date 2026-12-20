@@ -1,5 +1,6 @@
 import 'dart:io';
 import 'package:path/path.dart' as p;
+import 'package:sqlite3/sqlite3.dart';
 
 void main() async {
   final targetDirs = [
@@ -67,12 +68,14 @@ void main() async {
       }
     }
 
-    // 2. Copy healthy database
+    // 2. Copy healthy database AND sanitize all developer/tenant licenses & transactions
+    // حتى تبدأ كل نسخة عميل نظيفة 100% وتطلب رمز تفعيل خاص بجهاز العميل بدون أي بيانات خاصة بالمطور
     final healthyDb = File('C:\\Users\\hp\\AppData\\Roaming\\com.example\\pharmaos\\pharmaos_secure.db');
     if (await healthyDb.exists()) {
       final destDb = File(p.join(targetDir.path, 'pharmaos_secure.db'));
       await healthyDb.copy(destDb.path);
-      print('✅ Copied healthy pre-seeded database (pharmaos_secure.db)');
+      _sanitizeDeliveryDatabase(destDb.path);
+      print('✅ Copied & SANITIZED clean delivery database (pharmaos_secure.db | 0 licenses, 33K+ catalog intact)');
     }
 
     // 3. Copy Mobile Owner APK if present
@@ -89,13 +92,24 @@ void main() async {
       print('✅ Copied Android Owner APK from releases');
     }
 
-    // 4. Copy Super Admin Windows App if present
+    // 4. Copy Super Admin Windows App if present (resilient if SuperAdmin is currently open)
     final superAdminSource = Directory('C:\\pharmasy\\pharmaos_super_admin\\build\\windows\\x64\\runner\\Release');
     if (await superAdminSource.exists()) {
       final superAdminTarget = Directory(p.join(targetDir.path, 'لوحة_تحكم_المطور_SuperAdmin'));
-      if (await superAdminTarget.exists()) await superAdminTarget.delete(recursive: true);
-      await _copyDirectory(superAdminSource, superAdminTarget);
-      
+      try {
+        if (await superAdminTarget.exists()) {
+          try {
+            await superAdminTarget.delete(recursive: true);
+          } catch (_) {
+            // SuperAdmin is currently running -> overwrite unlocked files in place
+          }
+        }
+        await _copyDirectory(superAdminSource, superAdminTarget);
+        print('✅ Copied Super Admin Windows app & created launcher');
+      } catch (e) {
+        print('⚠️ Super Admin app in use (close SuperAdmin & re-run sync to replace exe): $e');
+      }
+
       final adminLauncher = File(p.join(targetDir.path, 'تشغيل_لوحة_تحكم_المطور_SuperAdmin.bat'));
       await adminLauncher.writeAsString('''@echo off
 chcp 65001 > nul
@@ -103,7 +117,6 @@ title PharmaOS Super Admin - مركز التحكم بالمطور
 start "" "%~dp0لوحة_تحكم_المطور_SuperAdmin\\pharmaos_super_admin.exe"
 exit
 ''', mode: FileMode.write);
-      print('✅ Copied Super Admin Windows app & created launcher');
     }
 
     // 5. Create clean batch launcher
@@ -180,5 +193,96 @@ Future<void> _copyDirectory(Directory source, Directory destination) async {
         } catch (_) {}
       }
     }
+  }
+}
+
+/// تعقيم قاعدة البيانات المرفقة في نسخة التسليم للعملاء:
+/// تحافظ على دليل الـ 33,558 دواء والشركات والموردين وشجرة الحسابات وحساب admin،
+/// وتمسح نهائياً أي ترخيص أو فواتير أو ديون أو إعدادات تخص جهاز المطور.
+void _sanitizeDeliveryDatabase(String dbPath) {
+  final db = sqlite3.open(dbPath);
+  try {
+    db.execute('PRAGMA foreign_keys = OFF;');
+    final existingTables = db
+        .select("SELECT name FROM sqlite_master WHERE type='table'")
+        .map((r) => r['name'].toString())
+        .toSet();
+
+    const tablesToWipe = [
+      'licenses',
+      'sale_items',
+      'sales',
+      'purchase_items',
+      'purchases',
+      'return_items',
+      'returns',
+      'supplier_return_replacements',
+      'supplier_return_items',
+      'supplier_returns',
+      'purchase_return_items',
+      'purchase_returns',
+      'batches',
+      'vendor_payments',
+      'customer_payments',
+      'customers',
+      'expenses',
+      'day_closings',
+      'journal_entry_lines',
+      'journal_entries',
+      'audit_logs',
+      'stocktake_items',
+      'stocktake_sessions',
+      'legacy_balances',
+      'owner_capital_entries',
+      'archived_documents',
+      'messages_log',
+      'inventory_write_offs',
+      'inventory_reconciliations',
+      'held_invoices',
+      'prescriptions',
+      'doctors',
+      'worker_advances',
+      'worker_attendance',
+      'payroll',
+      'workers',
+      'fixed_assets',
+      'cheques',
+      'quotation_items',
+      'quotations',
+      'warehouse_transfer_items',
+      'warehouse_transfers',
+      'stock_transfers',
+      'needed_items',
+    ];
+
+    db.execute('BEGIN TRANSACTION;');
+    for (final tbl in tablesToWipe) {
+      if (existingTables.contains(tbl)) {
+        db.execute('DELETE FROM "$tbl";');
+      }
+    }
+    if (existingTables.contains('settings')) {
+      db.execute("UPDATE settings SET value = 'صيدلية جديدة' WHERE key = 'pharmacy_name';");
+      db.execute(
+        "DELETE FROM settings WHERE key IN ("
+        "'ai_agent_learning_memory_v1',"
+        "'license_paused_by_admin_v1',"
+        "'license_lock_reason_v1',"
+        "'pharmacy_phone',"
+        "'pharmacy_address',"
+        "'pharmacy_email'"
+        ");",
+      );
+    }
+    db.execute('COMMIT;');
+    db.execute('PRAGMA foreign_keys = ON;');
+    db.execute('VACUUM;');
+
+    final licCount = db.select('SELECT COUNT(*) AS c FROM licenses').first['c'] as int;
+    if (licCount != 0) {
+      throw StateError('Delivery DB sanitization failed: licenses still has $licCount rows!');
+    }
+  } finally {
+    db.dispose();
   }
 }

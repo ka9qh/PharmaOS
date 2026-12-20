@@ -30,7 +30,7 @@ class _SecureActivationTokensCardState extends State<SecureActivationTokensCard>
   String _licenseType = 'single';
   String _hardwareId = 'LOADING...';
   String _activationRequestCode = '';
-  String _licenseKey = 'PHARMAOS-COMMERCIAL-LIFETIME';
+  String _licenseKey = '';
   String _supabaseUrl = CloudSyncService.defaultSupabaseUrl;
   String _supabaseKey = CloudSyncService.defaultSupabaseAnonKey;
   String _deviceId = 'POS-01';
@@ -68,7 +68,7 @@ class _SecureActivationTokensCardState extends State<SecureActivationTokensCard>
           _licenseType = tenantConfig.licenseType;
           _hardwareId = hwId;
           _activationRequestCode = reqCode;
-          _licenseKey = tenantConfig.licenseKey.isNotEmpty ? tenantConfig.licenseKey : 'PHARMAOS-COMMERCIAL-LIFETIME';
+          _licenseKey = tenantConfig.licenseKey;
           _supabaseUrl = activeUrl;
           _supabaseKey = activeKey;
           _isLoading = false;

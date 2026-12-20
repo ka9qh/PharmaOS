@@ -22,12 +22,52 @@ class _ActivationScreenState extends State<ActivationScreen> {
   bool _isLoading = false;
   String _errorMsg = '';
   bool _isMultiBranch = false;
+  bool _isPausedAccount = false;
   String? _deviceCode;
 
   @override
   void initState() {
     super.initState();
     _loadDeviceCode();
+    _loadInitialLockState();
+  }
+
+  Future<void> _loadInitialLockState() async {
+    try {
+      final cfg = await LicenseService.getTenantConfig();
+      if (!mounted) return;
+      if (cfg.pausedByAdmin && cfg.licenseKey.isNotEmpty) {
+        setState(() {
+          _isPausedAccount = true;
+          if (_licenseCtrl.text.trim().isEmpty) {
+            _licenseCtrl.text = cfg.licenseKey;
+          }
+        });
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _recheckStatus() async {
+    setState(() {
+      _isLoading = true;
+      _errorMsg = '';
+    });
+    final ok = await LicenseService.verifyLicenseCloudNow(
+      timeout: const Duration(seconds: 8),
+      notifyOnFailure: false,
+    );
+    if (!mounted) return;
+    if (ok) {
+      OwnerLiveSyncService.start();
+      CloudSyncService().initDesktopLiveSync();
+      context.go('/login');
+    } else {
+      setState(() {
+        _isLoading = false;
+        _errorMsg = LicenseService.lockReasonNotifier.value ??
+            'الترخيص ما يزال موقوفاً أو غير مفعّل. تواصل مع المطور.';
+      });
+    }
   }
 
   @override
@@ -160,6 +200,47 @@ class _ActivationScreenState extends State<ActivationScreen> {
                     textAlign: TextAlign.center,
                     style: TextStyle(color: AppColors.textSecondary),
                   ),
+                  ValueListenableBuilder<String?>(
+                    valueListenable: LicenseService.lockReasonNotifier,
+                    builder: (_, reason, __) {
+                      if (reason == null || reason.trim().isEmpty) {
+                        return const SizedBox.shrink();
+                      }
+                      return Container(
+                        margin: const EdgeInsets.only(top: 16),
+                        padding: const EdgeInsets.all(12),
+                        decoration: BoxDecoration(
+                          color: Colors.red.shade50,
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(color: Colors.red.shade300),
+                        ),
+                        child: Row(
+                          children: [
+                            Icon(Icons.lock_rounded, color: Colors.red.shade700),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: Text(
+                                reason,
+                                style: TextStyle(
+                                  color: Colors.red.shade900,
+                                  fontWeight: FontWeight.bold,
+                                  fontSize: 12.5,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      );
+                    },
+                  ),
+                  if (_isPausedAccount) ...[
+                    const SizedBox(height: 10),
+                    OutlinedButton.icon(
+                      onPressed: _isLoading ? null : _recheckStatus,
+                      icon: const Icon(Icons.refresh_rounded, size: 18),
+                      label: const Text('إعادة التحقق بعد إلغاء الإيقاف من الإدارة'),
+                    ),
+                  ],
                   const SizedBox(height: 24),
 
                   // الخطوة 1: رمز الجهاز

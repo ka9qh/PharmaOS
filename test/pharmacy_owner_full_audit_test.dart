@@ -6,6 +6,7 @@ import 'package:drift/drift.dart' as drift;
 import 'package:drift/native.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
 import 'package:pharmaos/app/app_route_registry.dart';
 import 'package:pharmaos/core/database/app_database.dart';
 import 'package:pharmaos/core/di/service_locator.dart';
@@ -455,41 +456,52 @@ void main() {
     });
 
     test('Triple-redundant license persistence survives SharedPreferences wipe on old laptops', () async {
+      final vaultDir = Directory('${Directory.systemTemp.path}\\pharmaos_vault_t4_${DateTime.now().millisecondsSinceEpoch}');
+      await vaultDir.create(recursive: true);
+      LicenseService.testVaultDirOverride = vaultDir;
+      LicenseService.testHardwareIdOverride = 'WMIC-OLD-LAPTOP-2GB';
       LicenseService.clearMemoryCacheForTesting();
       SharedPreferences.setMockInitialValues({});
 
-      // 1. Activate once & save across SharedPreferences + Vault + SQLite licenses table
-      const activated = TenantConfig(
-        pharmacyId: '7',
-        pharmacyName: 'صيدلية الأمل',
-        licenseKey: 'PHARMAOS-SINGLE-TEST-9999',
-        branchId: '7',
-        branchName: 'الفرع الرئيسي',
-        deviceId: 'WMIC-OLD-LAPTOP-2GB',
-        isActivated: true,
-        pausedByAdmin: false,
-      );
-      await LicenseService.saveTenantConfig(activated);
+      try {
+        // 1. Activate once & save across SharedPreferences + Vault + SQLite licenses table
+        const activated = TenantConfig(
+          pharmacyId: '7',
+          pharmacyName: 'صيدلية الأمل',
+          licenseKey: 'PHARMAOS-SINGLE-TEST-9999',
+          branchId: '7',
+          branchName: 'الفرع الرئيسي',
+          deviceId: 'WMIC-OLD-LAPTOP-2GB',
+          isActivated: true,
+          pausedByAdmin: false,
+        );
+        await LicenseService.saveTenantConfig(activated);
 
-      // Verify stored in SQLite licenses table
-      final dbLic = await db.select(db.licenses).get();
-      expect(dbLic.length, 1);
-      expect(dbLic.first.licenseKey, 'PHARMAOS-SINGLE-TEST-9999');
+        // Verify stored in SQLite licenses table
+        final dbLic = await db.select(db.licenses).get();
+        expect(dbLic.length, 1);
+        expect(dbLic.first.licenseKey, 'PHARMAOS-SINGLE-TEST-9999');
 
-      // 2. Simulate SharedPreferences wipe/corruption on old 2GB RAM laptop + app restart
-      SharedPreferences.setMockInitialValues({});
-      LicenseService.clearMemoryCacheForTesting();
+        // 2. Simulate SharedPreferences wipe/corruption on SAME 2GB RAM laptop + app restart
+        SharedPreferences.setMockInitialValues({});
+        LicenseService.clearMemoryCacheForTesting();
 
-      // 3. System MUST automatically recover activation without showing activation screen again!
-      final restored = await LicenseService.getTenantConfig();
-      expect(restored.isActivated, isTrue);
-      expect(restored.licenseKey, 'PHARMAOS-SINGLE-TEST-9999');
-      expect(restored.pharmacyName, 'صيدلية الأمل');
-      expect(await LicenseService.isLicenseValid(), isTrue);
+        // 3. System MUST automatically recover activation on the SAME hardware without showing activation screen again!
+        final restored = await LicenseService.getTenantConfig();
+        expect(restored.isActivated, isTrue);
+        expect(restored.licenseKey, 'PHARMAOS-SINGLE-TEST-9999');
+        expect(restored.pharmacyName, 'صيدلية الأمل');
+        expect(await LicenseService.isLicenseValid(), isTrue);
 
-      // 4. Only if admin pauses it should isLicenseValid() return false
-      await LicenseService.saveTenantConfig(restored.copyWith(pausedByAdmin: true));
-      expect(await LicenseService.isLicenseValid(), isFalse);
+        // 4. Only if admin pauses it should isLicenseValid() return false
+        await LicenseService.saveTenantConfig(restored.copyWith(pausedByAdmin: true));
+        expect(await LicenseService.isLicenseValid(), isFalse);
+      } finally {
+        LicenseService.testHardwareIdOverride = null;
+        LicenseService.testVaultDirOverride = null;
+        LicenseService.clearMemoryCacheForTesting();
+        if (await vaultDir.exists()) await vaultDir.delete(recursive: true);
+      }
     });
 
     test('Plan 1: Unified Supplier & Customer Accounts + Multi-Currency + Live Purchase/Payment AppRefreshBus', () async {
@@ -1906,6 +1918,130 @@ void main() {
         if (await tmpDir.exists()) {
           await tmpDir.delete(recursive: true);
         }
+      }
+    });
+
+    test('17. أمان التراخيص: منع فتح النسخة على جهاز آخر + القفل الفوري عند الإيقاف/الحذف من SuperAdmin + منع إنشاء مفاتيح بدون إذن', () async {
+      final vaultDir = Directory('${Directory.systemTemp.path}\\pharmaos_vault_t17_${DateTime.now().millisecondsSinceEpoch}');
+      await vaultDir.create(recursive: true);
+      LicenseService.testVaultDirOverride = vaultDir;
+      String? lastKillReason;
+      LicenseService.onLicenseRevokedOrPaused = (r) => lastKillReason = r;
+
+      try {
+        // أ) تفعيل على جهاز المطور (Machine A)
+        LicenseService.testHardwareIdOverride = 'WMIC-DEV-MACHINE-AAA';
+        LicenseService.clearMemoryCacheForTesting();
+        SharedPreferences.setMockInitialValues({});
+
+        const devLicense = TenantConfig(
+          pharmacyId: '466',
+          pharmacyName: 'الربيع العربي',
+          licenseKey: 'PHOS-SINGLE-HPMH-2M97-LIFETIME',
+          branchId: '16',
+          branchName: 'الفرع الرئيسي',
+          deviceId: 'WMIC-DEV-MACHINE-AAA',
+          isActivated: true,
+          pausedByAdmin: false,
+        );
+        await LicenseService.saveTenantConfig(devLicense);
+        expect(await LicenseService.isLicenseValid(), isTrue);
+
+        // ب) نسخ قاعدة البيانات/المجلد إلى جهاز الصديق (Machine B) -> يجب الرفض الفوري ومحو الترخيص الأجنبي!
+        LicenseService.testHardwareIdOverride = 'WMIC-FRIEND-MACHINE-BBB';
+        LicenseService.clearMemoryCacheForTesting();
+        SharedPreferences.setMockInitialValues({});
+
+        expect(await LicenseService.isLicenseValid(), isFalse);
+        final cfgOnFriend = await LicenseService.getTenantConfig();
+        expect(cfgOnFriend.isActivated, isFalse);
+        expect(cfgOnFriend.licenseKey, isEmpty);
+        expect((await db.select(db.licenses).get()).isEmpty, isTrue);
+
+        // ج) العودة لجهاز المطور وإعادة حفظ ترخيصه، ثم اختبار إيقاف الصيدلية من SuperAdmin (is_active=false)
+        LicenseService.testHardwareIdOverride = 'WMIC-DEV-MACHINE-AAA';
+        LicenseService.clearMemoryCacheForTesting();
+        SharedPreferences.setMockInitialValues({});
+        await LicenseService.saveTenantConfig(devLicense);
+
+        LicenseService.testCloudGetOverride = (uri, headers) async {
+          if (uri.path.contains('/rest/v1/pharmacies')) {
+            return http.Response.bytes(
+              utf8.encode(jsonEncode([
+                {'id': 466, 'name': 'الربيع العربي', 'is_active': false, 'license_type': 'single'}
+              ])),
+              200,
+              headers: {'content-type': 'application/json; charset=utf-8'},
+            );
+          }
+          return http.Response('[]', 200);
+        };
+
+        lastKillReason = null;
+        expect(await LicenseService.verifyLicenseCloudNow(), isFalse);
+        expect(lastKillReason, contains('إيقاف'));
+        expect(await LicenseService.isLicenseValid(), isFalse);
+
+        // حتى لو مسح SharedPreferences، يبقى القفل محفوظاً في Vault و SQLite!
+        SharedPreferences.setMockInitialValues({});
+        LicenseService.clearMemoryCacheForTesting();
+        expect(await LicenseService.isLicenseValid(), isFalse);
+
+        // د) إعادة تفعيل الصيدلية من SuperAdmin (is_active=true + بصمة الجهاز مطابقة) -> يفتح فوراً
+        LicenseService.testCloudGetOverride = (uri, headers) async {
+          if (uri.path.contains('/rest/v1/pharmacies')) {
+            return http.Response.bytes(
+              utf8.encode(jsonEncode([
+                {'id': 466, 'name': 'الربيع العربي', 'is_active': true, 'license_type': 'single'}
+              ])),
+              200,
+              headers: {'content-type': 'application/json; charset=utf-8'},
+            );
+          }
+          if (uri.path.contains('/rest/v1/branches')) {
+            return http.Response.bytes(
+              utf8.encode(jsonEncode([
+                {
+                  'id': 16,
+                  'name': 'الفرع الرئيسي',
+                  'is_active': true,
+                  'branch_activation_key': 'MAIN-BR01',
+                  'device_fingerprint': 'WMIC-DEV-MACHINE-AAA',
+                  'branch_device_fingerprint': null,
+                }
+              ])),
+              200,
+              headers: {'content-type': 'application/json; charset=utf-8'},
+            );
+          }
+          return http.Response('[]', 200);
+        };
+        expect(await LicenseService.isLicenseValid(checkCloudNow: true), isTrue);
+
+        // هـ) حذف الصيدلية نهائياً من SuperAdmin (pharmacies ترجع []) -> يمسح الترخيص محلياً فوراً ويطرد للتفعيل!
+        LicenseService.testCloudGetOverride = (uri, headers) async {
+          return http.Response('[]', 200);
+        };
+        lastKillReason = null;
+        expect(await LicenseService.verifyLicenseCloudNow(), isFalse);
+        expect(lastKillReason, contains('إلغاء وحذف'));
+        expect((await LicenseService.getTenantConfig()).isActivated, isFalse);
+        expect((await db.select(db.licenses).get()).isEmpty, isTrue);
+
+        // و) التأكد أن تطبيق العميل ممنوع نهائياً من إنشاء مفاتيح تفعيل بنفسه
+        final selfMint = await LicenseService.registerNewUniquePharmacy(
+          pharmacyName: 'صيدلية وهمية',
+          licenseType: 'single',
+        );
+        expect(selfMint.ok, isFalse);
+      } finally {
+        LicenseService.testHardwareIdOverride = null;
+        LicenseService.testCloudGetOverride = null;
+        LicenseService.testVaultDirOverride = null;
+        LicenseService.onLicenseRevokedOrPaused = null;
+        LicenseService.lockReasonNotifier.value = null;
+        LicenseService.clearMemoryCacheForTesting();
+        if (await vaultDir.exists()) await vaultDir.delete(recursive: true);
       }
     });
   });

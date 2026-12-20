@@ -7,6 +7,7 @@ import '../theme/owner_theme.dart';
 import 'comprehensive_invoices_screen.dart';
 import 'dashboard_tab.dart';
 import 'live_screen_cctv_screen.dart';
+import 'login_screen.dart';
 import 'remote_inventory_screen.dart';
 import 'system_modules_screen.dart';
 
@@ -34,6 +35,21 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> {
     }
     if (cfg != null) {
       final hydrated = await OwnerApiService.fetchPharmacyProfile(cfg);
+      final blocked = OwnerApiService.licenseBlockedReason.value;
+      if (blocked != null && mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(blocked),
+            backgroundColor: Colors.red.shade700,
+            duration: const Duration(seconds: 6),
+          ),
+        );
+        Navigator.of(context).pushAndRemoveUntil(
+          MaterialPageRoute(builder: (_) => const LoginScreen()),
+          (_) => false,
+        );
+        return;
+      }
       await Future.wait([
         OwnerApiService.fetchBranches(hydrated),
         OwnerApiService.fetchDevices(hydrated),

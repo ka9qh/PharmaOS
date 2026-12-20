@@ -92,7 +92,8 @@ class OwnerLiveSyncService {
   static final Set<String> _processedMessageIds = {};
 
   static String? lastChatError;
-  static String _activeLicenseKey = 'PHARMAOS-COMMERCIAL-LIFETIME';
+  static String _activeLicenseKey = '';
+  static int _pollCycleCount = 0;
 
   static String _generateUuidV4() {
     final random = math.Random();
@@ -207,12 +208,27 @@ class OwnerLiveSyncService {
 
     try {
       final tenantConfig = await LicenseService.getTenantConfig();
-      if (!tenantConfig.isActivated || tenantConfig.licenseKey.trim().isEmpty) {
+      if (!tenantConfig.isActivated ||
+          tenantConfig.pausedByAdmin ||
+          tenantConfig.licenseKey.trim().isEmpty) {
         return;
       }
       // تقليل وتيرة الاستطلاع تلقائياً عند انقطاع الإنترنت لتوفير المعالج والرام على الأجهزة القديمة
       if (_consecutiveFailures >= 3 && DateTime.now().second % 18 > 6) {
         return;
+      }
+
+      // فحص دوري صارم لحالة الترخيص في السحابة كل ~24 ثانية (لاكتشاف الإيقاف أو الحذف من SuperAdmin فوراً)
+      _pollCycleCount++;
+      if (_pollCycleCount == 1 || _pollCycleCount % 4 == 0) {
+        final stillValid = await LicenseService.verifyLicenseCloudNow(
+          timeout: const Duration(seconds: 5),
+          notifyOnFailure: true,
+        );
+        if (!stillValid) {
+          stop();
+          return;
+        }
       }
       _activeLicenseKey = tenantConfig.licenseKey;
       final supabaseUrl = await CloudSyncService.getSupabaseUrl();
@@ -290,6 +306,28 @@ class OwnerLiveSyncService {
 
     try {
       switch (cmd.type) {
+        case 'license_paused':
+          stop();
+          await LicenseService.revokeLocalLicense(
+            reason: cmd.payload['reason']?.toString().trim().isNotEmpty == true
+                ? cmd.payload['reason'].toString().trim()
+                : 'تم إيقاف ترخيص هذه الصيدلية مؤقتاً من لوحة تحكم المطور.',
+            clearCompletely: false,
+            notifyCallback: true,
+          );
+          return;
+
+        case 'license_revoked':
+          stop();
+          await LicenseService.revokeLocalLicense(
+            reason: cmd.payload['reason']?.toString().trim().isNotEmpty == true
+                ? cmd.payload['reason'].toString().trim()
+                : 'تم إلغاء وحذف ترخيص هذه الصيدلية نهائياً من لوحة تحكم المطور.',
+            clearCompletely: true,
+            notifyCallback: true,
+          );
+          return;
+
         case 'backup':
           final backupResult =
               await MultiDestinationBackupService.performFullBackup(
