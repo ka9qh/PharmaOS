@@ -264,16 +264,16 @@ class _PosScreenState extends ConsumerState<PosScreen> {
   void _onRapidSearchChanged(String raw) {
     _rapidSearchDebounce?.cancel();
     final q = raw.trim();
-    if (q.length < 2) {
+    if (q.isEmpty) {
       if (_rapidSuggestions.isNotEmpty) {
         setState(() => _rapidSuggestions = []);
       }
       return;
     }
-    _rapidSearchDebounce = Timer(const Duration(milliseconds: 140), () async {
+    _rapidSearchDebounce = Timer(const Duration(milliseconds: 110), () async {
       try {
-        final meds = await sl<MedicinesRepository>().getAll(searchQuery: q);
-        final top = meds.take(7).toList();
+        final meds = await sl<MedicinesRepository>().getAll(searchQuery: q, limit: 10);
+        final top = meds.take(8).toList();
         final invRepo = sl<InventoryRepository>();
         final enriched = <({MedicineEntity med, int stock})>[];
         for (final m in top) {

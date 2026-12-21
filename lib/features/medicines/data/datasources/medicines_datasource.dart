@@ -27,6 +27,23 @@ class MedicinesDataSourceImpl implements MedicinesDataSource {
   // حد افتراضي ذكي (200 صنف) يمنع التهام الرام على الأجهزة القديمة (2GB RAM) بينما يظل البحث شاملاً لجميع الـ 33,558 دواء عبر FTS5/SQL
   static const int _defaultLimit = 200;
 
+  /// تطبيع الحروف العربية (أ/إ/آ -> ا، ة -> ه، ى -> ي، إزالة التشكيل) لتطابق فوري دقيق من أول حرف
+  static String _normalizeArabic(String input) {
+    return input
+        .trim()
+        .toLowerCase()
+        .replaceAll(RegExp(r'[\u064B-\u065F\u0670]'), '')
+        .replaceAll('أ', 'ا')
+        .replaceAll('إ', 'ا')
+        .replaceAll('آ', 'ا')
+        .replaceAll('ٱ', 'ا')
+        .replaceAll('ة', 'ه')
+        .replaceAll('ى', 'ي');
+  }
+
+  static String _sqlNorm(String col) =>
+      "REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(LOWER(COALESCE($col, '')), 'أ','ا'), 'إ','ا'), 'آ','ا'), 'ٱ','ا'), 'ة','ه'), 'ى','ي')";
+
   @override
   Future<List<MedicineRow>> getAll({String? searchQuery, int? limit}) async {
     final q = searchQuery?.trim();
@@ -40,30 +57,117 @@ class MedicinesDataSourceImpl implements MedicinesDataSource {
       return query.get();
     }
 
-    // 1) محاولة بحث سريع عبر FTS5 (الأنسب لدعم مخزون ضخم من الأدوية).
-    final ftsIds = await _db.searchMedicineIdsFast(q, limit: effectiveLimit);
-    if (ftsIds.isNotEmpty) {
-      final query = _db.select(_db.medicines)
-        ..where((m) => m.id.isIn(ftsIds) & m.isActive.equals(true));
-      final rows = await query.get();
-      final order = {for (var i = 0; i < ftsIds.length; i++) ftsIds[i]: i};
-      rows.sort((a, b) => (order[a.id] ?? 0).compareTo(order[b.id] ?? 0));
-      return rows;
+    final collectedIds = <int>[];
+    final seenIds = <int>{};
+    void addIds(Iterable<int> ids) {
+      for (final id in ids) {
+        if (seenIds.add(id)) {
+          collectedIds.add(id);
+          if (collectedIds.length >= effectiveLimit) break;
+        }
+      }
     }
 
-    // 2) fallback: بحث LIKE
-    final pattern = '%$q%';
-    final query = _db.select(_db.medicines)
-      ..where((m) =>
-          m.isActive.equals(true) &
-          (m.nameAr.like(pattern) |
-              m.nameEn.like(pattern) |
-              m.nameScientific.like(pattern) |
-              m.barcode.like(pattern) |
-              m.sku.like(pattern)))
-      ..orderBy([(m) => OrderingTerm.asc(m.nameAr)])
-      ..limit(effectiveLimit);
-    return query.get();
+    // 1) مطابقة فورية للباركود / SKU أو بداية الاسم (تستفيد مباشرة من فهارس B-Tree في < 2ms)
+    final prefix = '$q%';
+    final fastRows = await _db.customSelect(
+      '''
+      SELECT id FROM medicines
+      WHERE is_active = 1 AND (
+        barcode = ? OR sku = ? OR name_ar LIKE ? OR name_en LIKE ?
+      )
+      ORDER BY
+        CASE
+          WHEN barcode = ? OR sku = ? THEN 0
+          WHEN name_ar LIKE ? THEN 1
+          ELSE 2
+        END,
+        LENGTH(name_ar) ASC,
+        name_ar ASC
+      LIMIT ?
+      ''',
+      variables: [
+        Variable.withString(q),
+        Variable.withString(q),
+        Variable.withString(prefix),
+        Variable.withString(prefix),
+        Variable.withString(q),
+        Variable.withString(q),
+        Variable.withString(prefix),
+        Variable.withInt(effectiveLimit),
+      ],
+    ).get();
+    addIds(fastRows.map((r) => r.read<int>('id')));
+
+    // 2) إن لم يكتمل العدد: بحث FTS5 السريع على كامل الدليل (للكلمات الكاملة وبادئاتها)
+    if (collectedIds.length < effectiveLimit && q.length >= 2) {
+      final ftsIds = await _db.searchMedicineIdsFast(q, limit: effectiveLimit);
+      addIds(ftsIds);
+    }
+
+    // 3) إن لم يكتمل العدد: بحث شامل مع تطبيع العربية وتعدد الكلمات (مثل "كنزار 50" أو "امول" أو "لوسارتان")
+    if (collectedIds.length < effectiveLimit) {
+      final normQ = _normalizeArabic(q);
+      final tokens = normQ
+          .split(RegExp(r'\s+'))
+          .where((t) => t.isNotEmpty)
+          .take(5)
+          .toList();
+
+      if (tokens.isNotEmpty) {
+        final normAr = _sqlNorm('name_ar');
+        final normSci = _sqlNorm('name_scientific');
+        final tokenClauses = <String>[];
+        final vars = <Variable<Object>>[];
+
+        for (final tok in tokens) {
+          final likeTok = '%$tok%';
+          tokenClauses.add(
+            '($normAr LIKE ? OR LOWER(COALESCE(name_en, \'\')) LIKE ? OR $normSci LIKE ? OR LOWER(COALESCE(barcode, \'\')) LIKE ? OR LOWER(COALESCE(sku, \'\')) LIKE ?)',
+          );
+          vars.addAll([
+            Variable.withString(likeTok),
+            Variable.withString(likeTok),
+            Variable.withString(likeTok),
+            Variable.withString(likeTok),
+            Variable.withString(likeTok),
+          ]);
+        }
+
+        final firstPrefix = '${tokens.first}%';
+        vars.addAll([
+          Variable.withString(firstPrefix),
+          Variable.withString(firstPrefix),
+          Variable.withInt(effectiveLimit),
+        ]);
+
+        final broadRows = await _db.customSelect(
+          '''
+          SELECT id FROM medicines
+          WHERE is_active = 1 AND ${tokenClauses.join(' AND ')}
+          ORDER BY
+            CASE
+              WHEN $normAr LIKE ? OR LOWER(COALESCE(name_en, '')) LIKE ? THEN 0
+              ELSE 1
+            END,
+            LENGTH(name_ar) ASC,
+            name_ar ASC
+          LIMIT ?
+          ''',
+          variables: vars,
+        ).get();
+        addIds(broadRows.map((r) => r.read<int>('id')));
+      }
+    }
+
+    if (collectedIds.isEmpty) return const [];
+
+    final rows = await (_db.select(_db.medicines)
+          ..where((m) => m.id.isIn(collectedIds) & m.isActive.equals(true)))
+        .get();
+    final order = {for (var i = 0; i < collectedIds.length; i++) collectedIds[i]: i};
+    rows.sort((a, b) => (order[a.id] ?? 0).compareTo(order[b.id] ?? 0));
+    return rows;
   }
 
   @override

@@ -3,8 +3,9 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../domain/entities/returns_entity.dart';
 import '../providers/returns_provider.dart';
 import '../../../cash_register/presentation/providers/cash_register_provider.dart';
-import '../../../medicines/presentation/providers/medicines_provider.dart';
+import '../../../../core/di/service_locator.dart';
 import '../../../medicines/domain/entities/medicines_entity.dart';
+import '../../../medicines/domain/repositories/medicines_repository.dart';
 import '../../../../core/widgets/multi_unit_quantity_widget.dart';
 import '../../../../core/services/onyx_treasury_guard.dart';
 import '../../../auth/presentation/providers/auth_provider.dart';
@@ -54,12 +55,14 @@ class _ReturnFormScreenState extends ConsumerState<ReturnFormScreen> {
         _walletId = widget.saleItem!.saleWalletId;
       }
     }
-    WidgetsBinding.instance.addPostFrameCallback((_) {
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
       final medicineId = widget.isSaleReturn ? widget.saleItem!.medicineId : widget.purchaseItem!.medicineId;
-      final medicines = ref.read(medicinesNotifierProvider).items;
-      setState(() {
-        _medicineEntity = medicines.where((m) => m.id == medicineId).firstOrNull;
-      });
+      final med = await sl<MedicinesRepository>().getById(medicineId);
+      if (mounted) {
+        setState(() {
+          _medicineEntity = med;
+        });
+      }
     });
   }
 

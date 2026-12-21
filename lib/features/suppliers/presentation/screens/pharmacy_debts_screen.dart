@@ -13,6 +13,7 @@ import '../../../wallets/presentation/providers/wallets_provider.dart';
 import '../../../../core/di/service_locator.dart';
 import '../../../../core/database/app_database.dart';
 import '../screens/supplier_ledger_screen.dart';
+import '../screens/supplier_profile_screen.dart';
 import '../../domain/entities/suppliers_entity.dart';
 import '../../domain/repositories/suppliers_repository.dart';
 import '../../../../core/services/partnered_entities_service.dart';
@@ -734,6 +735,24 @@ class _PharmacyDebtsScreenState extends ConsumerState<PharmacyDebtsScreen>
                                   shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
                                   elevation: 1,
                                   child: ListTile(
+                                    onTap: () async {
+                                      await Navigator.push(
+                                        context,
+                                        MaterialPageRoute(
+                                          builder: (_) => SupplierProfileScreen(
+                                            supplier: SupplierEntity(
+                                              id: debt.supplierId,
+                                              name: debt.supplierName,
+                                              contactInfo: null,
+                                              notes: null,
+                                            ),
+                                          ),
+                                        ),
+                                      );
+                                      if (mounted) {
+                                        ref.read(pharmacyDebtsNotifierProvider.notifier).loadDebts();
+                                      }
+                                    },
                                     contentPadding: const EdgeInsets.all(14),
                                     leading: CircleAvatar(
                                       backgroundColor: hasDebt ? Colors.red.shade50 : Colors.green.shade50,
@@ -781,6 +800,30 @@ class _PharmacyDebtsScreenState extends ConsumerState<PharmacyDebtsScreen>
                                     trailing: Row(
                                       mainAxisSize: MainAxisSize.min,
                                       children: [
+                                        FilledButton.icon(
+                                          icon: const Icon(Icons.account_balance_wallet_rounded, size: 16),
+                                          label: const Text('الحساب الموحّد'),
+                                          style: FilledButton.styleFrom(backgroundColor: const Color(0xFF6D28D9)),
+                                          onPressed: () async {
+                                            await Navigator.push(
+                                              context,
+                                              MaterialPageRoute(
+                                                builder: (_) => SupplierProfileScreen(
+                                                  supplier: SupplierEntity(
+                                                    id: debt.supplierId,
+                                                    name: debt.supplierName,
+                                                    contactInfo: null,
+                                                    notes: null,
+                                                  ),
+                                                ),
+                                              ),
+                                            );
+                                            if (mounted) {
+                                              ref.read(pharmacyDebtsNotifierProvider.notifier).loadDebts();
+                                            }
+                                          },
+                                        ),
+                                        const SizedBox(width: 8),
                                         FilledButton.icon(
                                           icon: const Icon(Icons.payment, size: 16),
                                           label: const Text('سداد دفعة'),

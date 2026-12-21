@@ -20,8 +20,11 @@ import '../../../auth/presentation/providers/auth_provider.dart';
 import '../../../invoices/presentation/widgets/admin_invoice_edit_dialog.dart';
 import '../../../customers/domain/entities/customers_entity.dart';
 import '../../../customers/domain/repositories/customers_repository.dart';
+import '../../../customers/presentation/screens/customer_details_screen.dart';
 import '../../../suppliers/domain/entities/suppliers_entity.dart';
 import '../../../suppliers/domain/repositories/suppliers_repository.dart';
+import '../../../suppliers/presentation/screens/supplier_profile_screen.dart';
+import '../../../suppliers/presentation/screens/suppliers_screen.dart';
 import '../../data/opening_balances_repository.dart';
 import 'capital_reconciliation_screen.dart';
 import 'exchange_rates_screen.dart';
@@ -50,6 +53,38 @@ class _LegacyBalancesScreenState extends ConsumerState<LegacyBalancesScreen> wit
 
   void _onBusRefresh() {
     if (mounted) _loadAll();
+  }
+
+  Future<void> _openUnifiedPartyAccount({
+    required String partyType,
+    required int partyId,
+    required String partyName,
+    String? phone,
+  }) async {
+    if (partyType == 'supplier') {
+      final matched = _suppliers.where((e) => e.id == partyId).firstOrNull;
+      final supplier = matched ??
+          SupplierEntity(
+            id: partyId,
+            name: partyName,
+            contactInfo: phone,
+            notes: null,
+          );
+      await Navigator.push(
+        context,
+        MaterialPageRoute(
+          builder: (_) => SupplierProfileScreen(supplier: supplier),
+        ),
+      );
+    } else {
+      await Navigator.push(
+        context,
+        MaterialPageRoute(
+          builder: (_) => CustomerDetailsScreen(customerId: partyId),
+        ),
+      );
+    }
+    if (mounted) await _loadAll();
   }
 
   @override
@@ -1151,6 +1186,14 @@ class _LegacyBalancesScreenState extends ConsumerState<LegacyBalancesScreen> wit
           ),
           actions: [
             TextButton.icon(
+              icon: const Icon(Icons.account_balance_wallet_rounded, size: 18),
+              label: const Text('الحسابات الموحدة للموردين'),
+              onPressed: () async {
+                await Navigator.push(context, MaterialPageRoute(builder: (_) => const SuppliersScreen()));
+                if (mounted) _loadAll();
+              },
+            ),
+            TextButton.icon(
               icon: const Icon(Icons.currency_exchange_rounded, size: 18),
               label: const Text('أسعار الصرف'),
               onPressed: () async {
@@ -1336,6 +1379,19 @@ class _LegacyBalancesScreenState extends ConsumerState<LegacyBalancesScreen> wit
                   spacing: 8,
                   runSpacing: 8,
                   children: [
+                    FilledButton.icon(
+                      style: FilledButton.styleFrom(backgroundColor: const Color(0xFF6D28D9)),
+                      icon: const Icon(Icons.account_balance_wallet_rounded, size: 18),
+                      label: Text(isCustomer
+                          ? 'الحساب الموحّد للعميل'
+                          : 'الحساب الموحّد (فواتير • مرتجعات • تسديد)'),
+                      onPressed: () => _openUnifiedPartyAccount(
+                        partyType: s.partyType,
+                        partyId: s.partyId,
+                        partyName: s.partyName,
+                        phone: s.phone,
+                      ),
+                    ),
                     FilledButton.tonalIcon(
                       icon: const Icon(Icons.receipt_long_rounded, size: 18),
                       label: const Text('كشف الحساب والتفاصيل الكاملة'),
@@ -1436,6 +1492,15 @@ class _LegacyBalancesScreenState extends ConsumerState<LegacyBalancesScreen> wit
                   ],
                 ),
                 const SizedBox(width: 6),
+                IconButton(
+                  tooltip: isCustomer ? 'فتح الحساب الموحّد للعميل' : 'فتح الحساب الموحّد للمورد (فواتير • مرتجعات • تسديد)',
+                  icon: const Icon(Icons.account_balance_wallet_rounded, color: Color(0xFF6D28D9)),
+                  onPressed: () => _openUnifiedPartyAccount(
+                    partyType: item.partyType,
+                    partyId: item.partyId,
+                    partyName: item.partyName,
+                  ),
+                ),
                 IconButton(
                   tooltip: 'تسديد دفعة عن هذا الدين',
                   icon: const Icon(Icons.payments_outlined, color: Color(0xFF059669)),

@@ -65,33 +65,57 @@ class MedicinesRepositoryImpl implements MedicinesRepository {
     );
   }
 
+  Map<int, String>? _cachedCategoryNames;
+  Map<int, String>? _cachedCompanyNames;
+  Map<int, String>? _cachedSupplierNames;
+  DateTime? _lookupCacheAt;
+
+  bool get _isLookupCacheFresh =>
+      _lookupCacheAt != null &&
+      DateTime.now().difference(_lookupCacheAt!).inSeconds < 30;
+
+  void _invalidateLookupCache() {
+    _lookupCacheAt = null;
+  }
+
   Future<Map<int, String>> _categoryNameMap() async {
+    if (_isLookupCacheFresh && _cachedCategoryNames != null) {
+      return _cachedCategoryNames!;
+    }
     final categories = await categoriesRepository.getAll();
-    return {for (final c in categories) c.id: c.name};
+    _cachedCategoryNames = {for (final c in categories) c.id: c.name};
+    _lookupCacheAt = DateTime.now();
+    return _cachedCategoryNames!;
   }
 
   Future<Map<int, String>> _companyNameMap() async {
+    if (_isLookupCacheFresh && _cachedCompanyNames != null) {
+      return _cachedCompanyNames!;
+    }
     final companies = await companiesRepository.getAll();
-    return {for (final c in companies) c.id: c.name};
+    _cachedCompanyNames = {for (final c in companies) c.id: c.name};
+    _lookupCacheAt = DateTime.now();
+    return _cachedCompanyNames!;
   }
 
   Future<Map<int, String>> _supplierNameMap() async {
+    if (_isLookupCacheFresh && _cachedSupplierNames != null) {
+      return _cachedSupplierNames!;
+    }
     final suppliers = await suppliersRepository.getAll();
-    return {for (final s in suppliers) s.id: s.name};
+    _cachedSupplierNames = {for (final s in suppliers) s.id: s.name};
+    _lookupCacheAt = DateTime.now();
+    return _cachedSupplierNames!;
   }
 
-
-
   @override
-  Future<List<MedicineEntity>> getAll({String? searchQuery}) async {
-    // تحديث أداء: الفلترة تتم الآن داخل SQL (فهرس/FTS5) عبر
-    // MedicinesDataSource بدلًا من جلب كل الجدول وفلترته هنا في الذاكرة -
-    // ضروري لدعم مخزون كبير (100,000+ دواء) بسرعة استجابة مقبولة.
-    final rows = await dataSource.getAll(searchQuery: searchQuery);
+  Future<List<MedicineEntity>> getAll({String? searchQuery, int? limit}) async {
+    // البحث المباشر داخل قاعدة البيانات (SQL المفهرس + تطبيع العربية) على كامل الـ 33,558+ دواء من أول حرف
+    final rows = await dataSource.getAll(searchQuery: searchQuery, limit: limit);
     final categoryNames = await _categoryNameMap();
     final companyNames = await _companyNameMap();
     final supplierNames = await _supplierNameMap();
-    
+
     final validEntities = <MedicineEntity>[];
     for (final r in rows) {
       try {
@@ -184,6 +208,7 @@ class MedicinesRepositoryImpl implements MedicinesRepository {
         medicineType: Value(medicineType ?? 0),
       ),
     );
+    _invalidateLookupCache();
 
     final categoryNames = await _categoryNameMap();
     final companyNames = await _companyNameMap();

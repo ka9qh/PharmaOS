@@ -11,11 +11,10 @@ import '../../../../core/database/app_database.dart';
 import '../../../../core/di/service_locator.dart';
 import '../../../../core/security/role_guard.dart';
 import '../../../../core/services/app_refresh_bus.dart';
-import '../../../../core/widgets/searchable_entity_picker.dart';
+import '../../../../core/widgets/live_medicine_search_field.dart';
 import '../../../auth/presentation/providers/auth_provider.dart';
 import '../../../invoices/presentation/widgets/admin_invoice_edit_dialog.dart';
 import '../../../medicines/domain/entities/medicines_entity.dart';
-import '../../../medicines/domain/repositories/medicines_repository.dart';
 import '../../../opening_balances/data/opening_balances_repository.dart';
 import '../../../settings/presentation/providers/settings_provider.dart';
 import '../../../suppliers/domain/entities/suppliers_entity.dart';
@@ -1287,18 +1286,10 @@ class _SupplierReturnsScreenState extends ConsumerState<SupplierReturnsScreen>
   Future<void> _openAddReplacementDialog({SupplierReturnReplacementDraft? editing, int? editIndex}) async {
     MedicineEntity? pickedMed;
     if (editing == null && _settlementMethod == 'replace_other_item') {
-      final allMeds = await sl<MedicinesRepository>().getAll();
-      if (!mounted) return;
-      pickedMed = await showSearchableEntityPicker<MedicineEntity>(
-        context: context,
-        items: allMeds,
+      pickedMed = await SearchableMedicinePicker.show(
+        context,
         title: 'اختر الصنف البديل المستلم من المورد',
-        searchHint: 'ابحث باسم الدواء أو الباركود...',
-        itemLabelBuilder: (m) => '${m.nameAr} (${m.barcode})',
-        searchFilter: (m, q) =>
-            m.nameAr.toLowerCase().contains(q.toLowerCase()) ||
-            (m.nameEn?.toLowerCase().contains(q.toLowerCase()) ?? false) ||
-            m.barcode.toLowerCase().contains(q.toLowerCase()),
+        searchHint: 'اكتب أول حرف من اسم الدواء أو التركيبة أو الباركود...',
       );
       if (pickedMed == null || !mounted) return;
     }

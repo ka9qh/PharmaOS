@@ -7,9 +7,9 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:intl/intl.dart' hide TextDirection;
 import '../../../../core/services/wanted_medicines_service.dart';
 import '../../../../core/services/supplier_catalog_mapping_service.dart';
+import '../../../../core/widgets/live_medicine_search_field.dart';
 import '../../../suppliers/presentation/screens/medicine_supplier_finder_screen.dart';
 import '../../domain/entities/medicines_entity.dart';
-import '../providers/medicines_provider.dart';
 
 class WantedMedicinesScreen extends ConsumerStatefulWidget {
   const WantedMedicinesScreen({super.key});
@@ -55,8 +55,6 @@ class _WantedMedicinesScreenState extends ConsumerState<WantedMedicinesScreen> {
     final notesCtrl = TextEditingController();
     MedicineEntity? selectedCatalogMed;
 
-    final allMedicines = ref.read(medicinesNotifierProvider).items;
-
     showDialog(
       context: context,
       builder: (ctx) => StatefulBuilder(
@@ -80,35 +78,16 @@ class _WantedMedicinesScreenState extends ConsumerState<WantedMedicinesScreen> {
                   children: [
                     const Text('اسم الدواء المطلوب *', style: TextStyle(fontWeight: FontWeight.bold)),
                     const SizedBox(height: 6),
-                    Autocomplete<MedicineEntity>(
-                      displayStringForOption: (m) => '${m.nameAr} (${m.companyName ?? "عام"})',
-                      optionsBuilder: (textVal) {
-                        if (textVal.text.isEmpty) return const [];
-                        final q = textVal.text.toLowerCase();
-                        return allMedicines.where((m) {
-                          return m.nameAr.toLowerCase().contains(q) || (m.nameEn != null && m.nameEn!.toLowerCase().contains(q));
-                        }).take(10);
-                      },
+                    LiveMedicineSearchField(
+                      labelText: 'اسم الدواء المطلوب *',
+                      hintText: 'اكتب أول حرف من اسم الدواء للبحث في الدليل العام...',
+                      autofocus: true,
+                      onTextChanged: (val) => medNameCtrl.text = val,
                       onSelected: (m) {
                         setDialogState(() {
                           selectedCatalogMed = m;
                           medNameCtrl.text = m.nameAr;
                         });
-                      },
-                      fieldViewBuilder: (ctx, textEditingController, focusNode, onFieldSubmitted) {
-                        return TextField(
-                          controller: textEditingController,
-                          focusNode: focusNode,
-                          autofocus: true,
-                          decoration: const InputDecoration(
-                            hintText: 'اكتب اسم الدواء أو اختر من الكتالوج...',
-                            border: OutlineInputBorder(),
-                            prefixIcon: Icon(Icons.medication, color: Colors.teal),
-                          ),
-                          onChanged: (val) {
-                            medNameCtrl.text = val;
-                          },
-                        );
                       },
                     ),
                     const SizedBox(height: 12),

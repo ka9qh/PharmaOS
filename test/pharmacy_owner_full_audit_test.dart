@@ -2044,5 +2044,74 @@ void main() {
         if (await vaultDir.exists()) await vaultDir.delete(recursive: true);
       }
     });
+
+    test('18. البحث الفوري من أول حرف على كامل الدليل (33,558+ دواء) + تطبيع العربية والبحث متعدد الكلمات', () async {
+      // أ) اختبار على قاعدة الاختبار: تطبيع العربية (امول يجد أمول) + أول حرف (ك يجد كنزار) + تعدد الكلمات
+      await db.into(db.medicines).insert(
+        MedicinesCompanion.insert(
+          sku: 'SRCH-01',
+          barcode: '4449991',
+          nameAr: 'كنزار 50مجم اقراص',
+          nameEn: const drift.Value('Kanzar 50mg Tablets'),
+          nameScientific: const drift.Value('لوسارتان'),
+          purchasePrice: 1500,
+          sellingPrice: 1800,
+        ),
+      );
+      await db.into(db.medicines).insert(
+        MedicinesCompanion.insert(
+          sku: 'SRCH-02',
+          barcode: '4449992',
+          nameAr: 'أمول 500مجم أقراص',
+          nameEn: const drift.Value('Amol 500mg'),
+          nameScientific: const drift.Value('باراسيتامول'),
+          purchasePrice: 500,
+          sellingPrice: 650,
+        ),
+      );
+
+      final ds = MedicinesDataSourceImpl(db);
+
+      // 1. من أول حرف واحد ("ك") يظهر كنزار فوراً
+      final firstLetter = await ds.getAll(searchQuery: 'ك', limit: 15);
+      expect(firstLetter.any((m) => m.nameAr.contains('كنزار')), isTrue);
+
+      // 2. البحث بكلمة "كنزار" أو "كنزار 50" أو "لوسارتان" أو "kanzar"
+      final byExact = await ds.getAll(searchQuery: 'كنزار', limit: 15);
+      expect(byExact.any((m) => m.barcode == '4449991'), isTrue);
+
+      final byMulti = await ds.getAll(searchQuery: 'كنزار 50', limit: 15);
+      expect(byMulti.any((m) => m.barcode == '4449991'), isTrue);
+
+      final bySci = await ds.getAll(searchQuery: 'لوسارتان', limit: 15);
+      expect(bySci.any((m) => m.barcode == '4449991'), isTrue);
+
+      final byEn = await ds.getAll(searchQuery: 'kanzar', limit: 15);
+      expect(byEn.any((m) => m.barcode == '4449991'), isTrue);
+
+      // 3. تطبيع الهمزة: كتابة "امول" (بدون همزة) تجد "أمول" (بهمزة)
+      final byNorm = await ds.getAll(searchQuery: 'امول', limit: 15);
+      expect(byNorm.any((m) => m.barcode == '4449992'), isTrue);
+
+      // ب) اختبار عملي مباشر على قاعدة البيانات الحقيقية (33,558 دواء): "كنزار" ID=3527 يظهر فوراً!
+      final realDbFile = File(r'C:\Users\hp\AppData\Roaming\com.example\pharmaos\pharmaos_secure.db');
+      if (await realDbFile.exists()) {
+        final realDrift = AppDatabase.forTesting(NativeDatabase(realDbFile));
+        try {
+          final realDs = MedicinesDataSourceImpl(realDrift);
+          final sw = Stopwatch()..start();
+          final kanzarRes = await realDs.getAll(searchQuery: 'كنزار', limit: 15);
+          sw.stop();
+          expect(kanzarRes.length, greaterThanOrEqualTo(4));
+          expect(kanzarRes.any((m) => m.id == 3527), isTrue);
+
+          final oneChar = await realDs.getAll(searchQuery: 'ك', limit: 15);
+          expect(oneChar.length, 15);
+          print('REAL_33K_SEARCH_OK: "كنزار" found ${kanzarRes.length} rows (incl #3527) in ${sw.elapsedMilliseconds}ms | "ك" returned ${oneChar.length} rows');
+        } finally {
+          await realDrift.close();
+        }
+      }
+    });
   });
 }

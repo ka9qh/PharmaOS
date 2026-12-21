@@ -9,6 +9,7 @@ import '../providers/vendor_payments_provider.dart';
 import '../../../invoices/domain/entities/invoice_entity.dart';
 import '../../../invoices/presentation/screens/invoice_details_screen.dart';
 import '../../../suppliers/presentation/providers/suppliers_provider.dart';
+import '../../../suppliers/presentation/screens/supplier_profile_screen.dart';
 import '../../../auth/presentation/providers/auth_provider.dart';
 import '../../../../core/services/onyx_treasury_guard.dart';
 
@@ -285,6 +286,28 @@ class _VendorPaymentsScreenState extends ConsumerState<VendorPaymentsScreen> {
                                     trailing: Row(
                                       mainAxisSize: MainAxisSize.min,
                                       children: [
+                                        FilledButton.tonalIcon(
+                                          icon: const Icon(Icons.account_balance_wallet_rounded, size: 16),
+                                          label: const Text('الحساب الموحّد'),
+                                          onPressed: () async {
+                                            final matched = suppliersState.items
+                                                .where((s) => s.name == inv.partyName || s.id == _selectedSupplierId)
+                                                .firstOrNull;
+                                            if (matched == null) return;
+                                            await Navigator.push(
+                                              context,
+                                              MaterialPageRoute(
+                                                builder: (_) => SupplierProfileScreen(supplier: matched),
+                                              ),
+                                            );
+                                            if (mounted) {
+                                              ref.read(vendorPaymentsNotifierProvider.notifier).loadUnpaidInvoices(
+                                                    supplierId: _selectedSupplierId,
+                                                  );
+                                            }
+                                          },
+                                        ),
+                                        const SizedBox(width: 8),
                                         FilledButton.icon(
                                           icon: const Icon(Icons.payment, size: 16),
                                           label: const Text('سداد'),

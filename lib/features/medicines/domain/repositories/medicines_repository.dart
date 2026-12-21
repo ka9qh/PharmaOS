@@ -1,7 +1,7 @@
 import '../entities/medicines_entity.dart';
 
 abstract class MedicinesRepository {
-  Future<List<MedicineEntity>> getAll({String? searchQuery});
+  Future<List<MedicineEntity>> getAll({String? searchQuery, int? limit});
   Future<MedicineEntity?> getById(int id);
   Future<MedicineEntity?> getByBarcode(String barcode);
   

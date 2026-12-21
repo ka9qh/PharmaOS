@@ -2,6 +2,7 @@
 // شاشة إنشاء فاتورة شراء جديدة - قائمة أسطر ديناميكية (كل سطر = دواء + كمية +
 // تكلفة + رقم دفعة اختياري + تاريخ صلاحية اختياري). كل سطر يُنشئ Batch جديدة عند الحفظ.
 
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -9,9 +10,11 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../providers/purchases_provider.dart';
 import '../controllers/purchases_controller.dart';
 import '../../domain/entities/purchases_entity.dart';
+import '../../../../core/di/service_locator.dart';
+import '../../../../core/widgets/live_medicine_search_field.dart';
 import '../../../../core/widgets/searchable_entity_picker.dart';
 import '../../../suppliers/presentation/providers/suppliers_provider.dart';
-import '../../../medicines/presentation/providers/medicines_provider.dart';
+import '../../../medicines/domain/repositories/medicines_repository.dart';
 import '../../../medicines/presentation/screens/medicine_form_screen.dart';
 import '../../../../core/widgets/multi_unit_quantity_widget.dart';
 import '../../../../core/services/onyx_treasury_guard.dart';
@@ -73,6 +76,9 @@ class _PurchaseFormScreenState extends ConsumerState<PurchaseFormScreen> {
   final _rapidPackSellFocus = FocusNode();
   MedicineEntity? _rapidMed;
   List<MedicineEntity> _rapidMatches = [];
+  Timer? _rapidSearchDebounce;
+  int _rapidSearchSeq = 0;
+  bool _isRapidSearching = false;
   double _defaultMarginPct = 20.0;
 
   bool _handleGlobalHardwareKey(KeyEvent event) {
@@ -119,6 +125,7 @@ class _PurchaseFormScreenState extends ConsumerState<PurchaseFormScreen> {
 
   @override
   void dispose() {
+    _rapidSearchDebounce?.cancel();
     HardwareKeyboard.instance.removeHandler(_handleGlobalHardwareKey);
     _supplierInvoiceController.dispose();
     _paidAmountController.dispose();
@@ -135,6 +142,55 @@ class _PurchaseFormScreenState extends ConsumerState<PurchaseFormScreen> {
     _rapidPackSellCtrl.dispose();
     _rapidPackSellFocus.dispose();
     super.dispose();
+  }
+
+  void _onRapidSearchChanged(String val) {
+    _rapidSearchDebounce?.cancel();
+    final q = val.trim();
+    if (q.isEmpty) {
+      setState(() {
+        _rapidMatches = [];
+        _isRapidSearching = false;
+      });
+      return;
+    }
+    final seq = ++_rapidSearchSeq;
+    setState(() => _isRapidSearching = true);
+    _rapidSearchDebounce = Timer(const Duration(milliseconds: 110), () async {
+      try {
+        final meds = await sl<MedicinesRepository>().getAll(
+          searchQuery: q,
+          limit: 15,
+        );
+        if (!mounted || seq != _rapidSearchSeq) return;
+        setState(() {
+          _rapidMatches = meds;
+          _isRapidSearching = false;
+        });
+      } catch (_) {
+        if (!mounted || seq != _rapidSearchSeq) return;
+        setState(() => _isRapidSearching = false);
+      }
+    });
+  }
+
+  Future<void> _onRapidSearchSubmitted(String raw) async {
+    final q = raw.trim();
+    if (q.isEmpty) return;
+    final repo = sl<MedicinesRepository>();
+    final byBarcode = await repo.getByBarcode(q);
+    if (byBarcode != null && mounted) {
+      _selectRapidMedicine(byBarcode);
+      return;
+    }
+    if (_rapidMatches.isNotEmpty) {
+      _selectRapidMedicine(_rapidMatches.first);
+      return;
+    }
+    final meds = await repo.getAll(searchQuery: q, limit: 1);
+    if (meds.isNotEmpty && mounted) {
+      _selectRapidMedicine(meds.first);
+    }
   }
 
   void _selectRapidMedicine(MedicineEntity med) {
@@ -363,7 +419,6 @@ class _PurchaseFormScreenState extends ConsumerState<PurchaseFormScreen> {
   @override
   Widget build(BuildContext context) {
     final suppliers = ref.watch(suppliersNotifierProvider).items;
-    final medicines = ref.watch(medicinesNotifierProvider).items;
 
     return Directionality(
       textDirection: TextDirection.rtl,
@@ -599,33 +654,26 @@ class _PurchaseFormScreenState extends ConsumerState<PurchaseFormScreen> {
                             autofocus: true,
                             decoration: InputDecoration(
                               labelText: 'ابحث عن الصنف أو امسح الباركود (F2)',
+                              hintText: 'اكتب أول حرف من اسم الدواء أو التركيبة أو امسح الباركود...',
                               prefixIcon: const Icon(Icons.search),
+                              suffixIcon: _isRapidSearching
+                                  ? const Padding(
+                                      padding: EdgeInsets.all(10),
+                                      child: SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2)),
+                                    )
+                                  : (_rapidSearchCtrl.text.isNotEmpty
+                                      ? IconButton(
+                                          icon: const Icon(Icons.clear, size: 18),
+                                          onPressed: _resetRapidPurchaseStrip,
+                                        )
+                                      : null),
                               filled: true,
                               fillColor: Colors.white,
                               isDense: true,
                               border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
                             ),
-                            onChanged: (val) {
-                              final q = val.trim().toLowerCase();
-                              if (q.length < 2) {
-                                setState(() => _rapidMatches = []);
-                                return;
-                              }
-                              setState(() {
-                                _rapidMatches = medicines
-                                    .where((m) =>
-                                        m.nameAr.toLowerCase().contains(q) ||
-                                        (m.nameEn?.toLowerCase().contains(q) ?? false) ||
-                                        m.barcode.toLowerCase().contains(q))
-                                    .take(6)
-                                    .toList();
-                              });
-                            },
-                            onSubmitted: (_) {
-                              if (_rapidMatches.isNotEmpty) {
-                                _selectRapidMedicine(_rapidMatches.first);
-                              }
-                            },
+                            onChanged: _onRapidSearchChanged,
+                            onSubmitted: _onRapidSearchSubmitted,
                           ),
                         ),
                         const SizedBox(width: 8),
@@ -753,11 +801,11 @@ class _PurchaseFormScreenState extends ConsumerState<PurchaseFormScreen> {
                     if (_rapidMatches.isNotEmpty)
                       Container(
                         margin: const EdgeInsets.only(top: 6),
-                        constraints: const BoxConstraints(maxHeight: 180),
+                        constraints: const BoxConstraints(maxHeight: 240),
                         decoration: BoxDecoration(
                           color: Colors.white,
                           borderRadius: BorderRadius.circular(10),
-                          border: Border.all(color: Colors.teal.shade200),
+                          border: Border.all(color: Colors.teal.shade300),
                         ),
                         child: ListView.separated(
                           shrinkWrap: true,
@@ -765,13 +813,55 @@ class _PurchaseFormScreenState extends ConsumerState<PurchaseFormScreen> {
                           separatorBuilder: (_, __) => const Divider(height: 1),
                           itemBuilder: (_, idx) {
                             final m = _rapidMatches[idx];
+                            final packDesc = UnitConverter.describePacking(
+                              medicineType: m.medicineType,
+                              qtyPerCarton: m.qtyPerCarton,
+                              qtyPerPack: m.qtyPerPack,
+                              qtyPerStrip: m.qtyPerStrip,
+                            );
                             return ListTile(
                               dense: true,
                               onTap: () => _selectRapidMedicine(m),
-                              title: Text(m.nameAr, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12.5)),
-                              subtitle: Text('${m.nameEn ?? ''} • شراء: ${(m.packPurchasePrice ?? m.purchasePrice).toStringAsFixed(0)} | بيع: ${(m.packSellingPrice ?? m.sellingPrice).toStringAsFixed(0)}', style: const TextStyle(fontSize: 11)),
+                              leading: CircleAvatar(
+                                radius: 15,
+                                backgroundColor: Colors.teal.shade50,
+                                child: const Icon(Icons.medication_rounded, size: 16, color: Colors.teal),
+                              ),
+                              title: Text(m.nameAr, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
+                              subtitle: Text(
+                                [
+                                  if (m.nameEn != null && m.nameEn!.trim().isNotEmpty) m.nameEn!.trim(),
+                                  if (m.nameScientific != null && m.nameScientific!.trim().isNotEmpty) m.nameScientific!.trim(),
+                                  packDesc,
+                                  'شراء: ${UnitConverter.formatPrice(m.packPurchasePrice ?? m.purchasePrice)} | بيع: ${UnitConverter.formatPrice(m.packSellingPrice ?? m.sellingPrice)}',
+                                ].join(' • '),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(fontSize: 11),
+                              ),
                             );
                           },
+                        ),
+                      )
+                    else if (_rapidSearchCtrl.text.trim().isNotEmpty && _rapidMed == null && !_isRapidSearching)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 6),
+                        child: Row(
+                          children: [
+                            const Icon(Icons.info_outline, size: 16, color: Colors.orange),
+                            const SizedBox(width: 6),
+                            const Text('لا يوجد صنف مطابق في الدليل — يمكنك إضافته مباشرة:', style: TextStyle(fontSize: 12, color: Colors.blueGrey)),
+                            TextButton.icon(
+                              icon: const Icon(Icons.add_circle_outline, size: 16),
+                              label: const Text('إضافة دواء جديد'),
+                              onPressed: () {
+                                Navigator.push(
+                                  context,
+                                  MaterialPageRoute(builder: (_) => const MedicineFormScreen()),
+                                );
+                              },
+                            ),
+                          ],
                         ),
                       ),
                   ],
@@ -794,54 +884,28 @@ class _PurchaseFormScreenState extends ConsumerState<PurchaseFormScreen> {
                         Row(
                           children: [
                             Expanded(
-                              child: Autocomplete<int>(
-                                optionsBuilder: (TextEditingValue textEditingValue) {
-                                  if (textEditingValue.text.isEmpty) {
-                                    return medicines.map((m) => m.id);
-                                  }
-                                  final query = textEditingValue.text.toLowerCase();
-                                  return medicines
-                                      .where((m) =>
-                                          m.nameAr.toLowerCase().contains(query) ||
-                                          (m.nameEn != null && m.nameEn!.toLowerCase().contains(query)))
-                                      .map((m) => m.id);
-                                },
-                                displayStringForOption: (int id) {
-                                  try {
-                                    return medicines.firstWhere((m) => m.id == id).nameAr;
-                                  } catch (_) {
-                                    return '';
-                                  }
-                                },
-                                onSelected: (int selectedId) {
+                              child: LiveMedicineSearchField(
+                                key: ValueKey('purchase_line_med_${index}_${line.medicineId ?? 0}'),
+                                initialText: line.medicineName,
+                                labelText: 'ابحث عن الدواء (بالعربي أو الإنجليزي أو التركيبة أو الباركود)',
+                                hintText: 'اكتب أول حرف ليظهر الدواء فوراً من كامل الدليل (33,558+ صنف)...',
+                                onSelected: (med) {
                                   setState(() {
-                                    final med = medicines.firstWhere((m) => m.id == selectedId);
-                                    line.medicineId = selectedId;
+                                    line.medicineId = med.id;
                                     line.medicineName = med.nameAr;
                                     line.qtyPerCarton = med.qtyPerCarton;
                                     line.qtyPerPack = med.qtyPerPack;
                                     line.qtyPerStrip = med.qtyPerStrip;
                                     line.medicineType = med.medicineType;
+                                    if (line.sellingPriceController.text.trim().isEmpty && med.sellingPrice > 0) {
+                                      line.sellingPriceController.text = med.sellingPrice.toStringAsFixed(2);
+                                    }
                                   });
                                 },
-                                fieldViewBuilder: (context, controller, focusNode, onEditingComplete) {
-                                  return TextField(
-                                    controller: controller,
-                                    focusNode: focusNode,
-                                    onEditingComplete: onEditingComplete,
-                                    decoration: InputDecoration(
-                                      labelText: 'ابحث عن الدواء',
-                                      suffixIcon: IconButton(
-                                        icon: const Icon(Icons.add, color: Colors.blue),
-                                        tooltip: 'إضافة دواء جديد',
-                                        onPressed: () {
-                                          Navigator.push(
-                                            context,
-                                            MaterialPageRoute(builder: (_) => const MedicineFormScreen()),
-                                          );
-                                        },
-                                      ),
-                                    ),
+                                onAddNewMedicine: () {
+                                  Navigator.push(
+                                    context,
+                                    MaterialPageRoute(builder: (_) => const MedicineFormScreen()),
                                   );
                                 },
                               ),
