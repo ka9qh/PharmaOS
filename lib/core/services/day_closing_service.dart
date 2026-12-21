@@ -18,6 +18,7 @@ import 'report_export_service.dart';
 import 'backup_service.dart';
 import 'cloud_sync_service.dart';
 import 'app_refresh_bus.dart';
+import 'multi_destination_backup_service.dart';
 
 class DayClosingSummary {
   final DateTime createdAt;
@@ -336,6 +337,17 @@ class DayClosingService {
 
     CloudSyncService.scheduleSync(reason: 'day_closing_${summary.periodEnd.millisecondsSinceEpoch}');
     AppRefreshBus.notify('day_closing');
+
+    // رفع نسخة احتياطية شاملة ومضغوطة تلقائياً إلى Supabase عند إغلاق اليومية
+    // (وإذا كان الإنترنت مقطوعاً تُحفظ أحدث نسخة أوفلاين وتُرفع تلقائياً فور عودة الإنترنت حتى والنظام مغلق)
+    Future.microtask(() async {
+      try {
+        await MultiDestinationBackupService.performFullBackup(
+          triggerReason: 'إغلاق اليومية التلقائي',
+          isSilent: true,
+        );
+      } catch (_) {}
+    });
 
     return DayClosingResult(
       summary: summary,

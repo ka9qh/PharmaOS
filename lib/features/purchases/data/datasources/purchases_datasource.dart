@@ -87,10 +87,15 @@ class PurchasesDataSourceImpl implements PurchasesDataSource {
       final double taxAmount = totalAmount * (taxRate / 100);
       final double finalTotalAmount = totalAmount + taxAmount;
 
-      var finalPaidAmount = paidAmount;
-      if (finalPaidAmount > finalTotalAmount) {
-        finalPaidAmount = finalTotalAmount;
+      if (paidAmount < -0.01) {
+        throw const FormatException('المبلغ المدفوع لا يمكن أن يكون سالباً.');
       }
+      if (paidAmount > finalTotalAmount + 0.01) {
+        throw FormatException(
+          'مرفوض محاسبياً: المبلغ المدفوع (${paidAmount.toStringAsFixed(0)} ر.ي) أكبر من إجمالي فاتورة الشراء (${finalTotalAmount.toStringAsFixed(0)} ر.ي).',
+        );
+      }
+      final finalPaidAmount = paidAmount > finalTotalAmount ? finalTotalAmount : paidAmount;
 
       final purchaseNumber = await _generatePurchaseNumber();
 

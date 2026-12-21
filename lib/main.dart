@@ -2,6 +2,7 @@
 // تفتح شاشة تسجيل الدخول مباشرة وبأقصى سرعة مع التهيئة في الخلفية
 // ودعم التقاط الشاشة عبر F9 والزر الصغير
 
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:window_manager/window_manager.dart';
@@ -19,6 +20,7 @@ import 'core/services/owner_live_sync_service.dart';
 import 'core/widgets/owner_floating_notification.dart';
 import 'core/services/license_service.dart';
 import 'core/services/backup_offline_queue_service.dart';
+import 'core/services/supabase_cloud_backup_service.dart';
 import 'features/closing/presentation/widgets/pre_exit_shift_closing_dialog.dart';
 
 Future<void> main() async {
@@ -81,8 +83,13 @@ Future<void> main() async {
 
       if (await LicenseService.isLicenseValid()) {
         OwnerLiveSyncService.start();
+        await SupabaseCloudBackupService.ensureWindowsBackgroundUploaderInstalled();
         await BackupOfflineQueueService.syncOfflineQueue();
         CloudSyncService().initDesktopLiveSync();
+        // فحص دوري خفيف كل 3 دقائق لرفع أي نسخة أوفلاين معلّقة فور عودة الإنترنت أثناء التشغيل
+        Timer.periodic(const Duration(minutes: 3), (_) {
+          BackupOfflineQueueService.syncOfflineQueue();
+        });
       }
     } catch (e) {
       debugPrint('Background initialization warning: $e');

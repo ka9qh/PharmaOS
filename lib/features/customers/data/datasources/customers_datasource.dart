@@ -128,6 +128,23 @@ class CustomersDataSourceImpl implements CustomersDataSource {
       throw Exception('لا يمكن تسديد مبلغ سالب أو صفر');
     }
 
+    // التحقق المحاسبي الصارم (أونكس): منع التحصيل على حساب مسدّد بالكامل أو تجاوز صافي الدين المتبقي
+    final credits = await getCreditTotalsPerCustomer();
+    final payments = await getPaymentTotalsPerCustomer();
+    final totalOwed = credits
+        .where((c) => c.customerId == customerId)
+        .fold<double>(0.0, (s, c) => s + c.totalCredit);
+    final totalPaid = payments[customerId] ?? 0.0;
+    final remaining = double.parse((totalOwed - totalPaid).toStringAsFixed(2));
+    if (remaining <= 0.01) {
+      throw Exception('حساب العميل مسدّد بالكامل بالفعل (الرصيد المتبقي 0 ر.ي) — لا يمكن تسجيل تحصيل إضافي.');
+    }
+    if (amount > remaining + 0.01) {
+      throw Exception(
+        'مرفوض محاسبياً: مبلغ التحصيل (${amount.toStringAsFixed(0)} ر.ي) أكبر من صافي الدين المتبقي على العميل (${remaining.toStringAsFixed(0)} ر.ي).',
+      );
+    }
+
     await _db.transaction(() async {
       final paymentId = await _db.into(_db.customerPayments).insert(
             CustomerPaymentsCompanion.insert(

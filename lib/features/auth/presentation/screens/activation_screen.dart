@@ -6,6 +6,8 @@ import '../../../../core/services/cloud_sync_service.dart';
 import '../../../../core/services/device_branch_manager_service.dart';
 import '../../../../core/services/license_service.dart';
 import '../../../../core/services/owner_live_sync_service.dart';
+import '../../../../core/services/supabase_cloud_backup_service.dart';
+import '../../../../core/widgets/cloud_backup_restore_dialog.dart';
 import '../../../../core/utils/app_colors.dart';
 import '../../../settings/domain/repositories/settings_repository.dart';
 
@@ -125,22 +127,42 @@ class _ActivationScreenState extends State<ActivationScreen> {
     if (!mounted) return;
 
     if (result.ok) {
-      // بدء خدمات المزامنة السحابية والربط مع تطبيق المدير فور نجاح التفعيل
+      // بدء خدمات المزامنة السحابية والربط مع تطبيق المدير وتثبيت مهمة الرفع الخلفي فور نجاح التفعيل
       OwnerLiveSyncService.start();
       CloudSyncService().initDesktopLiveSync();
+      SupabaseCloudBackupService.ensureWindowsBackgroundUploaderInstalled();
+
+      String activatedPharmacyName = 'صيدليتي';
       // مزامنة اسم الصيدلية المفعل في إعدادات الفواتير المحلية
       try {
         final cfg = await LicenseService.getTenantConfig();
+        activatedPharmacyName = cfg.pharmacyName.trim().isNotEmpty ? cfg.pharmacyName.trim() : activatedPharmacyName;
         final settingsRepo = sl<SettingsRepository>();
         final currentSettings = await settingsRepo.load();
         await settingsRepo.save(
           currentSettings.copyWith(pharmacyName: cfg.pharmacyName),
         );
       } catch (_) {}
+
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text(result.message), backgroundColor: Colors.green),
       );
+
+      // فحص وجود نسخة احتياطية سحابية معزولة لهذه الصيدلية/الفرع في Supabase لعرض خيار الاستعادة الفورية
+      try {
+        final cloudBackups = await SupabaseCloudBackupService.listAvailableCloudBackups();
+        if (cloudBackups.isNotEmpty && mounted) {
+          final restored = await CloudBackupRestoreDialog.show(
+            context,
+            pharmacyName: activatedPharmacyName,
+            backups: cloudBackups,
+            isDuringActivation: true,
+          );
+          if (restored) return; // سيغلق البرنامج لتطبيق البيانات المستعادة
+        }
+      } catch (_) {}
+
       final isFirstRunDone = await DeviceBranchManagerService.isFirstRunCompleted();
       if (!mounted) return;
       if (!isFirstRunDone) {

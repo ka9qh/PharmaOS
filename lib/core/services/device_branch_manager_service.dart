@@ -184,7 +184,10 @@ class DeviceBranchManagerService {
     }
 
     final branches = await getBranches();
-    final pId = int.tryParse(tenantConfig.pharmacyId) ?? 2;
+    final pId = int.tryParse(tenantConfig.pharmacyId.trim()) ?? 0;
+    if (pId <= 0 || tenantConfig.licenseKey.trim().isEmpty) {
+      throw Exception('يجب تفعيل الصيدلية برمز تفعيل صالح قبل إنشاء فروع جديدة.');
+    }
     
     // توليد رمز تفعيل فرع فريد وقصير وسهل الحفظ
     final shortToken = _generateShortBranchToken(code, pId);
@@ -237,14 +240,16 @@ class DeviceBranchManagerService {
     final devices = await getDevices();
     final branches = await getBranches();
 
-    String pharmacyId = '2';
+    String pharmacyId = '';
     String effectiveBranchId = branchId;
     String effectiveBranchName = 'الفرع الرئيسي';
+    String licenseKey = '';
     try {
       final tenantConfig = await LicenseService.getTenantConfig();
-      pharmacyId = tenantConfig.pharmacyId;
+      pharmacyId = tenantConfig.pharmacyId.trim();
+      licenseKey = tenantConfig.licenseKey.trim();
       if (tenantConfig.licenseType != 'multi_branch') {
-        effectiveBranchId = tenantConfig.branchId.isNotEmpty ? tenantConfig.branchId : '2';
+        effectiveBranchId = tenantConfig.branchId.trim();
         effectiveBranchName = tenantConfig.branchName;
       } else {
         final matched = branches.where((b) => b.id == branchId).toList();
@@ -253,6 +258,11 @@ class DeviceBranchManagerService {
         }
       }
     } catch (_) {}
+
+    final pInt = int.tryParse(pharmacyId) ?? 0;
+    if (pInt <= 0 || licenseKey.isEmpty) {
+      throw Exception('يجب تفعيل الصيدلية برمز تفعيل صالح قبل إضافة أجهزة جديدة.');
+    }
 
     final newDev = DeviceConfig(
       id: 'dev-${DateTime.now().millisecondsSinceEpoch}',
@@ -270,8 +280,7 @@ class DeviceBranchManagerService {
       final url = await CloudSyncService.getSupabaseUrl();
       final key = await CloudSyncService.getSupabaseAnonKey();
       final tenant = await LicenseService.getTenantConfig();
-      final pInt = int.tryParse(pharmacyId) ?? 2;
-      final bInt = int.tryParse(effectiveBranchId) ?? 2;
+      final bInt = int.tryParse(effectiveBranchId) ?? 0;
       await http.post(
         Uri.parse('$url/rest/v1/cloud_devices'),
         headers: {

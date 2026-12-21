@@ -256,7 +256,7 @@ class CloudBackupService {
     }
   }
 
-  // استعادة كاملة وفورية من أي ملف نسخة احتياطية
+  // استعادة كاملة وآمنة من أي ملف نسخة احتياطية (مع فحص سلامة integrity_check وحفظ دليل الأدوية العام 33,558+)
   static Future<bool> restoreDatabase(String filePath) async {
     try {
       final srcFile = File(filePath);
@@ -265,23 +265,19 @@ class CloudBackupService {
       final supportDir = await getApplicationSupportDirectory();
       final dbFile = File(p.join(supportDir.path, DbConstants.databaseFileName));
 
-      final db = sl<AppDatabase>();
-      await db.close();
-
-      if (await dbFile.exists()) {
-        final safetyCopy = File(p.join(supportDir.path, 'pharmaos_safety_before_restore.db'));
-        await dbFile.copy(safetyCopy.path);
+      if (sl.isRegistered<AppDatabase>()) {
+        await sl<AppDatabase>().close();
       }
 
-      final bytes = await srcFile.readAsBytes();
-      // دعم فك ضغط GZIP التلقائي للنسخ الحديثة، مع دعم النسخ القديمة غير المضغوطة
-      if (bytes.length > 2 && bytes[0] == 0x1F && bytes[1] == 0x8B) {
-        final decompressed = gzip.decode(bytes);
-        await dbFile.writeAsBytes(decompressed);
-      } else {
-        await srcFile.copy(dbFile.path);
+      final result = await CompactBackupBuilder.restoreBackupFileSafely(
+        backupFile: srcFile,
+        targetDbFile: dbFile,
+        preserveMasterCatalog: true,
+      );
+      if (!result.success) {
+        debugPrint('Restore rejected: ${result.message}');
       }
-      return true;
+      return result.success;
     } catch (e) {
       debugPrint('Restore error: $e');
       return false;

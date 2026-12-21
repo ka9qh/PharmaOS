@@ -11,6 +11,9 @@ import '../widgets/google_drive_oauth_dialog.dart';
 import '../../../../core/services/cloud_backup_service.dart';
 import '../../../../core/services/google_drive_service.dart';
 import '../../../../core/services/multi_destination_backup_service.dart';
+import '../../../../core/services/supabase_cloud_backup_service.dart';
+import '../../../../core/services/license_service.dart';
+import '../../../../core/widgets/cloud_backup_restore_dialog.dart';
 import '../../../../core/security/role_guard.dart';
 
 import '../../../../core/widgets/section_help_button.dart';
@@ -31,11 +34,59 @@ class _BackupScreenState extends ConsumerState<BackupScreen> {
   bool _isUploadingDrive = false;
   bool _isExportingLocal = false;
   bool _isRestoring = false;
+  bool _isCheckingCloudRestore = false;
+  Map<String, dynamic>? _pendingOfflineManifest;
 
   @override
   void initState() {
     super.initState();
     _loadGoogleDriveInfo();
+    _loadPendingOfflineStatus();
+  }
+
+  Future<void> _loadPendingOfflineStatus() async {
+    final manifest = await SupabaseCloudBackupService.readPendingBackupManifest();
+    if (mounted) {
+      setState(() => _pendingOfflineManifest = manifest);
+    }
+  }
+
+  Future<void> _restoreFromSupabaseCloud() async {
+    RoleGuard.checkPermission(
+      context: context,
+      ref: ref,
+      permission: AppPermission.restoreBackup,
+      onGranted: () async {
+        setState(() => _isCheckingCloudRestore = true);
+        try {
+          final cfg = await LicenseService.getTenantConfig();
+          final backups = await SupabaseCloudBackupService.listAvailableCloudBackups();
+          if (!mounted) return;
+          setState(() => _isCheckingCloudRestore = false);
+          if (backups.isEmpty) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              const SnackBar(
+                content: Text('لا توجد نسخة احتياطية مرفوعة في Supabase لهذه الصيدلية حتى الآن.'),
+                backgroundColor: Colors.orange,
+              ),
+            );
+            return;
+          }
+          await CloudBackupRestoreDialog.show(
+            context,
+            pharmacyName: cfg.pharmacyName.isNotEmpty ? cfg.pharmacyName : 'صيدليتي',
+            backups: backups,
+            isDuringActivation: false,
+          );
+        } catch (e) {
+          if (!mounted) return;
+          setState(() => _isCheckingCloudRestore = false);
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text('تعذر فحص النسخ السحابية: $e'), backgroundColor: Colors.red),
+          );
+        }
+      },
+    );
   }
 
   @override
@@ -754,6 +805,29 @@ class _BackupScreenState extends ConsumerState<BackupScreen> {
               ],
             ),
             const Divider(color: Colors.white24, height: 28),
+            if (_pendingOfflineManifest != null) ...[
+              Container(
+                margin: const EdgeInsets.only(bottom: 14),
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: Colors.amber.withOpacity(0.15),
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: Colors.amberAccent.withOpacity(0.6)),
+                ),
+                child: Row(
+                  children: [
+                    const Icon(Icons.cloud_queue_rounded, color: Colors.amberAccent, size: 20),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        'توجد نسخة أوفلاين محفوظة (${_pendingOfflineManifest!['file_name'] ?? ''}) بانتظار عودة الإنترنت ليتم رفعها تلقائياً إلى Supabase حتى والنظام مغلق.',
+                        style: const TextStyle(color: Colors.amberAccent, fontSize: 12),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
             Wrap(
               spacing: 12,
               runSpacing: 10,
@@ -762,14 +836,32 @@ class _BackupScreenState extends ConsumerState<BackupScreen> {
                   icon: _isExportingLocal
                       ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2))
                       : const Icon(Icons.cloud_upload_outlined),
-                  label: const Text('إرسال نسخة أمان سحابية فورية 🚀'),
+                  label: const Text('رفع نسخة شاملة إلى Supabase والخزينة الآن 🚀'),
                   style: FilledButton.styleFrom(
                     backgroundColor: const Color(0xFF0284C7),
                     foregroundColor: Colors.white,
                     padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
                     shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
                   ),
-                  onPressed: _isExportingLocal ? null : _exportLocalBackup,
+                  onPressed: _isExportingLocal
+                      ? null
+                      : () async {
+                          await _exportLocalBackup();
+                          await _loadPendingOfflineStatus();
+                        },
+                ),
+                FilledButton.icon(
+                  icon: _isCheckingCloudRestore
+                      ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2))
+                      : const Icon(Icons.cloud_download_rounded),
+                  label: const Text('استعادة النسخة من Supabase (برمز التفعيل) ☁️'),
+                  style: FilledButton.styleFrom(
+                    backgroundColor: const Color(0xFF059669),
+                    foregroundColor: Colors.white,
+                    padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 14),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                  ),
+                  onPressed: _isCheckingCloudRestore ? null : _restoreFromSupabaseCloud,
                 ),
                 FilledButton.tonalIcon(
                   icon: const Icon(Icons.verified_user_outlined),

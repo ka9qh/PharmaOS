@@ -121,8 +121,11 @@ class TelePharmacyService {
       _cachedLicenseKey = tenantConfig.licenseKey;
       final supabaseUrl = await CloudSyncService.getSupabaseUrl();
       final apiKey = await CloudSyncService.getSupabaseAnonKey();
-      final pharmacyId = int.tryParse(tenantConfig.pharmacyId) ?? 1;
-      final branchId = int.tryParse(tenantConfig.branchId) ?? 1;
+      final pharmacyId = int.tryParse(tenantConfig.pharmacyId.trim()) ?? 0;
+      final branchId = int.tryParse(tenantConfig.branchId.trim()) ?? 0;
+      if (pharmacyId <= 0 || tenantConfig.licenseKey.trim().isEmpty) {
+        return null;
+      }
 
       final payload = {
         'pharmacy_id': pharmacyId,
@@ -182,7 +185,10 @@ class TelePharmacyService {
       _cachedLicenseKey = tenantConfig.licenseKey;
       final supabaseUrl = await CloudSyncService.getSupabaseUrl();
       final apiKey = await CloudSyncService.getSupabaseAnonKey();
-      final pharmacyId = customPharmacyId ?? (int.tryParse(tenantConfig.pharmacyId) ?? 1);
+      final pharmacyId = customPharmacyId ?? (int.tryParse(tenantConfig.pharmacyId.trim()) ?? 0);
+      if (pharmacyId <= 0 || tenantConfig.licenseKey.trim().isEmpty) {
+        return [];
+      }
 
       String query = '$supabaseUrl/rest/v1/cloud_tele_consultations?pharmacy_id=eq.$pharmacyId';
       if (status != null && status.isNotEmpty) {

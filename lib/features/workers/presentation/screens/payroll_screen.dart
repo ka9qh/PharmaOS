@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import '../../../../core/di/service_locator.dart';
+import '../../../../core/services/onyx_treasury_guard.dart';
 import '../../domain/entities/payroll_entities.dart';
 import '../../domain/repositories/payroll_repository.dart';
 import '../../../workers/domain/repositories/workers_repository.dart';
@@ -91,30 +92,71 @@ class _PayrollScreenState extends ConsumerState<PayrollScreen> with SingleTicker
   Future<void> _payPayroll(PayrollEntity payroll) async {
     final authState = ref.read(authNotifierProvider);
     final userId = authState.user?.id;
+    String paymentMethod = 'نقدي';
 
     final confirm = await showDialog<bool>(
       context: context,
-      builder: (ctx) => Directionality(
-        textDirection: TextDirection.rtl,
-        child: AlertDialog(
-          title: Text('صرف راتب ${payroll.workerName}'),
-          content: Text('صافي الراتب: ${payroll.netSalary.toStringAsFixed(0)} ريال\nهل تريد الصرف الآن؟'),
-          actions: [
-            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('إلغاء')),
-            FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('صرف')),
-          ],
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) => Directionality(
+          textDirection: TextDirection.rtl,
+          child: AlertDialog(
+            title: Text('صرف راتب ${payroll.workerName}'),
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text('صافي الراتب: ${payroll.netSalary.toStringAsFixed(0)} ريال', style: const TextStyle(fontWeight: FontWeight.bold)),
+                const SizedBox(height: 12),
+                DropdownButtonFormField<String>(
+                  value: paymentMethod,
+                  decoration: const InputDecoration(
+                    labelText: 'مصدر الصرف (حارس أونكس)',
+                    border: OutlineInputBorder(),
+                  ),
+                  items: const [
+                    DropdownMenuItem(value: 'نقدي', child: Text('نقدي (من درج الصندوق)')),
+                    DropdownMenuItem(value: 'تمويل المدير', child: Text('تمويل مباشر من المدير / رأس المال')),
+                  ],
+                  onChanged: (v) {
+                    if (v != null) setDialogState(() => paymentMethod = v);
+                  },
+                ),
+              ],
+            ),
+            actions: [
+              TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('إلغاء')),
+              FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('تأكيد الصرف')),
+            ],
+          ),
         ),
       ),
     );
 
-    if (confirm != true) return;
+    if (confirm != true || !mounted) return;
+
+    if (paymentMethod == 'نقدي' && payroll.netSalary > 0.01) {
+      final res = await OnyxTreasuryGuard.guardCashOutflow(
+        context,
+        requestedCash: payroll.netSalary,
+        operationTitle: 'صرف راتب ${payroll.workerName}',
+        partyName: payroll.workerName,
+        canDeferRemainderAsDebt: false,
+        canConvertFullToCredit: false,
+        userId: userId,
+      );
+      if (!res.approved || !mounted) return;
+    }
 
     try {
-      await _repo.payPayroll(payrollId: payroll.id, paymentMethod: 'نقدي', paidBy: userId ?? 1);
+      await _repo.payPayroll(payrollId: payroll.id, paymentMethod: paymentMethod, paidBy: userId ?? 1);
       await _loadData();
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('تم صرف الراتب بنجاح ✅')));
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('تم صرف الراتب بنجاح ✅'), backgroundColor: Colors.green));
     } catch (e) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('خطأ: $e'), backgroundColor: Colors.red));
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(e.toString().replaceFirst('Exception: ', '')), backgroundColor: Colors.red),
+        );
+      }
     }
   }
 
@@ -122,52 +164,91 @@ class _PayrollScreenState extends ConsumerState<PayrollScreen> with SingleTicker
     final workers = await sl<WorkersRepository>().getAllWorkers();
     final activeWorkers = workers.where((w) => w.isActive).toList();
     int? selectedWorkerId;
+    String paymentMethod = 'نقدي';
     final amountCtrl = TextEditingController();
     final reasonCtrl = TextEditingController();
 
     final result = await showDialog<bool>(
       context: context,
-      builder: (ctx) => Directionality(
-        textDirection: TextDirection.rtl,
-        child: AlertDialog(
-          title: const Text('تسجيل سلفة جديدة'),
-          content: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                DropdownButtonFormField<int>(
-                  decoration: const InputDecoration(labelText: 'الموظف *'),
-                  items: activeWorkers.map((w) => DropdownMenuItem(value: w.id, child: Text(w.name))).toList(),
-                  onChanged: (v) => selectedWorkerId = v,
-                ),
-                const SizedBox(height: 8),
-                TextField(controller: amountCtrl, keyboardType: TextInputType.number,
-                    decoration: const InputDecoration(labelText: 'المبلغ *')),
-                const SizedBox(height: 8),
-                TextField(controller: reasonCtrl, decoration: const InputDecoration(labelText: 'السبب')),
-              ],
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) => Directionality(
+          textDirection: TextDirection.rtl,
+          child: AlertDialog(
+            title: const Text('تسجيل سلفة جديدة'),
+            content: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  DropdownButtonFormField<int>(
+                    decoration: const InputDecoration(labelText: 'الموظف *'),
+                    items: activeWorkers.map((w) => DropdownMenuItem(value: w.id, child: Text(w.name))).toList(),
+                    onChanged: (v) => selectedWorkerId = v,
+                  ),
+                  const SizedBox(height: 8),
+                  TextField(
+                    controller: amountCtrl,
+                    keyboardType: TextInputType.number,
+                    decoration: const InputDecoration(labelText: 'المبلغ *'),
+                  ),
+                  const SizedBox(height: 8),
+                  DropdownButtonFormField<String>(
+                    value: paymentMethod,
+                    decoration: const InputDecoration(labelText: 'مصدر الصرف (حارس أونكس)'),
+                    items: const [
+                      DropdownMenuItem(value: 'نقدي', child: Text('نقدي (من درج الصندوق)')),
+                      DropdownMenuItem(value: 'تمويل المدير', child: Text('تمويل مباشر من المدير / رأس المال')),
+                    ],
+                    onChanged: (v) {
+                      if (v != null) setDialogState(() => paymentMethod = v);
+                    },
+                  ),
+                  const SizedBox(height: 8),
+                  TextField(controller: reasonCtrl, decoration: const InputDecoration(labelText: 'السبب')),
+                ],
+              ),
             ),
+            actions: [
+              TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('إلغاء')),
+              FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('تسجيل')),
+            ],
           ),
-          actions: [
-            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('إلغاء')),
-            FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('تسجيل')),
-          ],
         ),
       ),
     );
 
-    if (result == true && selectedWorkerId != null) {
+    if (result == true && selectedWorkerId != null && mounted) {
       final amount = double.tryParse(amountCtrl.text) ?? 0;
       if (amount <= 0) return;
       final authState = ref.read(authNotifierProvider);
-      await _repo.createAdvance(
-        workerId: selectedWorkerId!,
-        amount: amount,
-        reason: reasonCtrl.text.trim().isEmpty ? null : reasonCtrl.text.trim(),
-        approvedBy: authState.user?.id,
-      );
-      await _loadData();
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('تم تسجيل السلفة بنجاح ✅')));
+      if (paymentMethod == 'نقدي') {
+        final res = await OnyxTreasuryGuard.guardCashOutflow(
+          context,
+          requestedCash: amount,
+          operationTitle: 'صرف سلفة موظف',
+          partyName: 'سلفة موظف',
+          canDeferRemainderAsDebt: false,
+          canConvertFullToCredit: false,
+          userId: authState.user?.id,
+        );
+        if (!res.approved || !mounted) return;
+      }
+      try {
+        await _repo.createAdvance(
+          workerId: selectedWorkerId!,
+          amount: amount,
+          paymentMethod: paymentMethod,
+          reason: reasonCtrl.text.trim().isEmpty ? null : reasonCtrl.text.trim(),
+          approvedBy: authState.user?.id,
+        );
+        await _loadData();
+        if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('تم تسجيل السلفة بنجاح ✅'), backgroundColor: Colors.green));
+      } catch (e) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text(e.toString().replaceFirst('Exception: ', '')), backgroundColor: Colors.red),
+          );
+        }
+      }
     }
   }
 

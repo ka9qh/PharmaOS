@@ -8,6 +8,7 @@ import '../di/service_locator.dart';
 import '../database/app_database.dart';
 import 'cloud_sync_service.dart';
 import 'app_refresh_bus.dart';
+import 'multi_destination_backup_service.dart';
 
 class ShiftEmployeeAttendance {
   final int workerId;
@@ -1091,6 +1092,17 @@ class ShiftManagerService {
 
     activeShiftNotifier.value = null;
     CloudSyncService.scheduleSync(reason: 'shift_close');
+
+    // رفع نسخة احتياطية شاملة ومضغوطة تلقائياً إلى Supabase عند إغلاق الوردية/اليومية
+    // (أو حفظها أوفلاين لرفعها تلقائياً فور عودة الإنترنت حتى والنظام مغلق)
+    Future.microtask(() async {
+      try {
+        await MultiDestinationBackupService.performFullBackup(
+          triggerReason: 'إغلاق اليومية والوردية التلقائي',
+          isSilent: true,
+        );
+      } catch (_) {}
+    });
 
     return ShiftClosingResult(
       actualCountedCash: actualCountedCash,

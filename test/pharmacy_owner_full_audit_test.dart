@@ -18,8 +18,10 @@ import 'package:pharmaos/core/security/permissions_service.dart';
 import 'package:pharmaos/core/security/role_guard.dart';
 import 'package:pharmaos/core/services/ai_chat_history_service.dart';
 import 'package:pharmaos/core/services/app_refresh_bus.dart';
+import 'package:pharmaos/core/services/backup_offline_queue_service.dart';
 import 'package:pharmaos/core/services/backup_service.dart';
 import 'package:pharmaos/core/services/compact_backup_builder.dart';
+import 'package:pharmaos/core/services/supabase_cloud_backup_service.dart';
 import 'package:pharmaos/core/services/day_closing_service.dart';
 import 'package:pharmaos/core/services/gemini_online_ai_service.dart';
 import 'package:pharmaos/core/services/license_service.dart';
@@ -61,6 +63,7 @@ import 'package:pharmaos/features/inventory/data/repositories/inventory_reposito
 import 'package:pharmaos/features/messaging/data/messaging_service.dart';
 import 'package:pharmaos/features/opening_balances/data/opening_balances_repository.dart';
 import 'package:pharmaos/features/purchases/data/datasources/purchases_datasource.dart';
+import 'package:pharmaos/features/workers/data/repositories/payroll_repository_impl.dart';
 import 'package:pharmaos/features/sales/data/datasources/sales_datasource.dart';
 import 'package:pharmaos/features/sales/domain/entities/sales_entity.dart';
 import 'package:pharmaos/features/settings/data/datasources/settings_datasource.dart';
@@ -2456,6 +2459,195 @@ void main() {
       final finalAcc = await openingRepo.getUnifiedPartyAccount(partyType: 'supplier', partyId: supId);
       expect(finalAcc.netBaseBalance, closeTo(0.0, 0.01));
       print('ONYX_GUARDS_&_MULTI_WALLET_OK: zero-drawer blocked | empty-wallet blocked | overpayment blocked | split(50k+80k+70k+100k=300k) exact 0.00 | double-settle blocked');
+    });
+
+    test('21. التدقيق الشامل: استعلام تسديدات المشتريات + عزل النسخ السحابية للفروع + الاستعادة الآمنة + حماية العملاء والرواتب', () async {
+      final purchasesDs = PurchasesDataSourceImpl(db, glRepo);
+      final custDs = CustomersDataSourceImpl(db, glRepo);
+      final payrollRepo = PayrollRepositoryImpl(db, AuditLogger(db), glRepo);
+
+      // 1. تسجيل دين قديم وتسديده ثم التحقق الفعلي من استعلام شاشة المشتريات لتسديدات الموردين (vp.created_at)
+      final supSettleId = await db.into(db.suppliers).insert(
+        SuppliersCompanion.insert(name: 'شركة اختبار ظهور التسديد بالمشتريات'),
+      );
+      await openingRepo.addLegacyBalance(
+        partyType: 'supplier',
+        partyId: supSettleId,
+        partyName: 'شركة اختبار ظهور التسديد بالمشتريات',
+        invoiceNumber: 'OLD-VIS-21',
+        direction: 'credit_payable',
+        amount: 25000,
+        currencyCode: 'YER_OLD',
+        docDate: '2026-01-01',
+      );
+      await openingRepo.settlePartyDebt(
+        partyType: 'supplier',
+        partyId: supSettleId,
+        partyName: 'شركة اختبار ظهور التسديد بالمشتريات',
+        amount: 10000,
+        paymentMethod: 'تمويل المدير',
+        notes: 'تسديد تجريبي للتأكد من الظهور في شاشة المشتريات',
+      );
+
+      final settlementRows = await db.customSelect(
+        '''
+        SELECT vp.id, vp.supplier_id, vp.purchase_id, vp.amount, vp.payment_method,
+               vp.created_at AS payment_date, vp.notes,
+               COALESCE(s.name, 'مورد #' || vp.supplier_id) AS supplier_name,
+               w.name AS wallet_name
+        FROM vendor_payments vp
+        LEFT JOIN suppliers s ON s.id = vp.supplier_id
+        LEFT JOIN wallets w ON w.id = vp.wallet_id
+        ORDER BY vp.created_at DESC, vp.id DESC
+        ''',
+      ).get();
+      expect(settlementRows, isNotEmpty);
+      expect(settlementRows.any((r) => r.read<int>('supplier_id') == supSettleId && r.read<double>('amount') == 10000.0), isTrue);
+
+      // 2. التحقق الصارم من عزل مسارات النسخ السحابية لكل صيدلية وفرع (منع أي خلط أو Path Traversal)
+      final p466b16 = SupabaseCloudBackupService.buildIsolatedObjectPath(pharmacyId: 466, branchId: 16);
+      final p466b17 = SupabaseCloudBackupService.buildIsolatedObjectPath(pharmacyId: 466, branchId: 17);
+      expect(p466b16, 'pharmacy_466/branch_16/latest_backup.pharmaos_backup');
+      expect(p466b17, 'pharmacy_466/branch_17/latest_backup.pharmaos_backup');
+      expect(p466b16, isNot(equals(p466b17)));
+      expect(SupabaseCloudBackupService.doesObjectPathBelongToPharmacy(p466b16, 466), isTrue);
+      expect(SupabaseCloudBackupService.doesObjectPathBelongToPharmacy(p466b16, 467), isFalse);
+      expect(SupabaseCloudBackupService.doesObjectPathBelongToPharmacy('../pharmacy_466/branch_16/latest_backup.pharmaos_backup', 466), isFalse);
+      expect(
+        () => SupabaseCloudBackupService.buildIsolatedObjectPath(pharmacyId: 0, branchId: 1),
+        throwsA(isA<ArgumentError>()),
+      );
+
+      // 3. التحقق من حذف النسخ الأوفلاين الأقدم والإبقاء على أحدث نسخة واحدة فقط
+      final tmpDir = await Directory.systemTemp.createTemp('pharmaos_t21_offline_');
+      try {
+        final f1 = File('${tmpDir.path}${Platform.pathSeparator}old1.pharmaos_backup')..writeAsStringSync('v1');
+        await Future.delayed(const Duration(milliseconds: 30));
+        final f2 = File('${tmpDir.path}${Platform.pathSeparator}old2.pharmaos_backup')..writeAsStringSync('v2');
+        await Future.delayed(const Duration(milliseconds: 30));
+        final f3 = File('${tmpDir.path}${Platform.pathSeparator}newest.pharmaos_backup')..writeAsStringSync('v3');
+        final newest = await BackupOfflineQueueService.selectNewestAndPruneDir(tmpDir);
+        expect(newest?.path, f3.path);
+        expect(f1.existsSync(), isFalse);
+        expect(f2.existsSync(), isFalse);
+        expect(f3.existsSync(), isTrue);
+
+        // 4. التحقق من رفض الملفات التالفة أثناء الاستعادة الآمنة (PRAGMA integrity_check)
+        final corruptFile = File('${tmpDir.path}${Platform.pathSeparator}corrupt.pharmaos_backup')
+          ..writeAsBytesSync(utf8.encode('NOT_A_VALID_SQLITE_OR_GZIP_FILE_1234567890'));
+        final targetDb = File('${tmpDir.path}${Platform.pathSeparator}target.db')..writeAsStringSync('SAFE');
+        final badRestore = await CompactBackupBuilder.restoreBackupFileSafely(
+          backupFile: corruptFile,
+          targetDbFile: targetDb,
+        );
+        expect(badRestore.success, isFalse);
+        expect(targetDb.readAsStringSync(), 'SAFE');
+      } finally {
+        if (tmpDir.existsSync()) tmpDir.deleteSync(recursive: true);
+      }
+
+      // 5. حارس منع التحصيل الزائد أو على رصيد صفري في CustomersDataSource
+      final cust = await custDs.create(name: 'عميل تدقيق 21');
+      await expectLater(
+        () => custDs.recordPayment(customerId: cust.id, amount: 1000),
+        throwsA(isA<Exception>()),
+      );
+      await openingRepo.addLegacyBalance(
+        partyType: 'customer',
+        partyId: cust.id,
+        partyName: cust.name,
+        invoiceNumber: 'CUST-T21',
+        direction: 'debit_receivable',
+        amount: 5000,
+        currencyCode: 'YER_OLD',
+        docDate: '2026-01-01',
+      );
+      await expectLater(
+        () => custDs.recordPayment(customerId: cust.id, amount: 6000),
+        throwsA(isA<Exception>()),
+      );
+      await custDs.recordPayment(customerId: cust.id, amount: 5000);
+      await expectLater(
+        () => custDs.recordPayment(customerId: cust.id, amount: 1),
+        throwsA(isA<Exception>()),
+      );
+
+      // 6. حارس الرواتب والسلف (أونكس): رفض صرف سلفة نقدية أكبر من الدرج، وقبول تمويل المدير
+      final workerId = await db.into(db.workers).insert(
+        WorkersCompanion.insert(name: 'موظف تدقيق 21', salary: const drift.Value(80000)),
+      );
+      await expectLater(
+        () => payrollRepo.createAdvance(
+          workerId: workerId,
+          amount: 500000,
+          paymentMethod: 'نقدي',
+          reason: 'سلفة تتجاوز الدرج',
+        ),
+        throwsA(isA<Exception>()),
+      );
+      final adv = await payrollRepo.createAdvance(
+        workerId: workerId,
+        amount: 20000,
+        paymentMethod: 'تمويل المدير',
+        reason: 'سلفة بتمويل المدير',
+      );
+      expect(adv.amount, 20000.0);
+
+      // 7. منع الدفع السالب أو الدفع الأكبر من إجمالي فاتورة الشراء
+      final supId = await db.into(db.suppliers).insert(SuppliersCompanion.insert(name: 'مورد تدقيق 21'));
+      final medId = await db.into(db.medicines).insert(
+        MedicinesCompanion.insert(
+          sku: 'T21-MED',
+          barcode: '628212121',
+          nameAr: 'دواء تدقيق 21',
+          purchasePrice: 500,
+          sellingPrice: 700,
+        ),
+      );
+      await expectLater(
+        () => purchasesDs.createPurchaseTransactional(
+          supplierId: supId,
+          paidAmount: -100,
+          items: [
+            (
+              medicineId: medId,
+              quantity: 10,
+              unitCost: 500,
+              sellingPrice: 700,
+              batchNumber: 'B21',
+              expiryDate: DateTime(2028, 12, 31),
+              qtyCarton: 0,
+              qtyPack: 10,
+              qtyStrip: 0,
+              qtyPill: 0,
+            ),
+          ],
+        ),
+        throwsA(isA<FormatException>()),
+      );
+      await expectLater(
+        () => purchasesDs.createPurchaseTransactional(
+          supplierId: supId,
+          paidAmount: 99999,
+          items: [
+            (
+              medicineId: medId,
+              quantity: 10,
+              unitCost: 500,
+              sellingPrice: 700,
+              batchNumber: 'B21',
+              expiryDate: DateTime(2028, 12, 31),
+              qtyCarton: 0,
+              qtyPack: 10,
+              qtyStrip: 0,
+              qtyPill: 0,
+            ),
+          ],
+        ),
+        throwsA(isA<FormatException>()),
+      );
+
+      print('EXPERT_AUDIT_21_OK: settlements=${settlementRows.length} | backupIsolation=OK | offlinePrune=OK | corruptRestoreBlocked=OK | customerOverpayBlocked=OK | payrollGuard=OK | purchaseGuard=OK');
     });
   });
 }

@@ -13,6 +13,7 @@ import '../../domain/entities/returns_entity.dart';
 import '../../../accounting/domain/repositories/general_ledger_repository.dart';
 import '../../../accounting/domain/entities/accounting_entities.dart';
 import '../../../../core/services/cloud_sync_service.dart';
+import '../../../../core/services/onyx_treasury_guard.dart';
 
 abstract class ReturnsDataSource {
   Future<SaleLookupResult?> findSaleByInvoiceNumber(String invoiceNumber);
@@ -259,6 +260,17 @@ class ReturnsDataSourceImpl implements ReturnsDataSource {
       final effPayment = _normalizePaymentMethod(paymentMethod, sale.paymentMethod);
       final effWalletId = effPayment == 'محفظة' ? (walletId ?? sale.walletId) : null;
 
+      // حارس أونكس على مستوى قاعدة البيانات: منع استرجاع نقدي أو من محفظة برصيد غير كافٍ
+      if (effSettlement == 'refund' && amountRefunded > 0.01 && (effPayment == 'نقدي' || effPayment == 'محفظة')) {
+        await OnyxTreasuryGuard.validateOutflowSlices([
+          PaymentFundingSlice(
+            paymentMethod: effPayment == 'محفظة' ? 'محفظة إلكترونية' : 'نقدي',
+            amount: amountRefunded,
+            walletId: effWalletId,
+          ),
+        ]);
+      }
+
       final returnId = await _db.into(_db.returns).insert(
             ReturnsCompanion.insert(
               saleId: Value(saleItem.saleId),
@@ -431,6 +443,17 @@ class ReturnsDataSourceImpl implements ReturnsDataSource {
               .write(BatchesCompanion(quantity: Value(batch.quantity + quantity)));
           totalBatchCost += batch.purchasePrice * quantity;
         }
+      }
+
+      // حارس أونكس على مستوى قاعدة البيانات: منع استرجاع نقدي أو من محفظة برصيد غير كافٍ (يُرجِع المعاملة ذرّياً عند الرفض)
+      if (effSettlement == 'refund' && totalAmountRefunded > 0.01 && (effPayment == 'نقدي' || effPayment == 'محفظة')) {
+        await OnyxTreasuryGuard.validateOutflowSlices([
+          PaymentFundingSlice(
+            paymentMethod: effPayment == 'محفظة' ? 'محفظة إلكترونية' : 'نقدي',
+            amount: totalAmountRefunded,
+            walletId: effWalletId,
+          ),
+        ]);
       }
 
       // Update totalAmount in returns table

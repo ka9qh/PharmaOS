@@ -1,6 +1,8 @@
 import 'package:drift/drift.dart';
 import '../../../../core/database/app_database.dart';
 import '../../../../core/security/audit_logger.dart';
+import '../../../../core/services/app_refresh_bus.dart';
+import '../../../../core/services/onyx_treasury_guard.dart';
 import '../../../accounting/domain/repositories/general_ledger_repository.dart';
 import '../../../accounting/domain/entities/accounting_entities.dart';
 import '../../domain/entities/payroll_entities.dart';
@@ -117,7 +119,17 @@ class PayrollRepositoryImpl implements PayrollRepository {
     required String paymentMethod,
     required int paidBy,
   }) async {
-    return _db.transaction(() async {
+    final preRow = await (_db.select(_db.payroll)..where((p) => p.id.equals(payrollId))).getSingle();
+    if (preRow.status == 'paid') throw Exception('هذا الراتب مصروف مسبقاً');
+
+    // حارس الخزينة أونكس: التحقق من توفر النقد بالدرج قبل صرف الراتب نقداً (يُسمح بـ تمويل المدير)
+    if (preRow.netSalary > 0.01) {
+      await OnyxTreasuryGuard.validateOutflowSlices([
+        PaymentFundingSlice(paymentMethod: paymentMethod, amount: preRow.netSalary),
+      ]);
+    }
+
+    await _db.transaction(() async {
       final row = await (_db.select(_db.payroll)..where((p) => p.id.equals(payrollId))).getSingle();
       if (row.status == 'paid') throw Exception('هذا الراتب مصروف مسبقاً');
 
@@ -153,13 +165,33 @@ class PayrollRepositoryImpl implements PayrollRepository {
         }
       }
 
-      // القيد المحاسبي: حـ/ الرواتب والأجور (مدين) ⬅️ حـ/ الصندوق (دائن)
+      final worker = await (_db.select(_db.workers)..where((w) => w.id.equals(row.workerId))).getSingle();
+
+      // توثيق الصرف الفعلي في جدول المصاريف ليُخصم من رصيد الدرج لحظياً (مصدر الحقيقة الواحد)
+      if (row.netSalary > 0.01) {
+        await _db.into(_db.expenses).insert(
+          ExpensesCompanion.insert(
+            category: 'الرواتب والأجور',
+            amount: row.netSalary,
+            workerId: Value(row.workerId),
+            paymentMethod: Value(paymentMethod),
+            notes: Value('صرف راتب ${worker.name} - شهر ${row.month}/${row.year}'),
+            recordedBy: Value(paidBy),
+            createdAt: Value(DateTime.now()),
+          ),
+        );
+      }
+
+      // القيد المحاسبي: حـ/ الرواتب والأجور (مدين) ⬅️ حـ/ الصندوق أو جاري المالك (دائن)
       try {
-        var salaryExpAccId = await _glRepo.getAccountIdByCode('5202'); // مصروف الرواتب والأجور
-        final cashAccId = await _glRepo.getAccountIdByCode('1101'); // الصندوق
+        var salaryExpAccId = await _glRepo.getAccountIdByCode('5202');
+        final isOwner = paymentMethod.contains('تمويل') || paymentMethod.contains('المدير');
+        var creditAccId = await _glRepo.getAccountIdByCode(isOwner ? '3101' : '1101');
+        if (creditAccId == null && isOwner) {
+          creditAccId = await _glRepo.addAccount(code: '3101', name: 'تمويل المالك ورأس المال', type: 'Equity');
+        }
 
         if (salaryExpAccId == null) {
-          // إنشاء حساب مصروف الرواتب إذا لم يوجد
           salaryExpAccId = await _glRepo.addAccount(
             code: '5202',
             name: 'الرواتب والأجور',
@@ -167,11 +199,9 @@ class PayrollRepositoryImpl implements PayrollRepository {
             isHeader: false,
           );
         }
-        
-        final worker = await (_db.select(_db.workers)..where((w) => w.id.equals(row.workerId))).getSingle();
-        
+
         final expAccId = salaryExpAccId;
-        if (cashAccId != null) {
+        if (creditAccId != null) {
           await _glRepo.postJournalEntry(
             referenceNumber: 'JE-SAL-${row.year}${row.month.toString().padLeft(2, '0')}-${row.workerId}',
             date: DateTime.now(),
@@ -188,9 +218,9 @@ class PayrollRepositoryImpl implements PayrollRepository {
               ),
               JournalEntryLineEntity(
                 id: 0, journalEntryId: 0,
-                accountId: cashAccId, accountName: '',
+                accountId: creditAccId, accountName: '',
                 debit: 0, credit: row.netSalary,
-                description: 'صرف راتب ${worker.name} من الصندوق',
+                description: isOwner ? 'صرف راتب ${worker.name} (تمويل المدير)' : 'صرف راتب ${worker.name} من الصندوق',
               ),
             ],
           );
@@ -204,9 +234,10 @@ class PayrollRepositoryImpl implements PayrollRepository {
         tableName: 'payroll',
         recordId: payrollId.toString(),
         userId: paidBy,
-        newValue: 'net=${row.netSalary}',
+        newValue: 'net=${row.netSalary}, method=$paymentMethod',
       );
     });
+    AppRefreshBus.notify('payroll_paid_$payrollId');
   }
 
   @override
@@ -259,7 +290,12 @@ class PayrollRepositoryImpl implements PayrollRepository {
       throw Exception('لا يمكن تسجيل سلفة بقيمة سالبة أو صفر');
     }
 
-    return _db.transaction(() async {
+    // حارس الخزينة أونكس: التحقق من توفر النقد بالدرج قبل صرف السلفة نقداً
+    await OnyxTreasuryGuard.validateOutflowSlices([
+      PaymentFundingSlice(paymentMethod: paymentMethod, amount: amount),
+    ]);
+
+    final entity = await _db.transaction(() async {
       final id = await _db.into(_db.workerAdvances).insert(
         WorkerAdvancesCompanion.insert(
           workerId: workerId,
@@ -272,18 +308,35 @@ class PayrollRepositoryImpl implements PayrollRepository {
         ),
       );
 
-      // القيد المحاسبي: حـ/ سلف الموظفين (مدين) ⬅️ حـ/ الصندوق (دائن)
+      final worker = await (_db.select(_db.workers)..where((w) => w.id.equals(workerId))).getSingle();
+
+      // توثيق صرف السلفة فعلياً في المصاريف ليُخصم من رصيد الدرج لحظياً
+      await _db.into(_db.expenses).insert(
+        ExpensesCompanion.insert(
+          category: 'سلف الموظفين',
+          amount: amount,
+          workerId: Value(workerId),
+          paymentMethod: Value(paymentMethod),
+          notes: Value('سلفة للموظف ${worker.name}${reason != null && reason.isNotEmpty ? ' — $reason' : ''}'),
+          recordedBy: Value(approvedBy),
+          createdAt: Value(DateTime.now()),
+        ),
+      );
+
+      // القيد المحاسبي: حـ/ سلف الموظفين (مدين) ⬅️ حـ/ الصندوق أو جاري المالك (دائن)
       try {
-        var advAccId = await _glRepo.getAccountIdByCode('1201'); // ذمم مدينة - سلف
+        var advAccId = await _glRepo.getAccountIdByCode('1201');
         if (advAccId == null) {
           await _glRepo.addAccount(code: '1201', name: 'سلف الموظفين', type: 'asset');
           advAccId = await _glRepo.getAccountIdByCode('1201');
         }
-        final cashAccId = await _glRepo.getAccountIdByCode('1101');
-        
-        final worker = await (_db.select(_db.workers)..where((w) => w.id.equals(workerId))).getSingle();
-        
-        if (advAccId != null && cashAccId != null) {
+        final isOwner = paymentMethod.contains('تمويل') || paymentMethod.contains('المدير');
+        var creditAccId = await _glRepo.getAccountIdByCode(isOwner ? '3101' : '1101');
+        if (creditAccId == null && isOwner) {
+          creditAccId = await _glRepo.addAccount(code: '3101', name: 'تمويل المالك ورأس المال', type: 'Equity');
+        }
+
+        if (advAccId != null && creditAccId != null) {
           await _glRepo.postJournalEntry(
             referenceNumber: 'JE-ADV-$id',
             date: DateTime.now(),
@@ -300,9 +353,9 @@ class PayrollRepositoryImpl implements PayrollRepository {
               ),
               JournalEntryLineEntity(
                 id: 0, journalEntryId: 0,
-                accountId: cashAccId, accountName: '',
+                accountId: creditAccId, accountName: '',
                 debit: 0, credit: amount,
-                description: 'صرف سلفة ${worker.name} من الصندوق',
+                description: isOwner ? 'صرف سلفة ${worker.name} (تمويل المدير)' : 'صرف سلفة ${worker.name} من الصندوق',
               ),
             ],
           );
@@ -316,12 +369,14 @@ class PayrollRepositoryImpl implements PayrollRepository {
         tableName: 'worker_advances',
         recordId: id.toString(),
         userId: approvedBy,
-        newValue: 'worker=$workerId, amount=$amount',
+        newValue: 'worker=$workerId, amount=$amount, method=$paymentMethod',
       );
 
       final row = await (_db.select(_db.workerAdvances)..where((a) => a.id.equals(id))).getSingle();
       return _mapAdvanceRow(row);
     });
+    AppRefreshBus.notify('worker_advance_$workerId');
+    return entity;
   }
 
   @override

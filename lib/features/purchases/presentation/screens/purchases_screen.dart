@@ -82,13 +82,13 @@ class _PurchasesScreenState extends ConsumerState<PurchasesScreen> {
       final rows = await db.customSelect(
         '''
         SELECT vp.id, vp.supplier_id, vp.purchase_id, vp.amount, vp.payment_method,
-               vp.payment_date, vp.notes,
+               vp.created_at AS payment_date, vp.notes,
                COALESCE(s.name, 'مورد #' || vp.supplier_id) AS supplier_name,
                w.name AS wallet_name
         FROM vendor_payments vp
         LEFT JOIN suppliers s ON s.id = vp.supplier_id
         LEFT JOIN wallets w ON w.id = vp.wallet_id
-        ORDER BY vp.payment_date DESC, vp.id DESC
+        ORDER BY vp.created_at DESC, vp.id DESC
         ''',
       ).get();
 

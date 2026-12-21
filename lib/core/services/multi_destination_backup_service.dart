@@ -23,6 +23,7 @@ import 'backup_offline_queue_service.dart';
 import 'license_service.dart';
 import 'compact_backup_builder.dart';
 import 'google_drive_service.dart';
+import 'supabase_cloud_backup_service.dart';
 
 class MultiBackupProgress {
   final bool localDone;
@@ -322,66 +323,17 @@ class MultiDestinationBackupService {
         // تنفيذ الرفع السحابي المتوازي لضمان أقصى سرعة وعدم تعليق الإغلاق
         final cloudFutures = <Future<void>>[];
 
-        // أ) الرفع إلى السحابة (Supabase) بنمط استبدال النسخة السابقة تلقائياً بدون تراكم
+        // أ) الرفع إلى Supabase Storage المعزول (pharmacy_<id>/branch_<id>/latest_backup.pharmaos_backup)
+        //    بنمط الاستبدال الدائم (نسخة واحدة شاملة فقط بدون تراكم أو خلط بين الصيدليات والفروع)
         cloudFutures.add(() async {
           try {
-            final config = await LicenseService.getTenantConfig();
-            final pharmacyId = int.tryParse(config.pharmacyId) ?? 2;
-            final branchId = int.tryParse(config.branchId) ?? 2;
-            final url = await CloudSyncService.getSupabaseUrl();
-            final key = await CloudSyncService.getSupabaseAnonKey();
-            final authHeaders = {
-              'apikey': key,
-              'Authorization': 'Bearer $key',
-              'x-license-key': config.licenseKey,
-            };
-
-            // استبدال ملف واحد فقط في Storage (latest_backup.pharmaos_backup) لمنع امتلاء المساحة
-            final storageRes = await http.post(
-              Uri.parse('$url/storage/v1/object/backups/$pharmacyId/latest_backup.pharmaos_backup'),
-              headers: {
-                ...authHeaders,
-                'x-upsert': 'true',
-                'Content-Type': 'application/octet-stream',
-              },
-              body: bytes,
-            ).timeout(const Duration(seconds: 25));
-
-            // حذف السجلات القديمة في cloud_backups_history والإبقاء على أحدث سجل فقط
-            try {
-              await http.delete(
-                Uri.parse('$url/rest/v1/cloud_backups_history?pharmacy_id=eq.$pharmacyId'),
-                headers: authHeaders,
-              ).timeout(const Duration(seconds: 6));
-
-              final sizeStr = fileSize >= 1024 * 1024
-                  ? '${(fileSize / (1024 * 1024)).toStringAsFixed(2)} MB'
-                  : '${(fileSize / 1024).toStringAsFixed(1)} KB';
-
-              final histRes = await http.post(
-                Uri.parse('$url/rest/v1/cloud_backups_history'),
-                headers: {
-                  ...authHeaders,
-                  'Content-Type': 'application/json',
-                  'Prefer': 'return=minimal',
-                },
-                body: jsonEncode({
-                  'pharmacy_id': pharmacyId,
-                  'branch_id': branchId,
-                  'file_name': backupFileName,
-                  'file_size': sizeStr,
-                  'backup_type': 'compact_gzip',
-                  'status': 'completed',
-                  'notes': triggerReason,
-                }),
-              ).timeout(const Duration(seconds: 6));
-              if (histRes.statusCode >= 200 && histRes.statusCode < 300) {
-                supabaseSent = true;
-              }
-            } catch (_) {}
-
-            if (storageRes.statusCode == 200 || storageRes.statusCode == 201) {
-              supabaseSent = true;
+            final res = await SupabaseCloudBackupService.uploadLatestBackup(
+              backupFile: localBackupFile,
+              triggerReason: triggerReason,
+            );
+            supabaseSent = res.success;
+            if (!res.success) {
+              debugPrint('⚠️ Supabase isolated backup upload note: ${res.message}');
             }
           } catch (e) {
             debugPrint('⚠️ Cloud storage upload note: $e');
@@ -430,9 +382,14 @@ class MultiDestinationBackupService {
         debugPrint('⚠️ Parallel cloud backup warning: $e');
       }
 
-      // إذا لم يكتمل الرفع السحابي، نسجلها في طابور العمل دون اتصال للمزامنة التلقائية لاحقاً
-      if (!vaultSent && !supabaseSent) {
+      // تتبع مستقل لنجاح Supabase: إذا فشل الرفع إلى Supabase (بسبب انقطاع الإنترنت مثلاً)
+      // تُحفظ آخر نسخة أوفلاين في طابور الرفع + ملف المهمة الخلفية لويندوز لرفعها تلقائياً فور عودة النت حتى والنظام مغلق!
+      if (!supabaseSent) {
         try {
+          await SupabaseCloudBackupService.writePendingBackupManifest(
+            backupFile: localBackupFile,
+            triggerReason: triggerReason,
+          );
           await BackupOfflineQueueService.enqueueBackup(PendingBackup(
             filePath: localBackupFile.path,
             fileHash: fileHash.isEmpty ? DateTime.now().millisecondsSinceEpoch.toString() : fileHash,
@@ -442,8 +399,8 @@ class MultiDestinationBackupService {
           ));
         } catch (_) {}
       } else {
-        // تم الرفع بنجاح، نحاول مزامنة أي نسخ قديمة معلقة في الخلفية
-        Future.microtask(() => BackupOfflineQueueService.syncOfflineQueue());
+        await SupabaseCloudBackupService.clearPendingBackupManifest();
+        await BackupOfflineQueueService.clearQueue();
       }
 
       // 5. حفظ سجل آخر نسخ في SharedPreferences

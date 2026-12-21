@@ -1,15 +1,14 @@
 import 'dart:convert';
 import 'dart:io';
-import 'package:shared_preferences/shared_preferences.dart';
-import 'package:http/http.dart' as http;
 import 'package:crypto/crypto.dart';
-import 'package:path/path.dart' as p;
 import 'package:flutter/foundation.dart';
-import 'cloud_sync_service.dart';
+import 'package:path/path.dart' as p;
+import 'package:shared_preferences/shared_preferences.dart';
 import 'compact_backup_builder.dart';
 import 'license_service.dart';
 import 'multi_destination_backup_service.dart';
 import 'official_date_time_service.dart';
+import 'supabase_cloud_backup_service.dart';
 
 class PendingBackup {
   final String filePath;
@@ -17,7 +16,7 @@ class PendingBackup {
   final String fileName;
   final int fileSizeBytes;
   final String triggerReason;
-  
+
   PendingBackup({
     required this.filePath,
     required this.fileHash,
@@ -54,140 +53,146 @@ class BackupOfflineQueueService {
 
   static Future<List<PendingBackup>> getPendingBackups() async {
     final prefs = await SharedPreferences.getInstance();
-    List<String> rawList = prefs.getStringList(_queueKey) ?? [];
+    final rawList = prefs.getStringList(_queueKey) ?? [];
     return rawList.map((e) => PendingBackup.fromJson(jsonDecode(e))).toList();
+  }
+
+  static Future<void> clearQueue() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.remove(_queueKey);
   }
 
   static Future<void> removeBackup(String fileHash) async {
     final prefs = await SharedPreferences.getInstance();
-    List<String> rawList = prefs.getStringList(_queueKey) ?? [];
-    
+    final rawList = prefs.getStringList(_queueKey) ?? [];
+
     rawList.removeWhere((e) {
       final map = jsonDecode(e);
       return map['fileHash'] == fileHash;
     });
-    
+
     await prefs.setStringList(_queueKey, rawList);
+  }
+
+  /// اختيار أحدث ملف نسخة أوفلاين في المجلد وحذف جميع النسخ الأقدم تلقائياً
+  static Future<File?> selectNewestAndPruneDir(Directory dir) async {
+    if (!await dir.exists()) return null;
+    final candidates = <File>[];
+    await for (final entity in dir.list()) {
+      if (entity is File && entity.path.toLowerCase().endsWith('.pharmaos_backup')) {
+        candidates.add(entity);
+      }
+    }
+    if (candidates.isEmpty) return null;
+    candidates.sort((a, b) => b.lastModifiedSync().compareTo(a.lastModifiedSync()));
+    final newest = candidates.first;
+    await CompactBackupBuilder.pruneOldBackupsInDirectory(dir, keepFile: newest);
+    return newest;
   }
 
   static Future<void> syncOfflineQueue() async {
     final pendingBackups = await getPendingBackups();
-    if (pendingBackups.isEmpty) return;
-
-    debugPrint('🔄 يوجد ${pendingBackups.length} نسخ احتياطية معلقة للمزامنة السحابية');
+    final manifest = await SupabaseCloudBackupService.readPendingBackupManifest();
+    if (pendingBackups.isEmpty && manifest == null) return;
 
     try {
       final config = await LicenseService.getTenantConfig();
-      final pharmacyId = config.pharmacyId;
-      final url = await CloudSyncService.getSupabaseUrl();
-      final key = await CloudSyncService.getSupabaseAnonKey();
+      final pharmacyId = int.tryParse(config.pharmacyId.trim()) ?? 0;
+      if (pharmacyId <= 0 || config.licenseKey.trim().isEmpty) return;
 
-      for (final backup in pendingBackups) {
-        final file = File(backup.filePath);
-        if (!await file.exists()) {
-          // الملف تم حذفه محلياً، نزيله من الطابور
-          await removeBackup(backup.fileHash);
-          continue;
+      // تحديد أحدث ملف نسخة أوفلاين موجودة وحذف أي نسخ أقدم منها تلقائياً
+      File? newestFile;
+      String triggerReason = 'مزامنة تلقائية للنسخة الأوفلاين';
+
+      if (manifest != null) {
+        triggerReason = (manifest['trigger_reason'] as String?) ?? triggerReason;
+        final dirPath = (manifest['backup_dir_path'] as String?)?.trim() ?? '';
+        if (dirPath.isNotEmpty) {
+          newestFile = await selectNewestAndPruneDir(Directory(dirPath));
         }
+        final directPath = (manifest['backup_file_path'] as String?)?.trim() ?? '';
+        if (newestFile == null && directPath.isNotEmpty && File(directPath).existsSync()) {
+          newestFile = File(directPath);
+        }
+      }
 
-        final bytes = await file.readAsBytes();
-        final actualHash = md5.convert(bytes).toString();
+      if (newestFile == null && pendingBackups.isNotEmpty) {
+        final latestPending = pendingBackups.last;
+        triggerReason = latestPending.triggerReason;
+        final candidate = File(latestPending.filePath);
+        if (await candidate.exists()) {
+          newestFile = await selectNewestAndPruneDir(candidate.parent) ?? candidate;
+        }
+      }
 
-        // 1. مزامنة مع مجلدات Google Drive / OneDrive إن وجدت
-        try {
-          final userProfile = Platform.environment['USERPROFILE'] ?? '';
-          final syncTargets = [
-            p.join(userProfile, 'Google Drive', 'PharmaOS_CloudVault'),
-            p.join(userProfile, 'GoogleDrive', 'PharmaOS_CloudVault'),
-            p.join(userProfile, 'OneDrive', 'PharmaOS_CloudVault'),
-            p.join(userProfile, 'Desktop', 'PharmaOS_GoogleDrive_Sync'),
-          ];
-          for (final tPath in syncTargets) {
-            final tDir = Directory(tPath);
-            if (await tDir.exists()) {
-              final mirrored = File(p.join(tDir.path, backup.fileName));
-              await file.copy(mirrored.path);
-              await CompactBackupBuilder.pruneOldBackupsInDirectory(
-                tDir,
-                keepFile: mirrored,
-              );
-            }
+      if (newestFile == null || !await newestFile.exists()) {
+        await clearQueue();
+        await SupabaseCloudBackupService.clearPendingBackupManifest();
+        return;
+      }
+
+      final fileName = p.basename(newestFile.path);
+      final bytes = await newestFile.readAsBytes();
+      final fileSize = bytes.length;
+      final actualHash = md5.convert(bytes).toString();
+      debugPrint('🔄 مزامنة أحدث نسخة أوفلاين معلقة ($fileName | $actualHash)...');
+
+      // 1. مزامنة مع مجلدات Google Drive / OneDrive المحلية إن وجدت (استبدال الأقدم)
+      try {
+        final userProfile = Platform.environment['USERPROFILE'] ?? '';
+        final syncTargets = [
+          p.join(userProfile, 'Google Drive', 'PharmaOS_CloudVault'),
+          p.join(userProfile, 'GoogleDrive', 'PharmaOS_CloudVault'),
+          p.join(userProfile, 'OneDrive', 'PharmaOS_CloudVault'),
+          p.join(userProfile, 'Desktop', 'PharmaOS_GoogleDrive_Sync'),
+        ];
+        for (final tPath in syncTargets) {
+          final tDir = Directory(tPath);
+          if (await tDir.exists()) {
+            final mirrored = File(p.join(tDir.path, fileName));
+            await newestFile.copy(mirrored.path);
+            await CompactBackupBuilder.pruneOldBackupsInDirectory(tDir, keepFile: mirrored);
           }
-        } catch (_) {}
+        }
+      } catch (_) {}
 
-        // 2. إرسال إلى Telegram Bot API
-        bool telegramSuccess = false;
+      // 2. الرفع المعزول إلى Supabase Storage مع استبدال النسخة السابقة (نسخة واحدة فقط)
+      final supaRes = await SupabaseCloudBackupService.uploadLatestBackup(
+        backupFile: newestFile,
+        triggerReason: '$triggerReason (رفع تلقائي فور عودة الإنترنت)',
+      );
+
+      // 3. إرسال موازٍ إلى خزينة Telegram عند نجاح الاتصال
+      if (supaRes.success) {
         try {
-          final fileLengthKb = (backup.fileSizeBytes / 1024).toStringAsFixed(1);
-          final fileLengthMb = (backup.fileSizeBytes / (1024 * 1024)).toStringAsFixed(2);
+          final fileLengthKb = (fileSize / 1024).toStringAsFixed(1);
+          final fileLengthMb = (fileSize / (1024 * 1024)).toStringAsFixed(2);
           final nowStr = OfficialDateTimeService.formatOfficialDateTime(DateTime.now());
           final caption = '''
-🏥 <b>نسخة احتياطية معلقة تم رفعها تلقائياً - PharmaOS</b>
+🏥 <b>نسخة احتياطية أوفلاين تم رفعها تلقائياً - PharmaOS</b>
 ━━━━━━━━━━━━━━━━━━━━
 🏢 <b>الصيدلية:</b> ${config.pharmacyName} (#$pharmacyId)
 📅 <b>تاريخ الرفع:</b> $nowStr
 📦 <b>الحجم:</b> $fileLengthKb كيلوبايت ($fileLengthMb ميجابايت)
-🏷️ <b>الحدث:</b> ${backup.triggerReason}
+🏷️ <b>الحدث:</b> $triggerReason
 🔒 <b>التشفير والحماية:</b> SQLite AES-256 Verified
 ━━━━━━━━━━━━━━━━━━━━
-✅ <b>تمت المزامنة السحابية المؤجلة بنجاح فور توفر الإنترنت.</b>
+✅ <b>تمت المزامنة التلقائية بنجاح فور عودة الإنترنت واستبدال النسخة السابقة.</b>
 ''';
-          telegramSuccess = await MultiDestinationBackupService.uploadDocumentToTelegram(
-            file: file,
+          await MultiDestinationBackupService.uploadDocumentToTelegram(
+            file: newestFile,
             caption: caption,
-            customFileName: backup.fileName,
-            timeout: const Duration(seconds: 45),
+            customFileName: fileName,
+            timeout: const Duration(seconds: 35),
           );
-        } catch (e) {
-          debugPrint('Offline queue telegram upload error: $e');
-        }
+        } catch (_) {}
 
-        // 3. رفع إلى Supabase Storage وقاعدة البيانات
-        bool supabaseSuccess = false;
-        try {
-          final storageRes = await http.post(
-            Uri.parse('$url/storage/v1/object/backups/$pharmacyId/${backup.fileName}'),
-            headers: {
-              'apikey': key,
-              'Authorization': 'Bearer $key',
-              'Content-Type': 'application/octet-stream',
-            },
-            body: bytes,
-          ).timeout(const Duration(seconds: 45));
-
-          if (storageRes.statusCode == 200 || storageRes.statusCode == 409) {
-            final recordRes = await http.post(
-              Uri.parse('$url/rest/v1/cloud_backups'),
-              headers: {
-                'apikey': key,
-                'Authorization': 'Bearer $key',
-                'Content-Type': 'application/json',
-              },
-              body: jsonEncode({
-                'pharmacy_id': pharmacyId,
-                'file_name': backup.fileName,
-                'file_hash': actualHash,
-                'file_size_bytes': backup.fileSizeBytes,
-                'trigger_reason': '${backup.triggerReason} (مزامنة مؤجلة)',
-                'is_uploaded_supabase': true,
-              }),
-            ).timeout(const Duration(seconds: 15));
-
-            if (recordRes.statusCode == 201 || recordRes.statusCode == 409) {
-              supabaseSuccess = true;
-            }
-          }
-        } catch (e) {
-          debugPrint('Offline queue supabase upload error: $e');
-        }
-
-        if (telegramSuccess || supabaseSuccess) {
-          debugPrint('✅ تم تفريغ ومزامنة النسخة المعلقة بنجاح: ${backup.fileName}');
-          await removeBackup(backup.fileHash);
-        }
+        await clearQueue();
+        await SupabaseCloudBackupService.clearPendingBackupManifest();
+        debugPrint('✅ تم رفع أحدث نسخة أوفلاين إلى Supabase وتصفية الطابور بنجاح.');
       }
     } catch (e) {
-      debugPrint('⚠️ فشل مزامنة الطابور السحابي للنسخ: $e');
+      debugPrint('⚠️ فشل مزامنة الطابور السحابي للنسخ (سيُعاد تلقائياً عند توفر النت): $e');
     }
   }
 }
