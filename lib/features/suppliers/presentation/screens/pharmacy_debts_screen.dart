@@ -20,6 +20,9 @@ import '../../../../core/services/app_refresh_bus.dart';
 import '../../../../core/services/partnered_entities_service.dart';
 import '../../../../core/widgets/section_help_button.dart';
 import '../../../opening_balances/presentation/widgets/inline_party_debt_review_panel.dart';
+import '../../../opening_balances/presentation/widgets/party_quick_action_dialogs.dart';
+import '../../../auth/presentation/providers/auth_provider.dart';
+import '../../../../core/services/onyx_treasury_guard.dart';
 
 class PharmacyDebtsScreen extends ConsumerStatefulWidget {
   const PharmacyDebtsScreen({super.key});
@@ -236,10 +239,23 @@ class _PharmacyDebtsScreenState extends ConsumerState<PharmacyDebtsScreen>
     );
   }
 
-  void _showPayExternalDebtDialog(ExternalDebtItem debt) {
+  void _showPayExternalDebtDialog(ExternalDebtItem debt) async {
+    if (debt.remainingDebt <= 0.01) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('الدين "${debt.reason}" مسدّد بالكامل بالفعل (المتبقي 0 ر.ي) ✓'),
+          backgroundColor: Colors.teal,
+        ),
+      );
+      return;
+    }
+
     final amountCtrl = TextEditingController(text: debt.remainingDebt.toStringAsFixed(0));
     final notesCtrl = TextEditingController();
     String method = 'نقدي';
+    final wallets = await OnyxTreasuryGuard.getWalletBalances();
+    int? selectedWalletId = wallets.isNotEmpty ? wallets.first.id : null;
+    if (!mounted) return;
 
     showDialog(
       context: context,
@@ -255,46 +271,104 @@ class _PharmacyDebtsScreenState extends ConsumerState<PharmacyDebtsScreen>
                 Expanded(child: Text('سداد دين: ${debt.creditorName}')),
               ],
             ),
-            content: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text('البيان: ${debt.reason}', style: const TextStyle(fontWeight: FontWeight.bold)),
-                const SizedBox(height: 6),
-                Text('المتبقي كدين: ${debt.remainingDebt.toStringAsFixed(0)} ر.ي', style: const TextStyle(color: Colors.red, fontWeight: FontWeight.bold)),
-                const SizedBox(height: 14),
-                TextField(
-                  controller: amountCtrl,
-                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                  decoration: const InputDecoration(labelText: 'المبلغ المراد تسديده (ر.ي) *', border: OutlineInputBorder()),
-                ),
-                const SizedBox(height: 12),
-                DropdownButtonFormField<String>(
-                  value: method,
-                  decoration: const InputDecoration(labelText: 'طريقة السداد', border: OutlineInputBorder()),
-                  items: const [
-                    DropdownMenuItem(value: 'نقدي', child: Text('نقدي (صندوق الصيدلية)')),
-                    DropdownMenuItem(value: 'محفظة إلكترونية', child: Text('محفظة إلكترونية')),
-                    DropdownMenuItem(value: 'تحويل بنكي', child: Text('تحويل بنكي / شيك')),
+            content: SizedBox(
+              width: 440,
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text('البيان: ${debt.reason}', style: const TextStyle(fontWeight: FontWeight.bold)),
+                    const SizedBox(height: 6),
+                    Text('المتبقي كدين: ${debt.remainingDebt.toStringAsFixed(0)} ر.ي', style: const TextStyle(color: Colors.red, fontWeight: FontWeight.bold)),
+                    const SizedBox(height: 14),
+                    TextField(
+                      controller: amountCtrl,
+                      keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                      decoration: const InputDecoration(labelText: 'المبلغ المراد تسديده (ر.ي) *', border: OutlineInputBorder()),
+                    ),
+                    const SizedBox(height: 12),
+                    DropdownButtonFormField<String>(
+                      value: method,
+                      decoration: const InputDecoration(labelText: 'طريقة السداد / مصدر النقد (أونكس)', border: OutlineInputBorder()),
+                      items: const [
+                        DropdownMenuItem(value: 'نقدي', child: Text('نقدي (من درج الصندوق)')),
+                        DropdownMenuItem(value: 'محفظة إلكترونية', child: Text('محفظة إلكترونية (بعد فحص الرصيد)')),
+                        DropdownMenuItem(value: 'تمويل المدير', child: Text('تمويل مباشر من المدير / رأس المال')),
+                      ],
+                      onChanged: (val) {
+                        if (val != null) setDialogState(() => method = val);
+                      },
+                    ),
+                    if (method == 'محفظة إلكترونية') ...[
+                      const SizedBox(height: 12),
+                      if (wallets.isEmpty)
+                        const Text('لا توجد محافظ إلكترونية مضافة في النظام', style: TextStyle(color: Colors.red, fontSize: 12))
+                      else
+                        DropdownButtonFormField<int>(
+                          value: selectedWalletId,
+                          decoration: const InputDecoration(labelText: 'اختر المحفظة (بالرصيد الفعلي)', border: OutlineInputBorder()),
+                          items: wallets
+                              .map((w) => DropdownMenuItem<int>(
+                                    value: w.id,
+                                    child: Text('${w.name} — المتاح: ${w.balance.toStringAsFixed(0)} ر.ي'),
+                                  ))
+                              .toList(),
+                          onChanged: (v) => setDialogState(() => selectedWalletId = v),
+                        ),
+                    ],
+                    const SizedBox(height: 12),
+                    TextField(
+                      controller: notesCtrl,
+                      decoration: const InputDecoration(labelText: 'ملاحظات / رقم السند', border: OutlineInputBorder()),
+                    ),
                   ],
-                  onChanged: (val) {
-                    if (val != null) setDialogState(() => method = val);
-                  },
                 ),
-                const SizedBox(height: 12),
-                TextField(
-                  controller: notesCtrl,
-                  decoration: const InputDecoration(labelText: 'ملاحظات / رقم السند', border: OutlineInputBorder()),
-                ),
-              ],
+              ),
             ),
             actions: [
               TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('إلغاء')),
               FilledButton(
                 style: FilledButton.styleFrom(backgroundColor: Colors.green),
                 onPressed: () async {
-                  final amt = double.tryParse(amountCtrl.text.trim()) ?? 0;
-                  if (amt <= 0) return;
+                  var amt = double.tryParse(amountCtrl.text.trim()) ?? 0;
+                  if (amt <= 0) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(content: Text('يرجى إدخال مبلغ صحيح أكبر من صفر'), backgroundColor: Colors.red),
+                    );
+                    return;
+                  }
+                  if (amt > debt.remainingDebt + 0.01) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(
+                        content: Text('مرفوض محاسبياً: المبلغ (${amt.toStringAsFixed(0)}) أكبر من المتبقي (${debt.remainingDebt.toStringAsFixed(0)} ر.ي).'),
+                        backgroundColor: Colors.red,
+                      ),
+                    );
+                    return;
+                  }
+                  final currentUserId = ref.read(authNotifierProvider).user?.id;
+                  if (method == 'نقدي') {
+                    final res = await OnyxTreasuryGuard.guardCashOutflow(
+                      context,
+                      requestedCash: amt,
+                      operationTitle: 'سداد دين خارجي (${debt.creditorName})',
+                      partyName: debt.creditorName,
+                      canDeferRemainderAsDebt: true,
+                      canConvertFullToCredit: false,
+                      userId: currentUserId,
+                    );
+                    if (!res.approved || res.finalPaidAmount <= 0) return;
+                    amt = res.finalPaidAmount;
+                  } else if (method == 'محفظة إلكترونية') {
+                    final walletOk = await OnyxTreasuryGuard.guardWalletOutflow(
+                      context,
+                      walletId: selectedWalletId,
+                      requestedAmount: amt,
+                      operationTitle: 'سداد دين خارجي (${debt.creditorName})',
+                    );
+                    if (!walletOk) return;
+                  }
                   await PartneredEntitiesService.recordPaymentForExternalDebt(
                     debt.id,
                     amt,
@@ -318,218 +392,39 @@ class _PharmacyDebtsScreenState extends ConsumerState<PharmacyDebtsScreen>
     );
   }
 
-  void _showQuickSupplierPaymentDialog(BuildContext context, WidgetRef ref, dynamic debt) {
-    final amountController = TextEditingController(text: debt.remainingDebt > 0 ? debt.remainingDebt.toStringAsFixed(0) : '0');
-    final notesController = TextEditingController();
-    String paymentMethod = 'نقدي';
-    int? selectedWalletId;
-    bool isSaving = false;
-
-    showDialog(
-      context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setState) => Directionality(
-          textDirection: TextDirection.rtl,
-          child: AlertDialog(
-            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-            title: Row(
-              children: [
-                const Icon(Icons.payment, color: Colors.green),
-                const SizedBox(width: 8),
-                Expanded(child: Text('تسديد دفعة لـ: ${debt.supplierName}')),
-              ],
-            ),
-            content: SizedBox(
-              width: 440,
-              child: SingleChildScrollView(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Container(
-                      padding: const EdgeInsets.all(12),
-                      decoration: BoxDecoration(
-                        color: Colors.red.shade50,
-                        borderRadius: BorderRadius.circular(10),
-                        border: Border.all(color: Colors.red.shade200),
-                      ),
-                      child: Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                        children: [
-                          const Text('إجمالي الدين المتبقي للمورد:'),
-                          Text(
-                            '${debt.remainingDebt.toStringAsFixed(0)} ر.ي',
-                            style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.red, fontSize: 16),
-                          ),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(height: 16),
-                    TextField(
-                      controller: amountController,
-                      keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                      autofocus: true,
-                      decoration: const InputDecoration(
-                        labelText: 'المبلغ المراد تسديده الآن (ر.ي) *',
-                        border: OutlineInputBorder(),
-                        suffixText: 'ر.ي',
-                      ),
-                    ),
-                    const SizedBox(height: 12),
-                    const Text('طريقة السداد / نوع التسوية:', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
-                    const SizedBox(height: 6),
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 6,
-                      children: [
-                        ChoiceChip(
-                          label: const Text('نقدي (صندوق الصيدلية)'),
-                          selected: paymentMethod == 'نقدي',
-                          onSelected: (_) => setState(() => paymentMethod = 'نقدي'),
-                        ),
-                        ChoiceChip(
-                          label: const Text('محفظة إلكترونية'),
-                          selected: paymentMethod == 'محفظة',
-                          onSelected: (_) => setState(() => paymentMethod = 'محفظة'),
-                        ),
-                        ChoiceChip(
-                          label: const Text('مرتجع أدوية وبضاعة للمورد'),
-                          selected: paymentMethod == 'مرتجع',
-                          onSelected: (_) => setState(() => paymentMethod = 'مرتجع'),
-                        ),
-                      ],
-                    ),
-                    if (paymentMethod == 'مرتجع') ...[
-                      const SizedBox(height: 10),
-                      Container(
-                        padding: const EdgeInsets.all(10),
-                        decoration: BoxDecoration(
-                          color: Colors.purple.shade50,
-                          borderRadius: BorderRadius.circular(8),
-                          border: Border.all(color: Colors.purple.shade200),
-                        ),
-                        child: const Row(
-                          children: [
-                            Icon(Icons.inventory_2_outlined, color: Colors.purple, size: 20),
-                            SizedBox(width: 8),
-                            Expanded(
-                              child: Text(
-                                'سيتم خصم قيمة الأدوية المرتجعة من رصيد دين المورد مباشرة بسعر الشراء والتكلفة دون صرف نقدي من الصندوق.',
-                                style: TextStyle(fontSize: 12, color: Colors.purple),
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ],
-                    if (paymentMethod == 'محفظة') ...[
-                      const SizedBox(height: 10),
-                      Consumer(
-                        builder: (context, ref, _) {
-                          final walletsAsync = ref.watch(walletsNotifierProvider);
-                          return walletsAsync.when(
-                            data: (wallets) {
-                              if (wallets.isEmpty) return const Text('لا توجد محافظ معرفة');
-                              return DropdownButtonFormField<int>(
-                                decoration: const InputDecoration(
-                                  labelText: 'اختر المحفظة (جيب، جوالي، ون كاش...)',
-                                  border: OutlineInputBorder(),
-                                ),
-                                value: selectedWalletId ?? wallets.first.id,
-                                items: wallets.map((w) => DropdownMenuItem(value: w.id, child: Text(w.name))).toList(),
-                                onChanged: (val) => setState(() => selectedWalletId = val),
-                              );
-                            },
-                            loading: () => const LinearProgressIndicator(),
-                            error: (_, __) => const Text('تعذر تحميل المحافظ'),
-                          );
-                        },
-                      ),
-                    ],
-                    const SizedBox(height: 12),
-                    TextField(
-                      controller: notesController,
-                      decoration: InputDecoration(
-                        labelText: paymentMethod == 'مرتجع'
-                            ? 'بيان وتفاصيل الأدوية المرتجعة للمورد *'
-                            : 'ملاحظات / رقم السند أو الحوالة',
-                        hintText: paymentMethod == 'مرتجع' ? 'مثال: إرجاع 2 باكت بانادول + 1 كرتون قطن تالف' : null,
-                        border: const OutlineInputBorder(),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.pop(ctx),
-                child: const Text('إلغاء'),
-              ),
-              FilledButton.icon(
-                icon: isSaving
-                    ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2))
-                    : const Icon(Icons.check_circle_outline),
-                label: Text(paymentMethod == 'مرتجع' ? 'تأكيد خصم المرتجع من الدين' : 'تأكيد السداد وتوثيق الفاتورة'),
-                style: FilledButton.styleFrom(backgroundColor: paymentMethod == 'مرتجع' ? Colors.purple.shade700 : Colors.green),
-                onPressed: isSaving
-                    ? null
-                    : () async {
-                        final amt = double.tryParse(amountController.text.trim());
-                        if (amt == null || amt <= 0) {
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            const SnackBar(content: Text('يرجى إدخال مبلغ سداد صحيح'), backgroundColor: Colors.red),
-                          );
-                          return;
-                        }
-
-                        setState(() => isSaving = true);
-                        try {
-                          final repo = sl<SuppliersRepository>();
-                          final defaultNote = paymentMethod == 'مرتجع'
-                              ? 'خصم مقابل مرتجع أدوية وبضاعة للمورد بسعر الشراء'
-                              : 'سداد دفعة من حساب المورد';
-                          final notes = notesController.text.trim().isNotEmpty
-                              ? notesController.text.trim()
-                              : defaultNote;
-
-                          final methodLabel = paymentMethod == 'محفظة'
-                              ? 'محفظة إلكترونية'
-                              : (paymentMethod == 'مرتجع' ? 'مرتجع أدوية' : 'نقدي');
-
-                          await repo.recordVendorPayment(
-                            supplierId: debt.supplierId,
-                            amount: amt,
-                            paymentMethod: methodLabel,
-                            notes: notes,
-                          );
-
-                          await ref.read(pharmacyDebtsNotifierProvider.notifier).loadDebts();
-
-                          if (mounted) {
-                            Navigator.pop(ctx);
-                            ScaffoldMessenger.of(context).showSnackBar(
-                              SnackBar(
-                                content: Text(paymentMethod == 'مرتجع'
-                                    ? 'تم خصم قيمة المرتجع (${amt.toStringAsFixed(0)} ر.ي) من دين المورد بنجاح ✓'
-                                    : 'تم توثيق سداد مبلغ ${amt.toStringAsFixed(0)} ر.ي للمورد بنجاح ✓'),
-                                backgroundColor: paymentMethod == 'مرتجع' ? Colors.purple.shade800 : Colors.green,
-                              ),
-                            );
-                          }
-                        } catch (e) {
-                          setState(() => isSaving = false);
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            SnackBar(content: Text('حدث خطأ أثناء السداد: $e'), backgroundColor: Colors.red),
-                          );
-                        }
-                      },
-              ),
-            ],
-          ),
+  Future<void> _showQuickSupplierPaymentDialog(BuildContext context, WidgetRef ref, dynamic debt) async {
+    if ((debt.remainingDebt as num).toDouble() <= 0.01) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('حساب المورد ${debt.supplierName} مسدّد بالكامل (المتبقي 0 ر.ي) ✓'),
+          backgroundColor: Colors.teal,
         ),
-      ),
+      );
+      return;
+    }
+
+    final currentUserId = ref.read(authNotifierProvider).user?.id ?? 1;
+    final receipt = await showSettlePartyDebtDialog(
+      context,
+      partyType: 'supplier',
+      partyId: debt.supplierId,
+      partyName: debt.supplierName,
+      currentBalance: (debt.remainingDebt as num).toDouble(),
+      userId: currentUserId,
     );
+
+    if (receipt != null && mounted) {
+      await ref.read(pharmacyDebtsNotifierProvider.notifier).loadDebts();
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'تم اعتماد ${receipt.voucherNumber} بمبلغ ${receipt.paidAmount.toStringAsFixed(0)} ر.ي — المتبقي الآن: ${receipt.newRemainingBalance.toStringAsFixed(0)} ر.ي ✓',
+          ),
+          backgroundColor: Colors.green,
+        ),
+      );
+    }
   }
 
   @override

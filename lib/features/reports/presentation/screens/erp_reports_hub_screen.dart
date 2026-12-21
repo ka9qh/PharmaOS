@@ -23,6 +23,7 @@ import '../../../customers/domain/entities/customers_entity.dart';
 import '../../../customers/domain/repositories/customers_repository.dart';
 import '../../../messaging/data/messaging_service.dart';
 import '../../../opening_balances/data/opening_balances_repository.dart';
+import '../../../opening_balances/presentation/widgets/party_quick_action_dialogs.dart';
 import '../../../suppliers/domain/entities/suppliers_entity.dart';
 import '../../../suppliers/domain/repositories/suppliers_repository.dart';
 
@@ -107,168 +108,31 @@ class _ErpReportsHubScreenState extends State<ErpReportsHubScreen> {
     return _suppliers.where((s) => s.id == _selectedPartyId).firstOrNull?.contactInfo ?? '';
   }
 
-  /// تسديد دفعة / سند قبض أو صرف مباشرة من داخل كشف الحساب مع تحديث فوري للصندوق والتقارير واللوحة
+  /// تسديد دفعة / سند قبض أو صرف مباشرة من داخل كشف الحساب عبر حارس أونكس الموحّد (درج + عدة محافظ + تمويل مدير + منع التجاوز)
   Future<void> _openDirectSettlementDialog() async {
     final pid = _selectedPartyId;
     if (pid == null) return;
-    final isCustomer = _statementPartyType == 'customer';
     final partyName = _currentPartyName();
-    final amtCtrl = TextEditingController(
-      text: _currentStatementBalance > 0 ? _currentStatementBalance.toStringAsFixed(0) : '',
+    final receipt = await showSettlePartyDebtDialog(
+      context,
+      partyType: _statementPartyType,
+      partyId: pid,
+      partyName: partyName,
+      currentBalance: _currentStatementBalance,
     );
-    final noteCtrl = TextEditingController(
-      text: isCustomer ? 'سند قبض من داخل كشف الحساب' : 'سند صرف لمورد من داخل كشف الحساب',
-    );
-    String payMethod = 'نقدي';
-
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setD) => Directionality(
-          textDirection: TextDirection.rtl,
-          child: AlertDialog(
-            title: Text(isCustomer ? 'سند قبض / تسديد دفعة من عميل — $partyName' : 'سند صرف / تسديد دفعة لمورد — $partyName'),
-            content: SizedBox(
-              width: 440,
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    'الرصيد الحالي بالكشف: ${_fmt.format(_currentStatementBalance)} ر.ي',
-                    style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.teal),
-                  ),
-                  const SizedBox(height: 12),
-                  TextField(
-                    controller: amtCtrl,
-                    keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                    decoration: const InputDecoration(
-                      labelText: 'المبلغ المسدد (ر.ي) *',
-                      border: OutlineInputBorder(),
-                    ),
-                  ),
-                  const SizedBox(height: 10),
-                  SegmentedButton<String>(
-                    segments: const [
-                      ButtonSegment(value: 'نقدي', label: Text('نقدي (من/إلى الصندوق)')),
-                      ButtonSegment(value: 'محفظة', label: Text('محفظة / تحويل بنكي')),
-                    ],
-                    selected: {payMethod},
-                    onSelectionChanged: (s) => setD(() => payMethod = s.first),
-                  ),
-                  const SizedBox(height: 10),
-                  TextField(
-                    controller: noteCtrl,
-                    decoration: const InputDecoration(labelText: 'البيان / الملاحظة', border: OutlineInputBorder()),
-                  ),
-                ],
-              ),
+    if (receipt != null && mounted) {
+      await _loadReport();
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              'تم اعتماد ${receipt.voucherNumber} بمبلغ ${_fmt.format(receipt.paidAmount)} ر.ي (${receipt.paymentMethod}) — المتبقي الآن: ${_fmt.format(receipt.newRemainingBalance)} ر.ي ✓',
             ),
-            actions: [
-              TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('إلغاء')),
-              FilledButton.icon(
-                style: FilledButton.styleFrom(backgroundColor: const Color(0xFF059669)),
-                icon: const Icon(Icons.check_circle_outline),
-                label: const Text('اعتماد السند وتحديث الرصيد'),
-                onPressed: () => Navigator.pop(ctx, true),
-              ),
-            ],
+            backgroundColor: const Color(0xFF059669),
           ),
-        ),
-      ),
-    );
-
-    final amount = double.tryParse(amtCtrl.text.trim()) ?? 0.0;
-    if (ok == true && amount > 0) {
-      final db = sl<AppDatabase>();
-      final glRepo = sl<GeneralLedgerRepository>();
-      final now = DateTime.now();
-
-      try {
-        if (isCustomer) {
-          final payId = await db.into(db.customerPayments).insert(
-                CustomerPaymentsCompanion.insert(
-                  customerId: pid,
-                  amount: amount,
-                  paymentMethod: drift.Value(payMethod),
-                  notes: drift.Value(noteCtrl.text.trim()),
-                  createdAt: drift.Value(now),
-                ),
-              );
-          // قيد الأستاذ العام: مدين الصندوق/البنك — دائن ذمم العملاء
-          try {
-            final cashAccId = await glRepo.getAccountIdByCode(payMethod == 'محفظة' ? '1104' : '1101') ??
-                await glRepo.getAccountIdByCode('1101');
-            final arAccId = await glRepo.getAccountIdByCode('1103');
-            if (cashAccId != null && arAccId != null) {
-              await glRepo.postJournalEntry(
-                referenceNumber: 'CP-$payId',
-                date: now,
-                description: 'سند قبض من العميل $partyName',
-                source: 'CustomerPayment',
-                sourceId: payId,
-                createdBy: 1,
-                lines: [
-                  JournalEntryLineEntity(id: 0, journalEntryId: 0, accountId: cashAccId, accountName: '', debit: amount, credit: 0, description: 'تحصيل $payMethod'),
-                  JournalEntryLineEntity(id: 0, journalEntryId: 0, accountId: arAccId, accountName: '', debit: 0, credit: amount, description: 'تخفيض ذمة العميل $partyName'),
-                ],
-              );
-            }
-          } catch (_) {}
-        } else {
-          final payId = await db.into(db.vendorPayments).insert(
-                VendorPaymentsCompanion.insert(
-                  supplierId: pid,
-                  amount: amount,
-                  paymentMethod: drift.Value(payMethod),
-                  notes: drift.Value(noteCtrl.text.trim()),
-                  createdAt: drift.Value(now),
-                ),
-              );
-          // قيد الأستاذ العام: مدين ذمم الموردين — دائن الصندوق/البنك
-          try {
-            final cashAccId = await glRepo.getAccountIdByCode(payMethod == 'محفظة' ? '1104' : '1101') ??
-                await glRepo.getAccountIdByCode('1101');
-            final apAccId = await glRepo.getAccountIdByCode('2101');
-            if (cashAccId != null && apAccId != null) {
-              await glRepo.postJournalEntry(
-                referenceNumber: 'VP-$payId',
-                date: now,
-                description: 'سند صرف للمورد $partyName',
-                source: 'VendorPayment',
-                sourceId: payId,
-                createdBy: 1,
-                lines: [
-                  JournalEntryLineEntity(id: 0, journalEntryId: 0, accountId: apAccId, accountName: '', debit: amount, credit: 0, description: 'سداد للمورد $partyName'),
-                  JournalEntryLineEntity(id: 0, journalEntryId: 0, accountId: cashAccId, accountName: '', debit: 0, credit: amount, description: 'صرف $payMethod'),
-                ],
-              );
-            }
-          } catch (_) {}
-        }
-
-        CloudSyncService.scheduleSync(reason: 'statement_settlement_${_statementPartyType}_$pid');
-        AppRefreshBus.notify('statement_settlement_${_statementPartyType}_$pid');
-        await _loadReport();
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              content: Text('تم تسجيل السند بمبلغ ${_fmt.format(amount)} ر.ي وتحديث الرصيد والصندوق ولوحة التحكم فوراً ✓'),
-              backgroundColor: const Color(0xFF059669),
-            ),
-          );
-        }
-      } catch (e) {
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text('تعذر تسجيل السند: $e'), backgroundColor: Colors.red),
-          );
-        }
+        );
       }
     }
-
-    amtCtrl.dispose();
-    noteCtrl.dispose();
   }
 
   /// تذكير واتساب مباشر للعميل أو المورد من داخل كشف الحساب

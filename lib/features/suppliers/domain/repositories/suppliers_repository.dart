@@ -15,6 +15,7 @@ abstract class SuppliersRepository {
     required int supplierId,
     required double amount,
     required String paymentMethod,
+    int? walletId,
     String? notes,
   });
   Future<List<PurchaseEntity>> getSupplierPurchases(int supplierId);

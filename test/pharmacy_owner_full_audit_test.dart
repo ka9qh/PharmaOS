@@ -24,6 +24,7 @@ import 'package:pharmaos/core/services/day_closing_service.dart';
 import 'package:pharmaos/core/services/gemini_online_ai_service.dart';
 import 'package:pharmaos/core/services/license_service.dart';
 import 'package:pharmaos/core/services/medicine_clinical_helper.dart';
+import 'package:pharmaos/core/services/onyx_treasury_guard.dart';
 import 'package:pharmaos/core/services/report_export_service.dart';
 import 'package:pharmaos/core/services/shift_manager_service.dart';
 import 'package:pharmaos/core/services/stock_alert_service.dart';
@@ -2186,20 +2187,20 @@ void main() {
         ],
       );
 
-      // 4. سداد لاحق على فاتورة الشراء #2 بمبلغ 15,000 ر.ي (يربط purchaseId)
+      // 4. سداد لاحق على فاتورة الشراء #2 بمبلغ 15,000 ر.ي (بتمويل المدير لأن الدرج لا يغطي النقدي - احترام حارس أونكس)
       await purchasesDs.addPaymentToPurchase(
         purchaseId: p2.id,
         amount: 15000,
-        paymentMethod: 'نقدي',
+        paymentMethod: 'تمويل المدير',
       );
 
-      // 5. تسديد دين قديم بمبلغ 40,000 ر.ي (سند صرف مستقل)
+      // 5. تسديد دين قديم بمبلغ 40,000 ر.ي (سند صرف مستقل بتمويل المدير)
       final receipt = await openingRepo.settlePartyDebt(
         partyType: 'supplier',
         partyId: supId,
         partyName: 'شركة الدقة المحاسبية للأدوية',
         amount: 40000,
-        paymentMethod: 'نقدي',
+        paymentMethod: 'تمويل المدير',
         referenceInvoiceNo: 'OLD-T19',
       );
 
@@ -2238,6 +2239,223 @@ void main() {
         expect(info.benefitsAndTips, isNotEmpty);
       }
       print('UNIFIED_ACCOUNTING_&_HELP_OK: owed=180000 paid=95000 net=85000 (0.00 diff across 3 sources) | helpSections=${SectionHelpKey.values.length}');
+    });
+
+    test('20. حارس الخزينة والمحافظ أونكس ومنع التسديد الزائد/على رصيد صفري + الدفع المشترك من عدة محافظ وتمويل المدير', () async {
+      final purchasesDs = PurchasesDataSourceImpl(db, glRepo);
+      final supsDs = SuppliersDataSourceImpl(db, glRepo);
+      final expensesDs = ExpensesDataSourceImpl(db, glRepo);
+
+      // 1. إنشاء مورد، دواء، ومحفظتين إلكترونيتين (جيب + ون كاش)
+      final supId = await db.into(db.suppliers).insert(
+        SuppliersCompanion.insert(name: 'شركة آسيا فارم للتدقيق'),
+      );
+      final medId = await db.into(db.medicines).insert(
+        MedicinesCompanion.insert(
+          sku: 'ONX-T20-01',
+          barcode: '62820202020',
+          nameAr: 'دواء تدقيق أونكس 20',
+          purchasePrice: 1000,
+          sellingPrice: 2000,
+        ),
+      );
+      final wJaib = await db.into(db.wallets).insert(
+        WalletsCompanion.insert(name: 'محفظة جيب'),
+      );
+      final wOneCash = await db.into(db.wallets).insert(
+        WalletsCompanion.insert(name: 'محفظة ون كاش'),
+      );
+
+      // توريد مخزون آجل فقط (الدرج الآن = 0 والمحافظ = 0)
+      await purchasesDs.createPurchaseTransactional(
+        supplierId: supId,
+        supplierInvoiceRef: 'ONX-PUR-0',
+        paidAmount: 0,
+        items: [
+          (
+            medicineId: medId,
+            quantity: 200,
+            unitCost: 1000.0,
+            sellingPrice: 2000.0,
+            batchNumber: 'B-ONX',
+            expiryDate: DateTime(2028, 12, 31),
+            qtyCarton: 0,
+            qtyPack: 200,
+            qtyStrip: 0,
+            qtyPill: 0,
+          ),
+        ],
+      );
+      // إضافة دين قديم 100,000 => إجمالي الدين الموحد = 200,000 (شراء) + 100,000 (قديم) = 300,000
+      await openingRepo.addLegacyBalance(
+        partyType: 'supplier',
+        partyId: supId,
+        partyName: 'شركة آسيا فارم للتدقيق',
+        invoiceNumber: 'OLD-ONX-1',
+        direction: 'credit_payable',
+        amount: 100000,
+        currencyCode: 'YER_OLD',
+        docDate: '2026-01-01',
+      );
+
+      // 2. [ثغرة 1] الدرج لا يكفي (رصيده الحالي أقل من 50,000) -> يجب رفض أي تسديد نقدي من الدرج برمجياً!
+      final initialDrawer = await OnyxTreasuryGuard.getAvailableCashInDrawer();
+      expect(initialDrawer, lessThan(50000.0));
+      await expectLater(
+        () => openingRepo.settlePartyDebt(
+          partyType: 'supplier',
+          partyId: supId,
+          partyName: 'شركة آسيا فارم للتدقيق',
+          amount: 50000,
+          paymentMethod: 'نقدي',
+        ),
+        throwsA(isA<Exception>()),
+      );
+      await expectLater(
+        () => supsDs.recordVendorPayment(
+          supplierId: supId,
+          amount: 50000,
+          paymentMethod: 'نقدي',
+        ),
+        throwsA(isA<Exception>()),
+      );
+
+      // 3. [ثغرة المحفظة الفارغة] محفظة جيب رصيدها 0 -> يجب رفض الصرف منها في التسديد والمصاريف!
+      await expectLater(
+        () => openingRepo.settlePartyDebt(
+          partyType: 'supplier',
+          partyId: supId,
+          partyName: 'شركة آسيا فارم للتدقيق',
+          amount: 20000,
+          paymentMethod: 'محفظة إلكترونية',
+          walletId: wJaib,
+          walletName: 'محفظة جيب',
+        ),
+        throwsA(isA<Exception>()),
+      );
+      await expectLater(
+        () => expensesDs.create(
+          amount: 5000,
+          category: 'كهرباء',
+          notes: 'مصروف بدون رصيد محفظة',
+          paymentMethod: 'محفظة',
+          walletId: wJaib,
+        ),
+        throwsA(isA<Exception>()),
+      );
+
+      // 4. تغذية الدرج والمحافظ عبر مبيعات حقيقية (نقدي 50,000 + جيب 80,000 + ون كاش 70,000)
+      await salesDs.createSaleTransactional(
+        items: [
+          CartLineInput(
+            medicineId: medId,
+            medicineName: 'دواء تدقيق أونكس 20',
+            quantity: 25,
+            unitPrice: 2000,
+            unitName: 'حبة',
+            conversionFactor: 1,
+            selectedQuantity: 25,
+          ),
+        ],
+        discount: 0,
+        paymentMethod: 'نقدي',
+      );
+      await salesDs.createSaleTransactional(
+        items: [
+          CartLineInput(
+            medicineId: medId,
+            medicineName: 'دواء تدقيق أونكس 20',
+            quantity: 40,
+            unitPrice: 2000,
+            unitName: 'حبة',
+            conversionFactor: 1,
+            selectedQuantity: 40,
+          ),
+        ],
+        discount: 0,
+        paymentMethod: 'محفظة',
+        walletId: wJaib,
+      );
+      await salesDs.createSaleTransactional(
+        items: [
+          CartLineInput(
+            medicineId: medId,
+            medicineName: 'دواء تدقيق أونكس 20',
+            quantity: 35,
+            unitPrice: 2000,
+            unitName: 'حبة',
+            conversionFactor: 1,
+            selectedQuantity: 35,
+          ),
+        ],
+        discount: 0,
+        paymentMethod: 'محفظة',
+        walletId: wOneCash,
+      );
+
+      expect(await OnyxTreasuryGuard.getAvailableCashInDrawer(), closeTo(initialDrawer + 50000.0, 0.01));
+      expect((await OnyxTreasuryGuard.getWalletBalance(wJaib))?.balance, closeTo(80000.0, 0.01));
+      expect((await OnyxTreasuryGuard.getWalletBalance(wOneCash))?.balance, closeTo(70000.0, 0.01));
+
+      // 5. [ثغرة تجاوز الرصيد] محاولة دفع 350,000 بينما الدين الموحد 300,000 فقط -> مرفوض!
+      await expectLater(
+        () => openingRepo.settlePartyDebt(
+          partyType: 'supplier',
+          partyId: supId,
+          partyName: 'شركة آسيا فارم للتدقيق',
+          amount: 350000,
+          paymentMethod: 'تمويل المدير',
+        ),
+        throwsA(isA<Exception>()),
+      );
+
+      // 6. [الدفع المشترك المتعدد: درج 50,000 + محفظة جيب 80,000 + محفظة ون كاش 70,000 + تمويل المدير 100,000 = 300,000 بالضبط!]
+      final splitReceipt = await openingRepo.settlePartyDebt(
+        partyType: 'supplier',
+        partyId: supId,
+        partyName: 'شركة آسيا فارم للتدقيق',
+        amount: 300000,
+        paymentMethod: 'دفع مشترك',
+        fundingSlices: [
+          const PaymentFundingSlice(paymentMethod: 'نقدي', amount: 50000),
+          PaymentFundingSlice(paymentMethod: 'محفظة إلكترونية', amount: 80000, walletId: wJaib, walletName: 'محفظة جيب'),
+          PaymentFundingSlice(paymentMethod: 'محفظة إلكترونية', amount: 70000, walletId: wOneCash, walletName: 'محفظة ون كاش'),
+          const PaymentFundingSlice(paymentMethod: 'تمويل المدير', amount: 100000),
+        ],
+        notes: 'تسديد كامل مشترك (درج + محفظتين + تمويل مدير)',
+      );
+
+      expect(splitReceipt.paidAmount, closeTo(300000.0, 0.01));
+      expect(splitReceipt.newRemainingBalance, closeTo(0.0, 0.01));
+      // التحقق من خصم كل مصدر بدقة الصفر
+      expect(await OnyxTreasuryGuard.getAvailableCashInDrawer(), closeTo(initialDrawer, 0.01));
+      expect((await OnyxTreasuryGuard.getWalletBalance(wJaib))?.balance, closeTo(0.0, 0.01));
+      expect((await OnyxTreasuryGuard.getWalletBalance(wOneCash))?.balance, closeTo(0.0, 0.01));
+
+      // 7. [ثغرة 2: منع التسديد المكرر على حساب مسدّد 0 ر.ي] -> يجب الرفض برمجياً فوراً!
+      await expectLater(
+        () => openingRepo.settlePartyDebt(
+          partyType: 'supplier',
+          partyId: supId,
+          partyName: 'شركة آسيا فارم للتدقيق',
+          amount: 1000,
+          paymentMethod: 'تمويل المدير',
+        ),
+        throwsA(isA<Exception>()),
+      );
+      await expectLater(
+        () => supsDs.recordVendorPayment(
+          supplierId: supId,
+          amount: 1000,
+          paymentMethod: 'تمويل المدير',
+        ),
+        throwsA(isA<Exception>()),
+      );
+
+      // التحقق النهائي من أن صافي رصيد المورد = 0.0 (وليس سالباً أبداً)
+      final finalAcc = await openingRepo.getUnifiedPartyAccount(partyType: 'supplier', partyId: supId);
+      expect(finalAcc.netBaseBalance, closeTo(0.0, 0.01));
+      print('ONYX_GUARDS_&_MULTI_WALLET_OK: zero-drawer blocked | empty-wallet blocked | overpayment blocked | split(50k+80k+70k+100k=300k) exact 0.00 | double-settle blocked');
     });
   });
 }

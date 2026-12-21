@@ -7,6 +7,7 @@ import '../../../accounting/domain/repositories/general_ledger_repository.dart';
 import '../../../accounting/domain/entities/accounting_entities.dart';
 import '../../../../core/services/cloud_sync_service.dart';
 import '../../../../core/services/app_refresh_bus.dart';
+import '../../../../core/services/onyx_treasury_guard.dart';
 
 abstract class PurchasesDataSource {
   Future<PurchaseRow> createPurchaseTransactional({
@@ -241,10 +242,24 @@ class PurchasesDataSourceImpl implements PurchasesDataSource {
     await _db.transaction(() async {
       final purchase = await (_db.select(_db.purchases)..where((p) => p.id.equals(purchaseId))).getSingle();
       final remaining = (purchase.totalAmount - purchase.paidAmount).clamp(0.0, double.infinity);
-      if (remaining <= 0) {
+      if (remaining <= 0.01) {
         throw Exception('هذه الفاتورة مسددة بالكامل مسبقاً.');
       }
+      if (amount > remaining + 0.01) {
+        throw Exception(
+          'المبلغ المدخل (${amount.toStringAsFixed(0)} ر.ي) أكبر من المتبقي على الفاتورة (${remaining.toStringAsFixed(0)} ر.ي).',
+        );
+      }
       effectiveAmount = amount > remaining ? remaining : amount;
+
+      // التحقق الصارم من رصيد الدرج أو المحفظة الإلكترونية قبل خصم أي مبلغ
+      await OnyxTreasuryGuard.validateOutflowSlices([
+        PaymentFundingSlice(
+          paymentMethod: paymentMethod,
+          walletId: walletId,
+          amount: effectiveAmount,
+        ),
+      ]);
 
       paymentId = await _db.into(_db.vendorPayments).insert(
             VendorPaymentsCompanion.insert(

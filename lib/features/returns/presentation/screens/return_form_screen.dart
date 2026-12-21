@@ -102,6 +102,14 @@ class _ReturnFormScreenState extends ConsumerState<ReturnFormScreen> {
       if (resolution.finalPaidAmount <= 0 && canDeductDebt) {
         setState(() => _settlementMethod = 'deduction');
       }
+    } else if (widget.isSaleReturn && _settlementMethod == 'refund' && _paymentMethod == 'محفظة' && refundAmount > 0) {
+      final walletOk = await OnyxTreasuryGuard.guardWalletOutflow(
+        context,
+        walletId: _walletId,
+        requestedAmount: refundAmount,
+        operationTitle: 'استرجاع عبر المحفظة لعميل (${widget.saleItem!.medicineName})',
+      );
+      if (!walletOk || !mounted) return;
     }
 
     bool ok = false;

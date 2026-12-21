@@ -202,9 +202,18 @@ class _InvoicesScreenState extends ConsumerState<InvoicesScreen>
 
   Future<void> _settleFromOldInvoice(LegacyBalanceEntity inv) async {
     final summary = _partySummaryByKey['${inv.partyType}_${inv.partyId}'];
-    final remaining = summary != null && summary.remainingBalance > 0
-        ? summary.remainingBalance
-        : inv.baseAmount;
+    final remaining = summary?.remainingBalance ?? 0.0;
+    if (remaining <= 0.01) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          backgroundColor: const Color(0xFF059669),
+          content: Text(
+            'حساب ${inv.partyName} مسدّد بالكامل بالفعل (المتبقي 0 ر.ي) — لا يمكن تسجيل تسديد إضافي.',
+          ),
+        ),
+      );
+      return;
+    }
     final userId = ref.read(authNotifierProvider).user?.id ?? 1;
     final receipt = await showSettlePartyDebtDialog(
       context,
@@ -697,9 +706,11 @@ class _InvoicesScreenState extends ConsumerState<InvoicesScreen>
                         final isSup = inv.partyType == 'supplier';
                         final summary =
                             _partySummaryByKey['${inv.partyType}_${inv.partyId}'];
-                        final partyRemaining =
-                            summary?.remainingBalance ?? inv.baseAmount;
+                        final partyRemaining = summary?.remainingBalance ?? 0.0;
                         final partyPaid = summary?.vouchersPaidTotal ?? 0.0;
+                        final isOffsetRow =
+                            (isSup && inv.direction == 'debit_receivable') ||
+                            (!isSup && inv.direction == 'credit_payable');
 
                         return Card(
                           margin: const EdgeInsets.only(bottom: 8),
@@ -824,13 +835,19 @@ class _InvoicesScreenState extends ConsumerState<InvoicesScreen>
                                             fontWeight: FontWeight.bold),
                                       ),
                                       Text(
-                                        'صافي الرصيد المتبقي الموحّد الآن: ${_fmt.format(partyRemaining)} ر.ي',
+                                        partyRemaining > 0.01
+                                            ? 'صافي الرصيد المتبقي الموحّد الآن: ${_fmt.format(partyRemaining)} ر.ي'
+                                            : (partyRemaining < -0.01
+                                                ? 'رصيد دائن فائض (لنا): ${_fmt.format(partyRemaining.abs())} ر.ي'
+                                                : 'صافي الرصيد المتبقي الموحّد الآن: 0 ر.ي (مسدّد بالكامل ✓)'),
                                         style: TextStyle(
                                           fontSize: 11.5,
                                           fontWeight: FontWeight.bold,
-                                          color: partyRemaining > 0
+                                          color: partyRemaining > 0.01
                                               ? Colors.deepOrange
-                                              : const Color(0xFF059669),
+                                              : (partyRemaining < -0.01
+                                                  ? Colors.blue.shade700
+                                                  : const Color(0xFF059669)),
                                         ),
                                       ),
                                     ],
@@ -840,21 +857,81 @@ class _InvoicesScreenState extends ConsumerState<InvoicesScreen>
                                 Wrap(
                                   spacing: 8,
                                   runSpacing: 6,
+                                  crossAxisAlignment: WrapCrossAlignment.center,
                                   children: [
-                                    FilledButton.icon(
-                                      style: FilledButton.styleFrom(
-                                        backgroundColor:
-                                            const Color(0xFF059669),
-                                        visualDensity: VisualDensity.compact,
+                                    if (partyRemaining <= 0.01)
+                                      Container(
+                                        padding: const EdgeInsets.symmetric(
+                                            horizontal: 10, vertical: 6),
+                                        decoration: BoxDecoration(
+                                          color: const Color(0xFFECFDF5),
+                                          borderRadius:
+                                              BorderRadius.circular(20),
+                                          border: Border.all(
+                                              color: const Color(0xFF6EE7B7)),
+                                        ),
+                                        child: const Row(
+                                          mainAxisSize: MainAxisSize.min,
+                                          children: [
+                                            Icon(Icons.verified_rounded,
+                                                size: 16,
+                                                color: Color(0xFF059669)),
+                                            SizedBox(width: 6),
+                                            Text(
+                                              'مسدّد بالكامل ✓',
+                                              style: TextStyle(
+                                                fontSize: 12,
+                                                fontWeight: FontWeight.bold,
+                                                color: Color(0xFF047857),
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                      )
+                                    else if (isOffsetRow)
+                                      Container(
+                                        padding: const EdgeInsets.symmetric(
+                                            horizontal: 10, vertical: 6),
+                                        decoration: BoxDecoration(
+                                          color: const Color(0xFFEFF6FF),
+                                          borderRadius:
+                                              BorderRadius.circular(20),
+                                          border: Border.all(
+                                              color: const Color(0xFFBFDBFE)),
+                                        ),
+                                        child: const Row(
+                                          mainAxisSize: MainAxisSize.min,
+                                          children: [
+                                            Icon(Icons.info_outline_rounded,
+                                                size: 15,
+                                                color: Color(0xFF1D4ED8)),
+                                            SizedBox(width: 6),
+                                            Text(
+                                              'دفعة / خصم مسجّل سابقاً بالكشف',
+                                              style: TextStyle(
+                                                fontSize: 11.5,
+                                                fontWeight: FontWeight.bold,
+                                                color: Color(0xFF1E40AF),
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                      )
+                                    else
+                                      FilledButton.icon(
+                                        style: FilledButton.styleFrom(
+                                          backgroundColor:
+                                              const Color(0xFF059669),
+                                          visualDensity: VisualDensity.compact,
+                                        ),
+                                        icon: const Icon(Icons.payments_rounded,
+                                            size: 16),
+                                        label: Text(isSup
+                                            ? 'تسديد دفعة (إصدار سند صرف)'
+                                            : 'تحصيل دفعة (إصدار سند قبض)'),
+                                        onPressed: () =>
+                                            _settleFromOldInvoice(inv),
                                       ),
-                                      icon: const Icon(Icons.payments_rounded,
-                                          size: 16),
-                                      label: Text(isSup
-                                          ? 'تسديد دفعة (إصدار سند صرف)'
-                                          : 'تحصيل دفعة (إصدار سند قبض)'),
-                                      onPressed: () =>
-                                          _settleFromOldInvoice(inv),
-                                    ),
                                     FilledButton.tonalIcon(
                                       style: FilledButton.styleFrom(
                                         visualDensity: VisualDensity.compact,

@@ -2,11 +2,60 @@
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart' hide TextDirection;
 
+import '../database/app_database.dart';
 import '../di/service_locator.dart';
 import 'cloud_sync_service.dart';
 import 'shift_manager_service.dart';
 import '../../features/accounting/domain/entities/accounting_entities.dart';
 import '../../features/accounting/domain/repositories/general_ledger_repository.dart';
+import '../../features/cash_register/data/datasources/cash_register_datasource.dart';
+
+class WalletBalanceInfo {
+  final int id;
+  final String name;
+  final double balance;
+
+  const WalletBalanceInfo({
+    required this.id,
+    required this.name,
+    required this.balance,
+  });
+}
+
+/// شريحة تمويل واحدة لعملية دفع/تسديد (قد تكون من الدرج، أو من محفظة إلكترونية محددة، أو من تمويل المدير)
+class PaymentFundingSlice {
+  final String paymentMethod; // 'نقدي' | 'محفظة' | 'تمويل المدير'
+  final int? walletId;
+  final String? walletName;
+  final double amount;
+
+  const PaymentFundingSlice({
+    required this.paymentMethod,
+    this.walletId,
+    this.walletName,
+    required this.amount,
+  });
+
+  bool get isCash {
+    final m = paymentMethod.trim().toLowerCase();
+    return m.isEmpty || m == 'نقدي' || m == 'نقد' || m == 'cash';
+  }
+
+  bool get isOwnerFunding =>
+      paymentMethod.trim() == 'تمويل المدير' ||
+      paymentMethod.trim() == 'جاري المالك';
+
+  bool get isWallet => !isCash && !isOwnerFunding;
+
+  String get displayLabel {
+    if (isOwnerFunding) return 'تمويل المدير';
+    if (isCash) return 'نقدي (الدرج)';
+    if (walletName != null && walletName!.trim().isNotEmpty) {
+      return 'محفظة ($walletName)';
+    }
+    return 'محفظة إلكترونية';
+  }
+}
 
 enum OnyxDeficitAction {
   payAvailableAndCreditRemainder,
@@ -37,6 +86,179 @@ class OnyxTreasuryGuard {
   static Future<double> getAvailableCashInDrawer() async {
     final stats = await ShiftManagerService.getLiveStats();
     return stats.expectedCashInDrawer;
+  }
+
+  /// جلب الأرصدة الفعلية اللحظية لجميع المحافظ الإلكترونية (الوارد - المنصرف لكل محفظة من الدفتر الحقيقي)
+  static Future<List<WalletBalanceInfo>> getWalletBalances() async {
+    if (!sl.isRegistered<AppDatabase>()) return const [];
+    final db = sl<AppDatabase>();
+    final ds = CashRegisterDataSourceImpl(db);
+    final wallets = await ds.getWallets();
+    final result = <WalletBalanceInfo>[];
+    for (final w in wallets) {
+      final txs = await ds.getTransactions(walletId: w.id);
+      double bal = 0.0;
+      for (final tx in txs) {
+        bal += (tx.type == 'IN' ? tx.amount : -tx.amount);
+      }
+      result.add(WalletBalanceInfo(
+        id: w.id,
+        name: w.name,
+        balance: double.parse(bal.toStringAsFixed(2)),
+      ));
+    }
+    return result;
+  }
+
+  /// جلب الرصيد الفعلي لمحفظة إلكترونية محددة
+  static Future<WalletBalanceInfo?> getWalletBalance(int walletId) async {
+    final all = await getWalletBalances();
+    for (final w in all) {
+      if (w.id == walletId) return w;
+    }
+    return null;
+  }
+
+  /// التحقق المحاسبي الصارم (طبقة الخدمة) قبل أي صرف نقدي أو من محفظة أو دفع مشترك من عدة محافظ:
+  /// يمنع نهائياً الصرف من درج فارغ أو محفظة رصيدها غير كافٍ — ولا يسمح بالتجاوز إلا عبر «تمويل المدير (3101)».
+  static Future<void> validateOutflowSlices(List<PaymentFundingSlice> slices) async {
+    if (slices.isEmpty) {
+      throw Exception('يجب تحديد مصدر دفع واحد على الأقل.');
+    }
+
+    double totalCash = 0.0;
+    final walletTotals = <int, double>{};
+    final walletNames = <int, String>{};
+
+    for (final s in slices) {
+      if (s.amount <= 0) {
+        throw Exception('يجب أن يكون مبلغ كل مصدر دفع أكبر من صفر.');
+      }
+      if (s.isOwnerFunding) continue;
+      if (s.isCash) {
+        totalCash += s.amount;
+      } else {
+        if (s.walletId == null) {
+          throw Exception('يرجى اختيار المحفظة الإلكترونية المحددة للتحقق من رصيدها قبل الدفع.');
+        }
+        walletTotals[s.walletId!] = (walletTotals[s.walletId!] ?? 0.0) + s.amount;
+        if (s.walletName != null && s.walletName!.trim().isNotEmpty) {
+          walletNames[s.walletId!] = s.walletName!.trim();
+        }
+      }
+    }
+
+    if (totalCash > 0.01) {
+      final drawerCash = await getAvailableCashInDrawer();
+      if (totalCash > drawerCash + 0.01) {
+        throw Exception(
+          'الرصيد النقدي المتوفر في درج الصيدلية (${_fmt.format(drawerCash)} ر.ي) لا يكفي لدفع ${_fmt.format(totalCash)} ر.ي نقداً.\n'
+          'استخدم «تمويل المدير» أو «محفظة إلكترونية» بها رصيد كافٍ أو «الدفع المشترك (أونكس)».',
+        );
+      }
+    }
+
+    if (walletTotals.isNotEmpty) {
+      final balances = await getWalletBalances();
+      final byId = {for (final b in balances) b.id: b};
+      for (final entry in walletTotals.entries) {
+        final wInfo = byId[entry.key];
+        final wName = wInfo?.name ?? walletNames[entry.key] ?? 'محفظة #${entry.key}';
+        final avail = wInfo?.balance ?? 0.0;
+        if (entry.value > avail + 0.01) {
+          throw Exception(
+            'رصيد محفظة "$wName" الفعلي (${_fmt.format(avail)} ر.ي) لا يكفي لصرف ${_fmt.format(entry.value)} ر.ي.\n'
+            'يرجى تقليل المبلغ من هذه المحفظة أو تقسيم الدفع على عدة محافظ أو استخدام «تمويل المدير».',
+          );
+        }
+      }
+    }
+  }
+
+  /// حارس الواجهة قبل أي صرف من محفظة إلكترونية (في المصاريف وسداد الفواتير والمرتجعات)
+  static Future<bool> guardWalletOutflow(
+    BuildContext context, {
+    required int? walletId,
+    required double requestedAmount,
+    required String operationTitle,
+  }) async {
+    if (requestedAmount <= 0.01) return true;
+    if (walletId == null) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('يرجى اختيار المحفظة الإلكترونية أولاً للتحقق من رصيدها.'),
+            backgroundColor: Colors.red,
+          ),
+        );
+      }
+      return false;
+    }
+    final info = await getWalletBalance(walletId);
+    final avail = info?.balance ?? 0.0;
+    final name = info?.name ?? 'المحفظة';
+    if (requestedAmount <= avail + 0.01) return true;
+
+    if (context.mounted) {
+      await showDialog<void>(
+        context: context,
+        builder: (ctx) => Directionality(
+          textDirection: TextDirection.rtl,
+          child: AlertDialog(
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+            title: Row(
+              children: [
+                Icon(Icons.account_balance_wallet_rounded, color: Colors.red.shade700),
+                const SizedBox(width: 8),
+                const Expanded(
+                  child: Text(
+                    'رصيد المحفظة الإلكترونية غير كافٍ (حارس أونكس)',
+                    style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold),
+                  ),
+                ),
+              ],
+            ),
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(operationTitle, style: const TextStyle(color: Colors.blueGrey, fontSize: 12.5)),
+                const SizedBox(height: 10),
+                Container(
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: Colors.red.shade50,
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(color: Colors.red.shade200),
+                  ),
+                  child: Column(
+                    children: [
+                      _metricRow('المحفظة المختارة:', name, Colors.black87),
+                      const Divider(height: 12),
+                      _metricRow('الرصيد المتوفر فعلياً:', '${_fmt.format(avail)} ر.ي', Colors.teal.shade800),
+                      const Divider(height: 12),
+                      _metricRow('المبلغ المطلوب صرفه:', '${_fmt.format(requestedAmount)} ر.ي', Colors.red.shade800),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 10),
+                const Text(
+                  'ممنوع الصرف من محفظة رصيدها أقل من المبلغ المطلوب. يمكنك تقليل المبلغ، أو اختيار محفظة أخرى، أو الدفع عبر «تمويل المدير» أو «الدفع المشترك من عدة محافظ».',
+                  style: TextStyle(fontSize: 12, color: Colors.blueGrey),
+                ),
+              ],
+            ),
+            actions: [
+              FilledButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: const Text('فهمت، تعديل الدفع'),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+    return false;
   }
 
   /// تسجيل قيد تغذية صندوق رسمي من المدير / جاري المالك (مدين: 1101 الصندوق / دائن: 3101 جاري المالك)

@@ -541,6 +541,16 @@ class _ExpensesScreenState extends ConsumerState<ExpensesScreen> {
                             }
                             amt = resolution.finalPaidAmount;
                             amountController.text = amt.toStringAsFixed(0);
+                          } else if (paymentMethod == 'محفظة') {
+                            final walletList = ref.read(walletsNotifierProvider).valueOrNull ?? const [];
+                            selectedWalletId ??= walletList.isNotEmpty ? walletList.first.id : null;
+                            final walletOk = await OnyxTreasuryGuard.guardWalletOutflow(
+                              context,
+                              walletId: selectedWalletId,
+                              requestedAmount: amt,
+                              operationTitle: 'صرف مصروف من محفظة إلكترونية ($finalCategory)',
+                            );
+                            if (!walletOk) return;
                           }
 
                           setDialogState(() => isSaving = true);

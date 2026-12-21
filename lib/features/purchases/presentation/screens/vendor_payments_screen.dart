@@ -368,6 +368,8 @@ class _NewPaymentDialogState extends ConsumerState<_NewPaymentDialog> {
   final _amountController = TextEditingController();
   final _notesController = TextEditingController();
   String _paymentMethod = 'نقدي';
+  List<WalletBalanceInfo> _wallets = [];
+  int? _selectedWalletId;
   bool _isSaving = false;
 
   @override
@@ -380,6 +382,16 @@ class _NewPaymentDialogState extends ConsumerState<_NewPaymentDialog> {
       _selectedInvoice = widget.invoices.first;
       _amountController.text = _selectedInvoice!.remainingAmount.toStringAsFixed(0);
     }
+    _loadWallets();
+  }
+
+  Future<void> _loadWallets() async {
+    final ws = await OnyxTreasuryGuard.getWalletBalances();
+    if (!mounted) return;
+    setState(() {
+      _wallets = ws;
+      if (ws.isNotEmpty) _selectedWalletId = ws.first.id;
+    });
   }
 
   @override
@@ -403,7 +415,7 @@ class _NewPaymentDialogState extends ConsumerState<_NewPaymentDialog> {
           ],
         ),
         content: SizedBox(
-          width: 440,
+          width: 460,
           child: SingleChildScrollView(
             child: Column(
               mainAxisSize: MainAxisSize.min,
@@ -443,19 +455,39 @@ class _NewPaymentDialogState extends ConsumerState<_NewPaymentDialog> {
                 const SizedBox(height: 14),
                 DropdownButtonFormField<String>(
                   decoration: const InputDecoration(
-                    labelText: 'طريقة السداد',
+                    labelText: 'طريقة السداد / مصدر النقد (أونكس)',
                     border: OutlineInputBorder(),
                   ),
                   value: _paymentMethod,
                   items: const [
-                    DropdownMenuItem(value: 'نقدي', child: Text('نقدي (صندوق الصيدلية)')),
-                    DropdownMenuItem(value: 'محفظة إلكترونية', child: Text('محفظة إلكترونية')),
-                    DropdownMenuItem(value: 'تحويل بنكي', child: Text('تحويل بنكي / شيك')),
+                    DropdownMenuItem(value: 'نقدي', child: Text('نقدي (من درج الصندوق)')),
+                    DropdownMenuItem(value: 'محفظة إلكترونية', child: Text('محفظة إلكترونية (بعد فحص الرصيد)')),
+                    DropdownMenuItem(value: 'تمويل المدير', child: Text('تمويل مباشر من المدير / رأس المال')),
                   ],
                   onChanged: (val) {
                     if (val != null) setState(() => _paymentMethod = val);
                   },
                 ),
+                if (_paymentMethod == 'محفظة إلكترونية') ...[
+                  const SizedBox(height: 14),
+                  if (_wallets.isEmpty)
+                    const Text('لا توجد محافظ إلكترونية مضافة في النظام', style: TextStyle(color: Colors.red, fontSize: 12))
+                  else
+                    DropdownButtonFormField<int>(
+                      decoration: const InputDecoration(
+                        labelText: 'اختر المحفظة (بالرصيد الفعلي المتاح)',
+                        border: OutlineInputBorder(),
+                      ),
+                      value: _selectedWalletId,
+                      items: _wallets
+                          .map((w) => DropdownMenuItem<int>(
+                                value: w.id,
+                                child: Text('${w.name} — المتاح: ${w.balance.toStringAsFixed(0)} ر.ي'),
+                              ))
+                          .toList(),
+                      onChanged: (v) => setState(() => _selectedWalletId = v),
+                    ),
+                ],
                 const SizedBox(height: 14),
                 TextField(
                   controller: _notesController,
@@ -479,6 +511,15 @@ class _NewPaymentDialogState extends ConsumerState<_NewPaymentDialog> {
                 ? null
                 : () async {
                     if (_selectedInvoice == null) return;
+                    if (_selectedInvoice!.remainingAmount <= 0.01) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(
+                          content: Text('هذه الفاتورة مسدّدة بالكامل بالفعل (المتبقي 0 ر.ي).'),
+                          backgroundColor: Colors.teal,
+                        ),
+                      );
+                      return;
+                    }
                     var amount = double.tryParse(_amountController.text.trim());
                     if (amount == null || amount <= 0) {
                       ScaffoldMessenger.of(context).showSnackBar(
@@ -486,8 +527,16 @@ class _NewPaymentDialogState extends ConsumerState<_NewPaymentDialog> {
                       );
                       return;
                     }
-                    if (amount > _selectedInvoice!.remainingAmount) {
-                      amount = _selectedInvoice!.remainingAmount;
+                    if (amount > _selectedInvoice!.remainingAmount + 0.01) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(
+                          content: Text(
+                            'مرفوض محاسبياً: المبلغ (${amount.toStringAsFixed(0)}) أكبر من المتبقي على الفاتورة (${_selectedInvoice!.remainingAmount.toStringAsFixed(0)} ر.ي).',
+                          ),
+                          backgroundColor: Colors.red,
+                        ),
+                      );
+                      return;
                     }
 
                     if (_paymentMethod == 'نقدي') {
@@ -506,6 +555,16 @@ class _NewPaymentDialogState extends ConsumerState<_NewPaymentDialog> {
                       }
                       amount = resolution.finalPaidAmount;
                       _amountController.text = amount.toStringAsFixed(0);
+                    } else if (_paymentMethod == 'محفظة إلكترونية') {
+                      final walletOk = await OnyxTreasuryGuard.guardWalletOutflow(
+                        context,
+                        walletId: _selectedWalletId,
+                        requestedAmount: amount,
+                        operationTitle: 'سداد فاتورة مورد #${_selectedInvoice!.invoiceNumber} (${_selectedInvoice!.partyName})',
+                      );
+                      if (!walletOk) {
+                        return;
+                      }
                     }
 
                     setState(() => _isSaving = true);
@@ -513,6 +572,7 @@ class _NewPaymentDialogState extends ConsumerState<_NewPaymentDialog> {
                           purchaseId: _selectedInvoice!.id,
                           amount: amount,
                           paymentMethod: _paymentMethod,
+                          walletId: _paymentMethod == 'محفظة إلكترونية' ? _selectedWalletId : null,
                           notes: _notesController.text.trim().isEmpty ? null : _notesController.text.trim(),
                         );
 
@@ -522,6 +582,11 @@ class _NewPaymentDialogState extends ConsumerState<_NewPaymentDialog> {
                       Navigator.pop(context);
                       ScaffoldMessenger.of(context).showSnackBar(
                         const SnackBar(content: Text('تم تسجيل دفعة السداد بنجاح ✓'), backgroundColor: Colors.green),
+                      );
+                    } else {
+                      final err = ref.read(vendorPaymentsNotifierProvider).errorMessage ?? 'تعذر تسجيل الدفعة';
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(content: Text(err), backgroundColor: Colors.red),
                       );
                     }
                   },

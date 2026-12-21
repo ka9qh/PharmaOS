@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:intl/intl.dart' hide TextDirection;
 
 import '../../../../core/di/service_locator.dart';
+import '../../../../core/services/onyx_treasury_guard.dart';
 import '../../../../core/widgets/original_document_viewer_dialog.dart';
 import '../../../ai_scanner/data/ai_document_scanner_service.dart';
 import '../../../ai_scanner/presentation/screens/ai_document_review_screen.dart';
@@ -352,7 +353,10 @@ Future<bool> showAddPartyLegacyBalanceDialog(
   return savedOk;
 }
 
-/// نافذة تسديد دفعة لمورد أو قبض دفعة من عميل مباشرة من الصفحة الموحّدة مع إصدار سند رسمي وتحديث فوري
+/// نافذة التسديد الاحترافية (معيار أونكس):
+/// - تتحقق لحظياً من صافي الدين الحقيقي وتمنع التسديد على حساب مسدّد أو بمبلغ أكبر من الدين
+/// - تتحقق من الرصيد الفعلي في درج الصندوق ومن الرصيد الفعلي لكل محفظة إلكترونية
+/// - تدعم الدفع من مصدر واحد أو التقسيم المشترك بين (الدرج + عدة محافظ إلكترونية + تمويل المدير)
 Future<DebtSettlementReceipt?> showSettlePartyDebtDialog(
   BuildContext context, {
   required String partyType, // 'supplier' | 'customer'
@@ -364,186 +368,620 @@ Future<DebtSettlementReceipt?> showSettlePartyDebtDialog(
 }) async {
   final isSupplier = partyType == 'supplier';
   final fmt = NumberFormat('#,##0.##', 'en');
+
+  // جلب الأرصدة الحقيقية اللحظية (صافي الدين الموحّد + رصيد الدرج + أرصدة جميع المحافظ الإلكترونية)
+  final repo = sl<OpeningBalancesRepository>();
+  final liveAccount = await repo.getUnifiedPartyAccount(
+    partyType: partyType,
+    partyId: partyId,
+  );
+  final double realRemainingDebt = liveAccount.netBaseBalance;
+  final double drawerCash = await OnyxTreasuryGuard.getAvailableCashInDrawer();
+  final List<WalletBalanceInfo> wallets = await OnyxTreasuryGuard.getWalletBalances();
+  if (!context.mounted) return null;
+
+  // منع قاطع لفتح سداد على حساب مسدّد بالكامل (<= 0)
+  if (realRemainingDebt <= 0.01) {
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => Directionality(
+        textDirection: TextDirection.rtl,
+        child: AlertDialog(
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+          title: const Row(
+            children: [
+              Icon(Icons.verified_rounded, color: Color(0xFF059669)),
+              SizedBox(width: 8),
+              Text('الحساب مسدّد بالكامل ✓', style: TextStyle(fontWeight: FontWeight.bold)),
+            ],
+          ),
+          content: Text(
+            'حساب "$partyName" لا يوجد عليه أي دين مستحق حالياً (الرصيد الموحّد الحالي: ${fmt.format(realRemainingDebt)} ر.ي).\nلا يمكن تسجيل دفعة تسديد إضافية بدون رصيد مستحق.',
+          ),
+          actions: [
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('حسناً'),
+            ),
+          ],
+        ),
+      ),
+    );
+    return null;
+  }
+
   final amountCtrl = TextEditingController(
-    text: currentBalance > 0 ? currentBalance.toStringAsFixed(0) : '',
+    text: realRemainingDebt.toStringAsFixed(0),
   );
   final refCtrl = TextEditingController(text: initialRef ?? '');
   final notesCtrl = TextEditingController();
-  String paymentMethod = 'نقدي';
+
+  // mode: 'cash' | 'wallet' | 'owner' | 'split'
+  String mode = isSupplier
+      ? (drawerCash >= realRemainingDebt - 0.01
+          ? 'cash'
+          : (wallets.any((w) => w.balance >= realRemainingDebt - 0.01)
+              ? 'wallet'
+              : 'split'))
+      : 'cash';
+
+  int? selectedWalletId = wallets.isNotEmpty
+      ? (wallets.where((w) => w.balance > 0).firstOrNull?.id ?? wallets.first.id)
+      : null;
+
+  // حقول التوزيع المشترك (أونكس): الدرج + كل محفظة إلكترونية + تمويل المدير
+  final splitCashCtrl = TextEditingController(
+    text: isSupplier && drawerCash > 0
+        ? (drawerCash < realRemainingDebt ? drawerCash : realRemainingDebt).toStringAsFixed(0)
+        : '0',
+  );
+  final splitOwnerCtrl = TextEditingController(text: '0');
+  final Map<int, TextEditingController> splitWalletCtrls = {
+    for (final w in wallets) w.id: TextEditingController(text: '0'),
+  };
+
+  void autoFillSplitOwnerRemainder() {
+    if (!isSupplier) return;
+    final target = double.tryParse(amountCtrl.text.trim()) ?? realRemainingDebt;
+    final c = double.tryParse(splitCashCtrl.text.trim()) ?? 0.0;
+    final wSum = splitWalletCtrls.values.fold<double>(
+      0.0,
+      (s, ctrl) => s + (double.tryParse(ctrl.text.trim()) ?? 0.0),
+    );
+    final rem = (target - c - wSum).clamp(0.0, double.infinity);
+    splitOwnerCtrl.text = rem.toStringAsFixed(0);
+  }
+
+  if (mode == 'split') {
+    autoFillSplitOwnerRemainder();
+  }
+
   bool saving = false;
   DebtSettlementReceipt? receipt;
 
   await showDialog<void>(
     context: context,
     builder: (ctx) => StatefulBuilder(
-      builder: (ctx, setDlg) => Directionality(
-        textDirection: TextDirection.rtl,
-        child: AlertDialog(
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
-          title: Row(
-            children: [
-              Icon(
-                isSupplier ? Icons.payments_rounded : Icons.price_check_rounded,
-                color: isSupplier ? const Color(0xFF0284C7) : const Color(0xFF059669),
-              ),
-              const SizedBox(width: 8),
-              Expanded(
+      builder: (ctx, setDlg) {
+        final enteredAmt = double.tryParse(amountCtrl.text.trim()) ?? 0.0;
+        final exceedsDebt = enteredAmt > realRemainingDebt + 0.01;
+        final selectedWallet =
+            wallets.where((w) => w.id == selectedWalletId).firstOrNull;
+
+        // بناء شرائح الدفع الحالية والتحقق اللحظي من كل شرط
+        final List<PaymentFundingSlice> currentSlices = [];
+        String? validationError;
+
+        if (enteredAmt <= 0.001) {
+          validationError = 'يرجى إدخال مبلغ صحيح أكبر من صفر.';
+        } else if (exceedsDebt) {
+          validationError =
+              'ممنوع التسديد بمبلغ (${fmt.format(enteredAmt)} ر.ي) أكبر من صافي الدين المتبقي الفعلي (${fmt.format(realRemainingDebt)} ر.ي)!';
+        } else if (mode == 'cash') {
+          if (isSupplier && enteredAmt > drawerCash + 0.01) {
+            validationError =
+                'رصيد درج الصندوق الفعلي (${fmt.format(drawerCash)} ر.ي) لا يكفي لصرف ${fmt.format(enteredAmt)} ر.ي نقداً. اختر «دفع مشترك (أونكس)» أو «تمويل المدير» أو «محفظة إلكترونية».';
+          } else {
+            currentSlices.add(PaymentFundingSlice(
+              paymentMethod: 'نقدي',
+              amount: enteredAmt,
+            ));
+          }
+        } else if (mode == 'wallet') {
+          if (selectedWallet == null) {
+            validationError = 'لا توجد محفظة إلكترونية محددة.';
+          } else if (isSupplier && enteredAmt > selectedWallet.balance + 0.01) {
+            validationError =
+                'رصيد محفظة "${selectedWallet.name}" الفعلي (${fmt.format(selectedWallet.balance)} ر.ي) أقل من المبلغ المطلوب (${fmt.format(enteredAmt)} ر.ي)! اختر «دفع مشترك (عدة محافظ)» لتقسيم المبلغ.';
+          } else {
+            currentSlices.add(PaymentFundingSlice(
+              paymentMethod: 'محفظة',
+              walletId: selectedWallet.id,
+              walletName: selectedWallet.name,
+              amount: enteredAmt,
+            ));
+          }
+        } else if (mode == 'owner') {
+          currentSlices.add(PaymentFundingSlice(
+            paymentMethod: 'تمويل المدير',
+            amount: enteredAmt,
+          ));
+        } else if (mode == 'split') {
+          final sCash = double.tryParse(splitCashCtrl.text.trim()) ?? 0.0;
+          final sOwner =
+              isSupplier ? (double.tryParse(splitOwnerCtrl.text.trim()) ?? 0.0) : 0.0;
+          if (sCash < 0 || sOwner < 0) {
+            validationError = 'لا يمكن إدخال قيم سالبة في التوزيع.';
+          } else {
+            if (sCash > 0.001) {
+              if (isSupplier && sCash > drawerCash + 0.01) {
+                validationError =
+                    'المبلغ المسحوب من الدرج (${fmt.format(sCash)} ر.ي) يتجاوز الرصيد الفعلي بالدرج (${fmt.format(drawerCash)} ر.ي)!';
+              } else {
+                currentSlices.add(PaymentFundingSlice(
+                  paymentMethod: 'نقدي',
+                  amount: sCash,
+                ));
+              }
+            }
+            for (final w in wallets) {
+              final wAmt = double.tryParse(splitWalletCtrls[w.id]!.text.trim()) ?? 0.0;
+              if (wAmt < 0) {
+                validationError ??= 'قيمة محفظة ${w.name} لا يمكن أن تكون سالبة.';
+              } else if (wAmt > 0.001) {
+                if (isSupplier && wAmt > w.balance + 0.01) {
+                  validationError ??=
+                      'المبلغ من محفظة "${w.name}" (${fmt.format(wAmt)} ر.ي) يتجاوز رصيدها الفعلي (${fmt.format(w.balance)} ر.ي)!';
+                } else {
+                  currentSlices.add(PaymentFundingSlice(
+                    paymentMethod: 'محفظة',
+                    walletId: w.id,
+                    walletName: w.name,
+                    amount: wAmt,
+                  ));
+                }
+              }
+            }
+            if (isSupplier && sOwner > 0.001) {
+              currentSlices.add(PaymentFundingSlice(
+                paymentMethod: 'تمويل المدير',
+                amount: sOwner,
+              ));
+            }
+            final splitTotal = currentSlices.fold<double>(0.0, (s, e) => s + e.amount);
+            if (validationError == null && (splitTotal - enteredAmt).abs() > 0.01) {
+              validationError =
+                  'مجموع التوزيع (${fmt.format(splitTotal)} ر.ي) يجب أن يساوي المبلغ الإجمالي المطلوب (${fmt.format(enteredAmt)} ر.ي). المتبقي للتوزيع: ${fmt.format(enteredAmt - splitTotal)} ر.ي.';
+            }
+          }
+        }
+
+        final canSubmit = !saving && validationError == null && currentSlices.isNotEmpty;
+
+        return Directionality(
+          textDirection: TextDirection.rtl,
+          child: AlertDialog(
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+            title: Row(
+              children: [
+                Icon(
+                  isSupplier ? Icons.payments_rounded : Icons.price_check_rounded,
+                  color: isSupplier ? const Color(0xFF0284C7) : const Color(0xFF059669),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        isSupplier
+                            ? 'سند صرف / تسديد دفعة للمورد (معيار أونكس)'
+                            : 'سند قبض / تحصيل دفعة من العميل',
+                        style: const TextStyle(fontSize: 15.5, fontWeight: FontWeight.bold),
+                      ),
+                      Text(partyName, style: const TextStyle(fontSize: 12, color: Colors.blueGrey)),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+            content: SizedBox(
+              width: 560,
+              child: SingleChildScrollView(
                 child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    Text(
-                      isSupplier ? 'سند صرف / تسديد دفعة للمورد' : 'سند قبض / تحصيل دفعة من العميل',
-                      style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+                    // شريط الأرصدة الحقيقية اللحظية (الدين الفعلي + رصيد الدرج الفعلي)
+                    Container(
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFF8FAFC),
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(color: Colors.blueGrey.shade200),
+                      ),
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  isSupplier ? 'صافي الدين الموحّد المتبقي:' : 'المستحق على العميل:',
+                                  style: const TextStyle(fontSize: 11.5, color: Colors.blueGrey),
+                                ),
+                                Text(
+                                  '${fmt.format(realRemainingDebt)} ر.ي',
+                                  style: const TextStyle(
+                                    fontSize: 16,
+                                    fontWeight: FontWeight.w900,
+                                    color: Color(0xFFDC2626),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          Container(width: 1, height: 34, color: Colors.blueGrey.shade200),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                const Text(
+                                  'رصيد درج الصندوق الفعلي الآن:',
+                                  style: TextStyle(fontSize: 11.5, color: Colors.blueGrey),
+                                ),
+                                Text(
+                                  '${fmt.format(drawerCash)} ر.ي',
+                                  style: TextStyle(
+                                    fontSize: 16,
+                                    fontWeight: FontWeight.w900,
+                                    color: drawerCash > 0 ? const Color(0xFF059669) : Colors.red.shade700,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
                     ),
-                    Text(partyName, style: const TextStyle(fontSize: 12, color: Colors.blueGrey)),
+                    const SizedBox(height: 12),
+
+                    // المبلغ الإجمالي المراد تسديده
+                    TextField(
+                      controller: amountCtrl,
+                      autofocus: true,
+                      keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                      onChanged: (_) => setDlg(() {}),
+                      decoration: InputDecoration(
+                        labelText: 'المبلغ المراد تسديده (الحد الأقصى: ${fmt.format(realRemainingDebt)} ر.ي) *',
+                        border: const OutlineInputBorder(),
+                        isDense: true,
+                        suffixIcon: TextButton(
+                          onPressed: () {
+                            amountCtrl.text = realRemainingDebt.toStringAsFixed(0);
+                            setDlg(() {});
+                          },
+                          child: const Text('كامل الدين'),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+
+                    // اختيار مصدر الدفع
+                    const Text(
+                      'مصدر النقد / التمويل:',
+                      style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12.5),
+                    ),
+                    const SizedBox(height: 6),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      children: [
+                        ChoiceChip(
+                          avatar: const Icon(Icons.point_of_sale_rounded, size: 16),
+                          label: Text('نقدي من الدرج (${fmt.format(drawerCash)})'),
+                          selected: mode == 'cash',
+                          onSelected: (_) => setDlg(() => mode = 'cash'),
+                        ),
+                        if (wallets.isNotEmpty)
+                          ChoiceChip(
+                            avatar: const Icon(Icons.account_balance_wallet_rounded, size: 16),
+                            label: const Text('محفظة إلكترونية'),
+                            selected: mode == 'wallet',
+                            onSelected: (_) => setDlg(() => mode = 'wallet'),
+                          ),
+                        ChoiceChip(
+                          avatar: const Icon(Icons.call_split_rounded, size: 16),
+                          label: Text(isSupplier
+                              ? 'دفع مشترك (عدة محافظ + درج + مدير)'
+                              : 'تحصيل مشترك (نقدي + محافظ)'),
+                          selected: mode == 'split',
+                          onSelected: (_) => setDlg(() {
+                            mode = 'split';
+                            autoFillSplitOwnerRemainder();
+                          }),
+                        ),
+                        if (isSupplier)
+                          ChoiceChip(
+                            avatar: const Icon(Icons.person_add_alt_1_rounded, size: 16),
+                            label: const Text('تمويل مباشر من المدير'),
+                            selected: mode == 'owner',
+                            onSelected: (_) => setDlg(() => mode = 'owner'),
+                          ),
+                      ],
+                    ),
+                    const SizedBox(height: 10),
+
+                    // اختيار محفظة واحدة مع عرض رصيدها الفعلي
+                    if (mode == 'wallet' && wallets.isNotEmpty)
+                      DropdownButtonFormField<int>(
+                        value: selectedWalletId,
+                        isExpanded: true,
+                        decoration: const InputDecoration(
+                          labelText: 'اختر المحفظة الإلكترونية (مع الرصيد الفعلي)',
+                          border: OutlineInputBorder(),
+                          isDense: true,
+                        ),
+                        items: wallets
+                            .map((w) => DropdownMenuItem<int>(
+                                  value: w.id,
+                                  child: Row(
+                                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                    children: [
+                                      Text(w.name, style: const TextStyle(fontWeight: FontWeight.bold)),
+                                      Text(
+                                        'الرصيد: ${fmt.format(w.balance)} ر.ي',
+                                        style: TextStyle(
+                                          fontSize: 12,
+                                          fontWeight: FontWeight.bold,
+                                          color: w.balance > 0 ? const Color(0xFF059669) : Colors.red,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ))
+                            .toList(),
+                        onChanged: (v) => setDlg(() => selectedWalletId = v),
+                      ),
+
+                    // واجهة الدفع المشترك (عدة محافظ + الدرج + تمويل المدير) — معيار أونكس
+                    if (mode == 'split')
+                      Container(
+                        padding: const EdgeInsets.all(10),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFF0FDFA),
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(color: Colors.teal.shade200),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            Row(
+                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                              children: [
+                                const Text(
+                                  'توزيع المبلغ بين الصندوق والمحافظ الإلكترونية:',
+                                  style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12.5, color: Color(0xFF0F766E)),
+                                ),
+                                if (isSupplier)
+                                  TextButton.icon(
+                                    icon: const Icon(Icons.auto_fix_high_rounded, size: 15),
+                                    label: const Text('إكمال الباقي بتمويل المدير', style: TextStyle(fontSize: 11)),
+                                    onPressed: () => setDlg(autoFillSplitOwnerRemainder),
+                                  ),
+                              ],
+                            ),
+                            const SizedBox(height: 6),
+                            Row(
+                              children: [
+                                Expanded(
+                                  flex: 3,
+                                  child: Text(
+                                    'درج الصندوق (المتاح: ${fmt.format(drawerCash)} ر.ي)',
+                                    style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+                                  ),
+                                ),
+                                SizedBox(
+                                  width: 140,
+                                  child: TextField(
+                                    controller: splitCashCtrl,
+                                    keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                                    onChanged: (_) => setDlg(() {}),
+                                    decoration: const InputDecoration(
+                                      isDense: true,
+                                      filled: true,
+                                      fillColor: Colors.white,
+                                      border: OutlineInputBorder(),
+                                      suffixText: 'ر.ي',
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 6),
+                            ...wallets.map((w) => Padding(
+                                  padding: const EdgeInsets.only(bottom: 6),
+                                  child: Row(
+                                    children: [
+                                      Expanded(
+                                        flex: 3,
+                                        child: Text(
+                                          'محفظة ${w.name} (المتاح: ${fmt.format(w.balance)} ر.ي)',
+                                          style: TextStyle(
+                                            fontSize: 12,
+                                            fontWeight: FontWeight.w600,
+                                            color: w.balance > 0 ? Colors.black87 : Colors.blueGrey,
+                                          ),
+                                        ),
+                                      ),
+                                      SizedBox(
+                                        width: 140,
+                                        child: TextField(
+                                          controller: splitWalletCtrls[w.id],
+                                          keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                                          onChanged: (_) => setDlg(() {}),
+                                          decoration: const InputDecoration(
+                                            isDense: true,
+                                            filled: true,
+                                            fillColor: Colors.white,
+                                            border: OutlineInputBorder(),
+                                            suffixText: 'ر.ي',
+                                          ),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                )),
+                            if (isSupplier)
+                              Row(
+                                children: [
+                                  const Expanded(
+                                    flex: 3,
+                                    child: Text(
+                                      'تمويل المدير (جاري المالك 3101)',
+                                      style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Color(0xFF0F766E)),
+                                    ),
+                                  ),
+                                  SizedBox(
+                                    width: 140,
+                                    child: TextField(
+                                      controller: splitOwnerCtrl,
+                                      keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                                      onChanged: (_) => setDlg(() {}),
+                                      decoration: const InputDecoration(
+                                        isDense: true,
+                                        filled: true,
+                                        fillColor: Colors.white,
+                                        border: OutlineInputBorder(),
+                                        suffixText: 'ر.ي',
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                          ],
+                        ),
+                      ),
+
+                    // شريط التحقق الفوري (يمنع أي خلل أو تجاوز للرصيد أو الدين)
+                    if (validationError != null) ...[
+                      const SizedBox(height: 10),
+                      Container(
+                        padding: const EdgeInsets.all(10),
+                        decoration: BoxDecoration(
+                          color: Colors.red.shade50,
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(color: Colors.red.shade300),
+                        ),
+                        child: Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Icon(Icons.gpp_bad_rounded, color: Colors.red.shade700, size: 20),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                validationError,
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.bold,
+                                  color: Colors.red.shade900,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+
+                    const SizedBox(height: 10),
+                    TextField(
+                      controller: refCtrl,
+                      decoration: const InputDecoration(
+                        labelText: 'رقم الفاتورة المرجعية (اختياري)',
+                        border: OutlineInputBorder(),
+                        isDense: true,
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    TextField(
+                      controller: notesCtrl,
+                      decoration: const InputDecoration(
+                        labelText: 'ملاحظات / رقم الحوالة',
+                        border: OutlineInputBorder(),
+                        isDense: true,
+                      ),
+                    ),
                   ],
                 ),
               ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: saving ? null : () => Navigator.pop(ctx),
+                child: const Text('إلغاء'),
+              ),
+              FilledButton.icon(
+                style: FilledButton.styleFrom(
+                  backgroundColor: isSupplier ? const Color(0xFF0284C7) : const Color(0xFF059669),
+                ),
+                icon: saving
+                    ? const SizedBox(
+                        width: 16,
+                        height: 16,
+                        child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                      )
+                    : const Icon(Icons.verified_rounded),
+                label: Text(isSupplier
+                    ? 'اعتماد سند الصرف وتحديث الرصيد'
+                    : 'اعتماد سند القبض وتحديث الرصيد'),
+                onPressed: !canSubmit
+                    ? null
+                    : () async {
+                        setDlg(() => saving = true);
+                        try {
+                          receipt = await repo.settlePartyDebt(
+                            partyType: partyType,
+                            partyId: partyId,
+                            partyName: partyName,
+                            amount: enteredAmt,
+                            paymentMethod: currentSlices.first.paymentMethod,
+                            walletId: currentSlices.first.walletId,
+                            walletName: currentSlices.first.walletName,
+                            fundingSlices: currentSlices,
+                            referenceInvoiceNo:
+                                refCtrl.text.trim().isEmpty ? null : refCtrl.text.trim(),
+                            notes: notesCtrl.text.trim().isEmpty ? null : notesCtrl.text.trim(),
+                            userId: userId,
+                          );
+                          if (ctx.mounted) Navigator.pop(ctx);
+                        } catch (e) {
+                          setDlg(() => saving = false);
+                          if (ctx.mounted) {
+                            ScaffoldMessenger.of(ctx).showSnackBar(
+                              SnackBar(
+                                content: Text('تعذر تنفيذ السداد: $e'),
+                                backgroundColor: Colors.red,
+                              ),
+                            );
+                          }
+                        }
+                      },
+              ),
             ],
           ),
-          content: SizedBox(
-            width: 460,
-            child: SingleChildScrollView(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Container(
-                    padding: const EdgeInsets.all(12),
-                    decoration: BoxDecoration(
-                      color: currentBalance > 0 ? const Color(0xFFFEF2F2) : const Color(0xFFF0FDF4),
-                      borderRadius: BorderRadius.circular(10),
-                      border: Border.all(
-                        color: currentBalance > 0 ? const Color(0xFFFECACA) : const Color(0xFFBBF7D0),
-                      ),
-                    ),
-                    child: Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        Text(
-                          isSupplier ? 'صافي الرصيد الموحّد الحالي:' : 'إجمالي الرصيد المستحق على العميل:',
-                          style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
-                        ),
-                        Text(
-                          '${fmt.format(currentBalance)} ر.ي',
-                          style: TextStyle(
-                            fontSize: 15,
-                            fontWeight: FontWeight.bold,
-                            color: currentBalance > 0 ? const Color(0xFFDC2626) : const Color(0xFF15803D),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-                  TextField(
-                    controller: amountCtrl,
-                    autofocus: true,
-                    keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                    decoration: const InputDecoration(
-                      labelText: 'المبلغ (ر.ي) *',
-                      border: OutlineInputBorder(),
-                      isDense: true,
-                    ),
-                  ),
-                  const SizedBox(height: 10),
-                  DropdownButtonFormField<String>(
-                    value: paymentMethod,
-                    decoration: const InputDecoration(
-                      labelText: 'طريقة الدفع / مصدر النقد',
-                      border: OutlineInputBorder(),
-                      isDense: true,
-                    ),
-                    items: isSupplier
-                        ? const [
-                            DropdownMenuItem(value: 'نقدي', child: Text('نقدي (من درج الصندوق)')),
-                            DropdownMenuItem(value: 'محفظة', child: Text('محفظة إلكترونية / تحويل بنكي')),
-                            DropdownMenuItem(value: 'تمويل المدير', child: Text('تمويل مباشر من المدير (لا ينقص الدرج)')),
-                          ]
-                        : const [
-                            DropdownMenuItem(value: 'نقدي', child: Text('نقدي (إلى درج الصندوق)')),
-                            DropdownMenuItem(value: 'محفظة', child: Text('محفظة إلكترونية / تحويل بنكي')),
-                          ],
-                    onChanged: (v) {
-                      if (v != null) setDlg(() => paymentMethod = v);
-                    },
-                  ),
-                  const SizedBox(height: 10),
-                  TextField(
-                    controller: refCtrl,
-                    decoration: const InputDecoration(
-                      labelText: 'رقم الفاتورة المرجعية (اختياري)',
-                      border: OutlineInputBorder(),
-                      isDense: true,
-                    ),
-                  ),
-                  const SizedBox(height: 10),
-                  TextField(
-                    controller: notesCtrl,
-                    decoration: const InputDecoration(
-                      labelText: 'ملاحظات / رقم الحوالة',
-                      border: OutlineInputBorder(),
-                      isDense: true,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: saving ? null : () => Navigator.pop(ctx),
-              child: const Text('إلغاء'),
-            ),
-            FilledButton.icon(
-              style: FilledButton.styleFrom(
-                backgroundColor: isSupplier ? const Color(0xFF0284C7) : const Color(0xFF059669),
-              ),
-              icon: saving
-                  ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
-                  : const Icon(Icons.check_circle_outline),
-              label: Text(isSupplier ? 'اعتماد سند الصرف وتحديث الرصيد' : 'اعتماد سند القبض وتحديث الرصيد'),
-              onPressed: saving
-                  ? null
-                  : () async {
-                      final amt = double.tryParse(amountCtrl.text.trim()) ?? 0.0;
-                      if (amt <= 0) {
-                        ScaffoldMessenger.of(ctx).showSnackBar(
-                          const SnackBar(content: Text('يرجى إدخال مبلغ صحيح أكبر من صفر'), backgroundColor: Colors.red),
-                        );
-                        return;
-                      }
-                      setDlg(() => saving = true);
-                      try {
-                        receipt = await sl<OpeningBalancesRepository>().settlePartyDebt(
-                          partyType: partyType,
-                          partyId: partyId,
-                          partyName: partyName,
-                          amount: amt,
-                          paymentMethod: paymentMethod,
-                          referenceInvoiceNo: refCtrl.text.trim().isEmpty ? null : refCtrl.text.trim(),
-                          notes: notesCtrl.text.trim().isEmpty ? null : notesCtrl.text.trim(),
-                          userId: userId,
-                        );
-                        if (ctx.mounted) Navigator.pop(ctx);
-                      } catch (e) {
-                        setDlg(() => saving = false);
-                        if (ctx.mounted) {
-                          ScaffoldMessenger.of(ctx).showSnackBar(
-                            SnackBar(content: Text('تعذر تنفيذ السداد: $e'), backgroundColor: Colors.red),
-                          );
-                        }
-                      }
-                    },
-            ),
-          ],
-        ),
-      ),
+        );
+      },
     ),
   );
 
   amountCtrl.dispose();
   refCtrl.dispose();
   notesCtrl.dispose();
+  splitCashCtrl.dispose();
+  splitOwnerCtrl.dispose();
+  for (final c in splitWalletCtrls.values) {
+    c.dispose();
+  }
   return receipt;
 }

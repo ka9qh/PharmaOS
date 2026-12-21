@@ -2,6 +2,7 @@ import 'package:drift/drift.dart';
 import '../../../../core/database/app_database.dart';
 import '../../../../core/services/app_refresh_bus.dart';
 import '../../../../core/services/cloud_sync_service.dart';
+import '../../../../core/services/onyx_treasury_guard.dart';
 import '../../../accounting/domain/repositories/general_ledger_repository.dart';
 import '../../../accounting/domain/entities/accounting_entities.dart';
 
@@ -19,6 +20,7 @@ abstract class SuppliersDataSource {
     required int supplierId,
     required double amount,
     required String paymentMethod,
+    int? walletId,
     String? notes,
   });
   
@@ -213,10 +215,37 @@ class SuppliersDataSourceImpl implements SuppliersDataSource {
     required int supplierId,
     required double amount,
     required String paymentMethod,
+    int? walletId,
     String? notes,
   }) async {
     if (amount <= 0) {
       throw Exception('لا يمكن تسديد مبلغ سالب أو صفر');
+    }
+
+    // 1. منع التسديد على مورد بدون دين أو بمبلغ أكبر من الدين المستحق الفعلي
+    final allDebts = await getPharmacyDebts();
+    final matchedDebt = allDebts.where((d) => d['supplierId'] == supplierId).firstOrNull;
+    final actualRemaining = (matchedDebt?['remainingDebt'] as num?)?.toDouble() ?? 0.0;
+    if (actualRemaining <= 0.01) {
+      throw Exception('حساب هذا المورد مسدّد بالكامل حالياً (لا يوجد دين مستحق للتسديد).');
+    }
+    if (amount > actualRemaining + 0.01) {
+      throw Exception(
+        'ممنوع التسديد بمبلغ أكبر من الدين الفعلي!\n'
+        'المبلغ المطلوب: ${amount.toStringAsFixed(0)} ر.ي • الدين المتبقي الفعلي: ${actualRemaining.toStringAsFixed(0)} ر.ي.',
+      );
+    }
+
+    // 2. حارس خزينة أونكس الصارم (ما عدا مرتجع الأدوية وتمويل المدير)
+    final isGoodsReturnMethod = paymentMethod == 'مرتجع أدوية';
+    if (!isGoodsReturnMethod) {
+      await OnyxTreasuryGuard.validateOutflowSlices([
+        PaymentFundingSlice(
+          paymentMethod: paymentMethod,
+          walletId: walletId,
+          amount: amount,
+        ),
+      ]);
     }
 
     final paymentId = await _db.transaction(() async {
@@ -239,6 +268,7 @@ class SuppliersDataSourceImpl implements SuppliersDataSource {
             purchaseId: Value(purchase.id),
             amount: payForThisInvoice,
             paymentMethod: Value(paymentMethod),
+            walletId: Value(walletId),
             notes: Value(
               (notes != null && notes.trim().isNotEmpty)
                   ? '${notes.trim()} (فاتورة #${purchase.purchaseNumber})'
@@ -265,6 +295,7 @@ class SuppliersDataSourceImpl implements SuppliersDataSource {
             supplierId: supplierId,
             amount: remainingToAllocate,
             paymentMethod: Value(paymentMethod),
+            walletId: Value(walletId),
             notes: Value(
               (notes != null && notes.trim().isNotEmpty)
                   ? notes.trim()

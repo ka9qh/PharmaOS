@@ -5,6 +5,7 @@ import '../../../accounting/domain/entities/accounting_entities.dart';
 import '../../domain/entities/expenses_entity.dart';
 import '../../../../core/services/cloud_sync_service.dart';
 import '../../../../core/services/app_refresh_bus.dart';
+import '../../../../core/services/onyx_treasury_guard.dart';
 
 abstract class ExpensesDataSource {
   Future<ExpenseEntity> create({
@@ -91,6 +92,18 @@ class ExpensesDataSourceImpl implements ExpensesDataSource {
       throw Exception('لا يمكن تسجيل مصروف بمبلغ سالب أو صفر');
     }
 
+    final effectiveMethod = paymentMethod ?? 'نقدي';
+    // التحقق من رصيد المحفظة الإلكترونية عند صرف مصروف من محفظة
+    if (effectiveMethod == 'محفظة' || effectiveMethod == 'محفظة إلكترونية') {
+      await OnyxTreasuryGuard.validateOutflowSlices([
+        PaymentFundingSlice(
+          paymentMethod: effectiveMethod,
+          walletId: walletId,
+          amount: amount,
+        ),
+      ]);
+    }
+
     return _db.transaction(() async {
       final id = await _db.into(_db.expenses).insert(
             ExpensesCompanion.insert(
@@ -99,14 +112,18 @@ class ExpensesDataSourceImpl implements ExpensesDataSource {
               notes: Value(notes),
               workerId: Value(workerId),
               customWorkerName: Value(customWorkerName),
-              paymentMethod: Value(paymentMethod ?? 'نقدي'),
+              paymentMethod: Value(effectiveMethod),
               walletId: Value(walletId),
               recordedBy: Value(recordedBy),
               createdAt: Value(DateTime.now()),
             ),
           );
-          
-      final cashAccId = await _glRepo.getAccountIdByCode('1101');
+
+      final creditCode = effectiveMethod == 'تمويل المدير'
+          ? '3101'
+          : ((effectiveMethod == 'محفظة' || effectiveMethod == 'محفظة إلكترونية') ? '1104' : '1101');
+      final cashAccId = await _glRepo.getAccountIdByCode(creditCode) ??
+          await _glRepo.getAccountIdByCode('1101');
       // For simplicity, we map all general expenses to code 5102 (General Expenses).
       final expenseAccId = await _glRepo.getAccountIdByCode('5102'); 
       

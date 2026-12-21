@@ -86,7 +86,7 @@ class VendorPaymentsNotifier extends AutoDisposeNotifier<VendorPaymentsState> {
       await loadUnpaidInvoices(supplierId: state.supplierIdFilter);
       return true;
     } catch (e) {
-      state = state.copyWith(errorMessage: 'تعذر إضافة الدفعة');
+      state = state.copyWith(errorMessage: e.toString().replaceFirst('Exception: ', ''));
       return false;
     }
   }

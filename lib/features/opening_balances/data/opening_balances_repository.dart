@@ -7,6 +7,7 @@ import 'package:drift/drift.dart' as drift;
 import '../../../core/database/app_database.dart';
 import '../../../core/services/app_refresh_bus.dart';
 import '../../../core/services/cloud_sync_service.dart';
+import '../../../core/services/onyx_treasury_guard.dart';
 import '../../accounting/domain/entities/accounting_entities.dart';
 import '../../accounting/domain/repositories/general_ledger_repository.dart';
 
@@ -983,147 +984,267 @@ class OpeningBalancesRepository {
     return summaries;
   }
 
-  /// تسديد دفعة لمورد أو تحصيل دفعة من عميل مع خصمها فوراً وإصدار سند/فاتورة تسديد متزامنة في كل الأقسام
+  /// تسديد دفعة لمورد أو تحصيل دفعة من عميل (مصدر واحد أو دفع مشترك من الدرج + عدة محافظ + تمويل المدير)
+  /// يطبّق قواعد أونكس المحاسبية الصارمة:
+  /// 1. منع التسديد إذا كان الدين مسدداً بالكامل (0 ر.ي) أو إذا تجاوز المبلغ صافي الدين المتبقي الفعلي.
+  /// 2. منع الصرف النقدي الأعلى من الرصيد الفعلي في درج الصندوق.
+  /// 3. التحقق من الرصيد الفعلي لكل محفظة إلكترونية قبل الصرف منها (يدعم التقسيم على عدة محافظ).
   Future<DebtSettlementReceipt> settlePartyDebt({
     required String partyType, // 'supplier' | 'customer'
     required int partyId,
     required String partyName,
     required double amount,
     required String paymentMethod, // 'نقدي' | 'محفظة' | 'تمويل المدير'
+    int? walletId,
+    String? walletName,
+    List<PaymentFundingSlice>? fundingSlices,
     String? referenceInvoiceNo,
     String? notes,
     int userId = 1,
   }) async {
-    if (amount <= 0) {
-      throw Exception('يجب إدخال مبلغ تسديد أكبر من صفر');
+    final slices = (fundingSlices != null && fundingSlices.isNotEmpty)
+        ? fundingSlices
+        : [
+            PaymentFundingSlice(
+              paymentMethod: paymentMethod,
+              walletId: walletId,
+              walletName: walletName,
+              amount: amount,
+            ),
+          ];
+
+    final totalAmount = slices.fold<double>(0.0, (s, e) => s + e.amount);
+    if (totalAmount <= 0.001) {
+      throw Exception('يجب إدخال مبلغ تسديد أكبر من صفر.');
     }
 
+    // 1) التحقق الصارم من صافي الدين المتبقي الحقيقي (منع التسديد على دين مسدّد أو بمبلغ أكبر من الدين!)
     final beforeLines = await getFullPartyStatement(partyType: partyType, partyId: partyId);
     final previousBalance = beforeLines.isNotEmpty ? beforeLines.last.runningBalance : 0.0;
-    final now = DateTime.now();
+    if (previousBalance <= 0.01) {
+      throw Exception(
+        partyType == 'supplier'
+            ? 'حساب المورد "$partyName" مسدّد بالكامل حالياً (الرصيد المتبقي = 0 ر.ي) ولا يوجد دين مستحق للتسديد.'
+            : 'حساب العميل "$partyName" مسدّد بالكامل حالياً (الرصيد المتبقي = 0 ر.ي) ولا يوجد دين مستحق للتحصيل.',
+      );
+    }
+    if (totalAmount > previousBalance + 0.01) {
+      throw Exception(
+        'ممنوع التسديد بمبلغ أكبر من الدين الفعلي!\n'
+        'المبلغ المطلوب: ${totalAmount.toStringAsFixed(0)} ر.ي • صافي الدين المتبقي الفعلي: ${previousBalance.toStringAsFixed(0)} ر.ي.',
+      );
+    }
 
+    // 2) حارس خزينة أونكس الصارم عند الصرف للموردين (تحقق من الدرج + كل محفظة إلكترونية + السماح بتمويل المدير)
+    if (partyType == 'supplier') {
+      await OnyxTreasuryGuard.validateOutflowSlices(slices);
+    } else {
+      for (final s in slices) {
+        if (s.amount <= 0) {
+          throw Exception('يجب أن يكون مبلغ كل دفعة أكبر من صفر.');
+        }
+        if (s.isWallet && s.walletId == null) {
+          throw Exception('يرجى اختيار المحفظة الإلكترونية التي استلمت الحوالة.');
+        }
+      }
+    }
+
+    final now = DateTime.now();
     final refLabel = (referenceInvoiceNo != null && referenceInvoiceNo.trim().isNotEmpty)
         ? ' — عن الفاتورة/الكشف #$referenceInvoiceNo'
         : ' — تسديد من كشف الحساب/الدين';
     final extraNote = (notes != null && notes.trim().isNotEmpty) ? ' (${notes.trim()})' : '';
+    final isSplit = slices.length > 1;
+    final splitTag = isSplit ? ' [دفع مشترك: ${slices.map((s) => '${s.displayLabel} ${s.amount.toStringAsFixed(0)}').join(' + ')}]' : '';
 
-    late final int payId;
-    late final String voucherNo;
+    int firstPayId = 0;
+    final createdVoucherNos = <String>[];
 
-    if (partyType == 'supplier') {
-      payId = await _db.into(_db.vendorPayments).insert(
-            VendorPaymentsCompanion.insert(
-              supplierId: partyId,
-              amount: amount,
-              paymentMethod: drift.Value(paymentMethod),
-              notes: drift.Value('سند صرف تسديد دين$refLabel$extraNote'),
-              createdAt: drift.Value(now),
+    await _db.transaction(() async {
+      for (int idx = 0; idx < slices.length; idx++) {
+        final slice = slices[idx];
+        final sliceTime = now.add(Duration(milliseconds: idx * 10));
+        final sliceMethod = slice.isOwnerFunding
+            ? 'تمويل المدير'
+            : (slice.isCash ? 'نقدي' : 'محفظة');
+
+        if (partyType == 'supplier') {
+          final payId = await _db.into(_db.vendorPayments).insert(
+                VendorPaymentsCompanion.insert(
+                  supplierId: partyId,
+                  amount: slice.amount,
+                  paymentMethod: drift.Value(sliceMethod),
+                  walletId: drift.Value(slice.isWallet ? slice.walletId : null),
+                  notes: drift.Value('سند صرف تسديد دين$refLabel$extraNote'),
+                  recordedBy: drift.Value(userId),
+                  createdAt: drift.Value(sliceTime),
+                ),
+              );
+          if (firstPayId == 0) firstPayId = payId;
+          final vNo = 'PAY-SUP-$payId';
+          createdVoucherNos.add(vNo);
+
+          await (_db.update(_db.vendorPayments)..where((v) => v.id.equals(payId))).write(
+            VendorPaymentsCompanion(
+              notes: drift.Value(
+                'سند صرف #$vNo (${slice.displayLabel})$refLabel$splitTag$extraNote',
+              ),
             ),
           );
-      voucherNo = 'PAY-SUP-$payId';
 
-      // تحديث وصف السند ليتضمن رقم السند الرسمي
-      await (_db.update(_db.vendorPayments)..where((v) => v.id.equals(payId))).write(
-        VendorPaymentsCompanion(
-          notes: drift.Value('سند صرف #$voucherNo$refLabel$extraNote'),
-        ),
-      );
+          // قيد الأستاذ العام المتوازن لكل شريحة (مدين 2101 ذمم الموردين / دائن 1101 صندوق أو 1104 محفظة أو 3101 جاري المالك)
+          try {
+            await _glRepo.seedDefaultAccountsIfEmpty();
+            final apAccId = await _glRepo.getAccountIdByCode('2101');
+            final creditCode = slice.isOwnerFunding
+                ? '3101'
+                : (slice.isWallet ? '1104' : '1101');
+            var creditAccId = await _glRepo.getAccountIdByCode(creditCode);
+            if (creditAccId == null && creditCode == '1104') {
+              try {
+                creditAccId = await _glRepo.addAccount(
+                  code: '1104',
+                  name: 'البنك والمحافظ الإلكترونية',
+                  type: 'Asset',
+                );
+              } catch (_) {}
+            } else if (creditAccId == null && creditCode == '3101') {
+              try {
+                creditAccId = await _glRepo.addAccount(
+                  code: '3101',
+                  name: 'جاري المالك / تمويل المدير',
+                  type: 'Equity',
+                );
+              } catch (_) {}
+            }
+            creditAccId ??= await _glRepo.getAccountIdByCode('1101');
+            if (apAccId != null && creditAccId != null) {
+              await _glRepo.postJournalEntry(
+                referenceNumber: vNo,
+                date: sliceTime,
+                description: 'سند صرف #$vNo للمورد $partyName عبر ${slice.displayLabel}$refLabel',
+                source: 'VendorPayment',
+                sourceId: payId,
+                createdBy: userId,
+                lines: [
+                  JournalEntryLineEntity(
+                    id: 0,
+                    journalEntryId: 0,
+                    accountId: apAccId,
+                    accountName: 'ذمم الموردين',
+                    debit: slice.amount,
+                    credit: 0,
+                    description: 'تخفيض دين المورد $partyName',
+                  ),
+                  JournalEntryLineEntity(
+                    id: 0,
+                    journalEntryId: 0,
+                    accountId: creditAccId,
+                    accountName: slice.displayLabel,
+                    debit: 0,
+                    credit: slice.amount,
+                    description: 'صرف عبر ${slice.displayLabel}',
+                  ),
+                ],
+              );
+            }
+          } catch (_) {}
+        } else {
+          final payId = await _db.into(_db.customerPayments).insert(
+                CustomerPaymentsCompanion.insert(
+                  customerId: partyId,
+                  amount: slice.amount,
+                  paymentMethod: drift.Value(sliceMethod),
+                  walletId: drift.Value(slice.isWallet ? slice.walletId : null),
+                  notes: drift.Value('سند قبض تسديد دين$refLabel$extraNote'),
+                  recordedBy: drift.Value(userId),
+                  createdAt: drift.Value(sliceTime),
+                ),
+              );
+          if (firstPayId == 0) firstPayId = payId;
+          final vNo = 'REC-CUS-$payId';
+          createdVoucherNos.add(vNo);
 
-      // قيد الأستاذ العام المتوازن (مدين ذمم الموردين 2101 / دائن الصندوق 1101 أو المحفظة 1104 أو جاري المالك 3101)
-      try {
-        await _glRepo.seedDefaultAccountsIfEmpty();
-        final apAccId = await _glRepo.getAccountIdByCode('2101');
-        final creditCode = paymentMethod == 'تمويل المدير'
-            ? '3101'
-            : (paymentMethod == 'محفظة' ? '1104' : '1101');
-        final creditAccId = await _glRepo.getAccountIdByCode(creditCode) ??
-            await _glRepo.getAccountIdByCode('1101');
-        if (apAccId != null && creditAccId != null) {
-          await _glRepo.postJournalEntry(
-            referenceNumber: voucherNo,
-            date: now,
-            description: 'سند صرف #$voucherNo للمورد $partyName$refLabel',
-            source: 'VendorPayment',
-            sourceId: payId,
-            createdBy: userId,
-            lines: [
-              JournalEntryLineEntity(
-                id: 0, journalEntryId: 0, accountId: apAccId, accountName: 'ذمم الموردين',
-                debit: amount, credit: 0, description: 'تخفيض دين المورد $partyName',
+          await (_db.update(_db.customerPayments)..where((c) => c.id.equals(payId))).write(
+            CustomerPaymentsCompanion(
+              notes: drift.Value(
+                'سند قبض #$vNo (${slice.displayLabel})$refLabel$splitTag$extraNote',
               ),
-              JournalEntryLineEntity(
-                id: 0, journalEntryId: 0, accountId: creditAccId, accountName: paymentMethod,
-                debit: 0, credit: amount, description: 'صرف عبر $paymentMethod',
-              ),
-            ],
-          );
-        }
-      } catch (_) {}
-    } else {
-      payId = await _db.into(_db.customerPayments).insert(
-            CustomerPaymentsCompanion.insert(
-              customerId: partyId,
-              amount: amount,
-              paymentMethod: drift.Value(paymentMethod),
-              notes: drift.Value('سند قبض تسديد دين$refLabel$extraNote'),
-              createdAt: drift.Value(now),
             ),
           );
-      voucherNo = 'REC-CUS-$payId';
 
-      await (_db.update(_db.customerPayments)..where((c) => c.id.equals(payId))).write(
-        CustomerPaymentsCompanion(
-          notes: drift.Value('سند قبض #$voucherNo$refLabel$extraNote'),
-        ),
-      );
-
-      try {
-        await _glRepo.seedDefaultAccountsIfEmpty();
-        final arAccId = await _glRepo.getAccountIdByCode('1103');
-        final debitCode = paymentMethod == 'محفظة' ? '1104' : '1101';
-        final debitAccId = await _glRepo.getAccountIdByCode(debitCode) ??
-            await _glRepo.getAccountIdByCode('1101');
-        if (arAccId != null && debitAccId != null) {
-          await _glRepo.postJournalEntry(
-            referenceNumber: voucherNo,
-            date: now,
-            description: 'سند قبض #$voucherNo من العميل $partyName$refLabel',
-            source: 'CustomerPayment',
-            sourceId: payId,
-            createdBy: userId,
-            lines: [
-              JournalEntryLineEntity(
-                id: 0, journalEntryId: 0, accountId: debitAccId, accountName: paymentMethod,
-                debit: amount, credit: 0, description: 'تحصيل $paymentMethod',
-              ),
-              JournalEntryLineEntity(
-                id: 0, journalEntryId: 0, accountId: arAccId, accountName: 'ذمم العملاء',
-                debit: 0, credit: amount, description: 'تخفيض دين العميل $partyName',
-              ),
-            ],
-          );
+          try {
+            await _glRepo.seedDefaultAccountsIfEmpty();
+            final arAccId = await _glRepo.getAccountIdByCode('1103');
+            final debitCode = slice.isWallet ? '1104' : '1101';
+            var debitAccId = await _glRepo.getAccountIdByCode(debitCode);
+            if (debitAccId == null && debitCode == '1104') {
+              try {
+                debitAccId = await _glRepo.addAccount(
+                  code: '1104',
+                  name: 'البنك والمحافظ الإلكترونية',
+                  type: 'Asset',
+                );
+              } catch (_) {}
+            }
+            debitAccId ??= await _glRepo.getAccountIdByCode('1101');
+            if (arAccId != null && debitAccId != null) {
+              await _glRepo.postJournalEntry(
+                referenceNumber: vNo,
+                date: sliceTime,
+                description: 'سند قبض #$vNo من العميل $partyName عبر ${slice.displayLabel}$refLabel',
+                source: 'CustomerPayment',
+                sourceId: payId,
+                createdBy: userId,
+                lines: [
+                  JournalEntryLineEntity(
+                    id: 0,
+                    journalEntryId: 0,
+                    accountId: debitAccId,
+                    accountName: slice.displayLabel,
+                    debit: slice.amount,
+                    credit: 0,
+                    description: 'تحصيل عبر ${slice.displayLabel}',
+                  ),
+                  JournalEntryLineEntity(
+                    id: 0,
+                    journalEntryId: 0,
+                    accountId: arAccId,
+                    accountName: 'ذمم العملاء',
+                    debit: 0,
+                    credit: slice.amount,
+                    description: 'تخفيض دين العميل $partyName',
+                  ),
+                ],
+              );
+            }
+          } catch (_) {}
         }
-      } catch (_) {}
-    }
+      }
+    });
 
+    final voucherNo = createdVoucherNos.join(' + ');
+    final methodSummary = slices.map((s) => s.displayLabel).join(' + ');
     final afterLines = await getFullPartyStatement(partyType: partyType, partyId: partyId);
-    final newBalance = afterLines.isNotEmpty ? afterLines.last.runningBalance : (previousBalance - amount);
+    final newBalance = afterLines.isNotEmpty
+        ? afterLines.last.runningBalance
+        : double.parse((previousBalance - totalAmount).toStringAsFixed(2));
 
-    CloudSyncService.scheduleSync(reason: 'debt_settlement_$voucherNo');
-    AppRefreshBus.notify('debt_settlement_$voucherNo');
+    CloudSyncService.scheduleSync(reason: 'debt_settlement_$firstPayId');
+    AppRefreshBus.notify('debt_settlement_$firstPayId');
 
     return DebtSettlementReceipt(
-      paymentId: payId,
+      paymentId: firstPayId,
       voucherNumber: voucherNo,
       partyType: partyType,
       partyId: partyId,
       partyName: partyName,
-      paidAmount: amount,
+      paidAmount: totalAmount,
       previousBalance: previousBalance,
       newRemainingBalance: newBalance,
-      paymentMethod: paymentMethod,
+      paymentMethod: methodSummary,
       date: now,
-      notes: 'سند ${partyType == 'supplier' ? 'صرف' : 'قبض'} #$voucherNo$refLabel$extraNote',
+      notes: 'سند ${partyType == 'supplier' ? 'صرف' : 'قبض'} #$voucherNo$refLabel$splitTag$extraNote',
     );
   }
 

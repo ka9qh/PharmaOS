@@ -53,12 +53,14 @@ class SuppliersRepositoryImpl implements SuppliersRepository {
     required int supplierId,
     required double amount,
     required String paymentMethod,
+    int? walletId,
     String? notes,
   }) {
     return dataSource.recordVendorPayment(
       supplierId: supplierId,
       amount: amount,
       paymentMethod: paymentMethod,
+      walletId: walletId,
       notes: notes,
     );
   }

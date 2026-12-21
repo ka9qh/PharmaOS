@@ -281,32 +281,53 @@ class _CustomerDetailsScreenState extends ConsumerState<CustomerDetailsScreen> {
                       }
                     },
                   ),
-                  FilledButton.icon(
-                    style: FilledButton.styleFrom(backgroundColor: const Color(0xFF059669)),
-                    icon: const Icon(Icons.price_check_rounded, size: 18),
-                    label: const Text('+ قبض دفعة (سند قبض)'),
-                    onPressed: () async {
-                      final receipt = await showSettlePartyDebtDialog(
-                        context,
-                        partyType: 'customer',
-                        partyId: acc.partyId,
-                        partyName: acc.partyName,
-                        currentBalance: acc.netBaseBalance,
-                        userId: currentUserId,
-                      );
-                      if (receipt != null && mounted) {
-                        _loadUnifiedAccount();
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          SnackBar(
-                            content: Text(
-                              'تم اعتماد سند القبض #${receipt.voucherNumber} بمبلغ ${_fmt.format(receipt.paidAmount)} ر.ي • المتبقي: ${_fmt.format(receipt.newRemainingBalance)} ر.ي ✓',
-                            ),
-                            backgroundColor: const Color(0xFF059669),
-                          ),
+                  if (acc.netBaseBalance > 0.01)
+                    FilledButton.icon(
+                      style: FilledButton.styleFrom(backgroundColor: const Color(0xFF059669)),
+                      icon: const Icon(Icons.price_check_rounded, size: 18),
+                      label: const Text('+ قبض دفعة (سند قبض)'),
+                      onPressed: () async {
+                        final receipt = await showSettlePartyDebtDialog(
+                          context,
+                          partyType: 'customer',
+                          partyId: acc.partyId,
+                          partyName: acc.partyName,
+                          currentBalance: acc.netBaseBalance,
+                          userId: currentUserId,
                         );
-                      }
-                    },
-                  ),
+                        if (receipt != null && mounted) {
+                          _loadUnifiedAccount();
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(
+                              content: Text(
+                                'تم اعتماد سند القبض #${receipt.voucherNumber} بمبلغ ${_fmt.format(receipt.paidAmount)} ر.ي • المتبقي: ${_fmt.format(receipt.newRemainingBalance)} ر.ي ✓',
+                              ),
+                              backgroundColor: const Color(0xFF059669),
+                            ),
+                          );
+                        }
+                      },
+                    )
+                  else
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFECFDF5),
+                        borderRadius: BorderRadius.circular(20),
+                        border: Border.all(color: const Color(0xFF6EE7B7)),
+                      ),
+                      child: const Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(Icons.verified_rounded, size: 17, color: Color(0xFF059669)),
+                          SizedBox(width: 6),
+                          Text(
+                            'حساب العميل مسدّد بالكامل ✓',
+                            style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12.5, color: Color(0xFF047857)),
+                          ),
+                        ],
+                      ),
+                    ),
                   OutlinedButton.icon(
                     style: OutlinedButton.styleFrom(
                       foregroundColor: const Color(0xFF15803D),

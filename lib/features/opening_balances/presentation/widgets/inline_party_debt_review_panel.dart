@@ -250,32 +250,40 @@ class _InlinePartyDebtReviewPanelState
               Row(
                 mainAxisAlignment: MainAxisAlignment.end,
                 children: [
-                  FilledButton.icon(
-                    style: FilledButton.styleFrom(
-                      backgroundColor: const Color(0xFF059669),
-                      visualDensity: VisualDensity.compact,
+                  if (_account!.netBaseBalance > 0.01)
+                    FilledButton.icon(
+                      style: FilledButton.styleFrom(
+                        backgroundColor: const Color(0xFF059669),
+                        visualDensity: VisualDensity.compact,
+                      ),
+                      icon: const Icon(Icons.payments_rounded, size: 16),
+                      label: Text(isSup
+                          ? 'تسديد دفعة الآن وخصمها فوراً'
+                          : 'تحصيل دفعة الآن وخصمها فوراً'),
+                      onPressed: () async {
+                        final receipt = await showSettlePartyDebtDialog(
+                          context,
+                          partyType: widget.partyType,
+                          partyId: widget.partyId,
+                          partyName: widget.partyName,
+                          currentBalance: _account!.netBaseBalance,
+                          userId: widget.userId,
+                        );
+                        if (receipt != null && mounted) {
+                          await _load();
+                          widget.onSettled?.call();
+                        }
+                      },
+                    )
+                  else
+                    const Chip(
+                      avatar: Icon(Icons.verified_rounded, size: 16, color: Color(0xFF059669)),
+                      backgroundColor: Color(0xFFECFDF5),
+                      label: Text(
+                        'الحساب مسدّد بالكامل ✓',
+                        style: TextStyle(color: Color(0xFF065F46), fontWeight: FontWeight.bold, fontSize: 12),
+                      ),
                     ),
-                    icon: const Icon(Icons.payments_rounded, size: 16),
-                    label: Text(isSup
-                        ? 'تسديد دفعة الآن وخصمها فوراً'
-                        : 'تحصيل دفعة الآن وخصمها فوراً'),
-                    onPressed: () async {
-                      final receipt = await showSettlePartyDebtDialog(
-                        context,
-                        partyType: widget.partyType,
-                        partyId: widget.partyId,
-                        partyName: widget.partyName,
-                        currentBalance: _account!.netBaseBalance > 0
-                            ? _account!.netBaseBalance
-                            : 0,
-                        userId: widget.userId,
-                      );
-                      if (receipt != null && mounted) {
-                        await _load();
-                        widget.onSettled?.call();
-                      }
-                    },
-                  ),
                 ],
               ),
             ],

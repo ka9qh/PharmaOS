@@ -16,6 +16,7 @@ import '../../../../core/services/shift_manager_service.dart';
 import '../../../../core/widgets/original_document_viewer_dialog.dart';
 import '../../../../core/widgets/section_help_button.dart';
 import '../widgets/inline_party_debt_review_panel.dart';
+import '../widgets/party_quick_action_dialogs.dart';
 import '../../../ai_scanner/data/ai_document_scanner_service.dart';
 import '../../../ai_scanner/presentation/screens/ai_document_review_screen.dart';
 import '../../../auth/presentation/providers/auth_provider.dart';
@@ -803,7 +804,7 @@ class _LegacyBalancesScreenState extends ConsumerState<LegacyBalancesScreen> wit
     );
   }
 
-  /// تسديد دفعة لمورد أو من عميل مع حماية رصيد الدرج وإصدار فاتورة/سند تسديد متزامن
+  /// تسديد دفعة لمورد أو تحصيل دفعة من عميل عبر نافذة أونكس الموحّدة (التحقق من الدرج + المحافظ المتعددة + تمويل المدير + منع التجاوز)
   Future<void> _openSettleDebtDialog({
     required String partyType,
     required int partyId,
@@ -811,138 +812,22 @@ class _LegacyBalancesScreenState extends ConsumerState<LegacyBalancesScreen> wit
     required double currentBalance,
     String? referenceInvoiceNo,
   }) async {
-    final isSup = partyType == 'supplier';
-    final drawerCash = await ShiftManagerService.calculateSystemDrawerBalance();
-    if (!mounted) return;
-
-    final amtCtrl = TextEditingController(text: currentBalance > 0 ? currentBalance.toStringAsFixed(0) : '');
-    final noteCtrl = TextEditingController(
-      text: referenceInvoiceNo != null && referenceInvoiceNo.isNotEmpty
-          ? 'تسديد عن الفاتورة/الدين #$referenceInvoiceNo'
-          : 'تسديد دفعة من كشف الحساب',
+    final userId = ref.read(authNotifierProvider).user?.id ?? 1;
+    final receipt = await showSettlePartyDebtDialog(
+      context,
+      partyType: partyType,
+      partyId: partyId,
+      partyName: partyName,
+      currentBalance: currentBalance,
+      initialRef: referenceInvoiceNo,
+      userId: userId,
     );
-    String payMethod = (isSup && drawerCash < 1) ? 'تمويل المدير' : 'نقدي';
-
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setD) {
-          final entered = double.tryParse(amtCtrl.text.trim()) ?? 0.0;
-          final exceedsDrawer = isSup && payMethod == 'نقدي' && entered > drawerCash + 0.01;
-          return Directionality(
-            textDirection: TextDirection.rtl,
-            child: AlertDialog(
-              title: Text(isSup ? 'تسديد دفعة للمورد — $partyName' : 'تحصيل دفعة من العميل — $partyName'),
-              content: SizedBox(
-                width: 480,
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Container(
-                      padding: const EdgeInsets.all(10),
-                      decoration: BoxDecoration(
-                        color: const Color(0xFFF1F5F9),
-                        borderRadius: BorderRadius.circular(10),
-                      ),
-                      child: Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                        children: [
-                          Text('الرصيد المتبقي حالياً: ${_fmt.format(currentBalance)} ر.ي', style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.deepOrange)),
-                          Text('رصيد الدرج: ${_fmt.format(drawerCash)} ر.ي', style: const TextStyle(fontWeight: FontWeight.bold, color: Color(0xFF0284C7), fontSize: 12)),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(height: 12),
-                    TextField(
-                      controller: amtCtrl,
-                      keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                      onChanged: (_) => setD(() {}),
-                      decoration: const InputDecoration(
-                        labelText: 'المبلغ المراد تسديده الآن (ر.ي) *',
-                        border: OutlineInputBorder(),
-                      ),
-                    ),
-                    const SizedBox(height: 10),
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 6,
-                      children: [
-                        ChoiceChip(
-                          label: const Text('نقدي (من/إلى الدرج)'),
-                          selected: payMethod == 'نقدي',
-                          onSelected: (_) => setD(() => payMethod = 'نقدي'),
-                        ),
-                        ChoiceChip(
-                          label: const Text('محفظة / تحويل بنكي'),
-                          selected: payMethod == 'محفظة',
-                          onSelected: (_) => setD(() => payMethod = 'محفظة'),
-                        ),
-                        if (isSup)
-                          ChoiceChip(
-                            label: const Text('تمويل خارجي (من المدير)'),
-                            selected: payMethod == 'تمويل المدير',
-                            onSelected: (_) => setD(() => payMethod = 'تمويل المدير'),
-                          ),
-                      ],
-                    ),
-                    if (exceedsDrawer) ...[
-                      const SizedBox(height: 8),
-                      Container(
-                        padding: const EdgeInsets.all(8),
-                        decoration: BoxDecoration(
-                          color: Colors.orange.shade50,
-                          borderRadius: BorderRadius.circular(8),
-                          border: Border.all(color: Colors.orange.shade300),
-                        ),
-                        child: Text(
-                          '⚠️ المبلغ المطلوب (${_fmt.format(entered)} ر.ي) أعلى من النقد المتاح بالدرج (${_fmt.format(drawerCash)} ر.ي). يمكنك اختيار «تمويل خارجي (من المدير)» أو «محفظة / تحويل بنكي» أو تقليل المبلغ.',
-                          style: const TextStyle(fontSize: 11.5, color: Colors.deepOrange, fontWeight: FontWeight.w600),
-                        ),
-                      ),
-                    ],
-                    const SizedBox(height: 10),
-                    TextField(
-                      controller: noteCtrl,
-                      decoration: const InputDecoration(labelText: 'البيان / رقم السند اليدوي', border: OutlineInputBorder()),
-                    ),
-                  ],
-                ),
-              ),
-              actions: [
-                TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('إلغاء')),
-                FilledButton.icon(
-                  style: FilledButton.styleFrom(backgroundColor: const Color(0xFF059669)),
-                  icon: const Icon(Icons.check_circle_outline),
-                  label: const Text('اعتماد التسديد وإصدار السند'),
-                  onPressed: (entered <= 0 || exceedsDrawer) ? null : () => Navigator.pop(ctx, true),
-                ),
-              ],
-            ),
-          );
-        },
-      ),
-    );
-
-    final amount = double.tryParse(amtCtrl.text.trim()) ?? 0.0;
-    if (ok == true && amount > 0) {
-      final receipt = await sl<OpeningBalancesRepository>().settlePartyDebt(
-        partyType: partyType,
-        partyId: partyId,
-        partyName: partyName,
-        amount: amount,
-        paymentMethod: payMethod,
-        referenceInvoiceNo: referenceInvoiceNo,
-        notes: noteCtrl.text.trim(),
-      );
+    if (receipt != null && mounted) {
       await _loadAll();
       if (mounted) {
         await _showSettlementReceiptDialog(receipt);
       }
     }
-
-    amtCtrl.dispose();
-    noteCtrl.dispose();
   }
 
   /// نافذة كشف الحساب والتفاصيل الكاملة لمورد أو عميل محدد (تجمع كل الحركات والسندات والصور مع زر تسديد فوري)
@@ -1400,17 +1285,24 @@ class _LegacyBalancesScreenState extends ConsumerState<LegacyBalancesScreen> wit
                       label: const Text('كشف الحساب والتفاصيل الكاملة'),
                       onPressed: () => _openFullPartyStatementDialog(s),
                     ),
-                    FilledButton.icon(
-                      style: FilledButton.styleFrom(backgroundColor: const Color(0xFF059669)),
-                      icon: const Icon(Icons.payments_rounded, size: 18),
-                      label: Text(isCustomer ? 'تحصيل دفعة (سند قبض)' : 'تسديد دفعة (إصدار فاتورة/سند تسديد)'),
-                      onPressed: () => _openSettleDebtDialog(
-                        partyType: s.partyType,
-                        partyId: s.partyId,
-                        partyName: s.partyName,
-                        currentBalance: s.remainingBalance > 0 ? s.remainingBalance : 0,
+                    if (s.remainingBalance > 0.01)
+                      FilledButton.icon(
+                        style: FilledButton.styleFrom(backgroundColor: const Color(0xFF059669)),
+                        icon: const Icon(Icons.payments_rounded, size: 18),
+                        label: Text(isCustomer ? 'تحصيل دفعة (سند قبض)' : 'تسديد دفعة (إصدار فاتورة/سند تسديد)'),
+                        onPressed: () => _openSettleDebtDialog(
+                          partyType: s.partyType,
+                          partyId: s.partyId,
+                          partyName: s.partyName,
+                          currentBalance: s.remainingBalance,
+                        ),
+                      )
+                    else
+                      Chip(
+                        avatar: const Icon(Icons.verified_rounded, size: 16, color: Color(0xFF059669)),
+                        backgroundColor: const Color(0xFFECFDF5),
+                        label: const Text('مسدّد بالكامل ✓', style: TextStyle(color: Color(0xFF065F46), fontWeight: FontWeight.bold, fontSize: 12)),
                       ),
-                    ),
                     if (s.latestAttachmentPath != null && s.latestAttachmentPath!.isNotEmpty)
                       OriginalDocumentThumbnailBadge(
                         imagePath: s.latestAttachmentPath,
@@ -1511,16 +1403,35 @@ class _LegacyBalancesScreenState extends ConsumerState<LegacyBalancesScreen> wit
                     partyName: item.partyName,
                   ),
                 ),
-                IconButton(
-                  tooltip: 'تسديد دفعة عن هذا الدين',
-                  icon: const Icon(Icons.payments_outlined, color: Color(0xFF059669)),
-                  onPressed: () => _openSettleDebtDialog(
-                    partyType: item.partyType,
-                    partyId: item.partyId,
-                    partyName: item.partyName,
-                    currentBalance: item.baseAmount,
-                    referenceInvoiceNo: item.invoiceNumber,
-                  ),
+                Builder(
+                  builder: (_) {
+                    final list = isCustomer ? _customerSummaries : _supplierSummaries;
+                    final summary = list.where((e) => e.partyId == item.partyId).firstOrNull;
+                    final remaining = summary?.remainingBalance ?? 0.0;
+                    final isOffsetRow = (!isCustomer && item.direction == 'debit_receivable') ||
+                        (isCustomer && item.direction == 'credit_payable');
+                    if (remaining <= 0.01 || isOffsetRow) {
+                      return Tooltip(
+                        message: remaining <= 0.01 ? 'الحساب مسدّد بالكامل ✓' : 'دفعة / خصم مسجّل بالكشف',
+                        child: Icon(
+                          remaining <= 0.01 ? Icons.verified_rounded : Icons.info_outline_rounded,
+                          color: remaining <= 0.01 ? const Color(0xFF059669) : Colors.blueGrey,
+                          size: 20,
+                        ),
+                      );
+                    }
+                    return IconButton(
+                      tooltip: 'تسديد دفعة (المتبقي: ${_fmt.format(remaining)} ر.ي)',
+                      icon: const Icon(Icons.payments_outlined, color: Color(0xFF059669)),
+                      onPressed: () => _openSettleDebtDialog(
+                        partyType: item.partyType,
+                        partyId: item.partyId,
+                        partyName: item.partyName,
+                        currentBalance: remaining,
+                        referenceInvoiceNo: item.invoiceNumber,
+                      ),
+                    );
+                  },
                 ),
                 if (ref.watch(authNotifierProvider).user != null &&
                     RoleGuard.isAdminRole(ref.watch(authNotifierProvider).user!.role) &&

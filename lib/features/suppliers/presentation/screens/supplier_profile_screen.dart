@@ -322,32 +322,53 @@ class SupplierProfileScreen extends ConsumerWidget {
                   ref.read(supplierProfileProvider(supplier.id).notifier).loadProfileData(supplier.id);
                 },
               ),
-              FilledButton.icon(
-                style: FilledButton.styleFrom(backgroundColor: const Color(0xFF059669)),
-                icon: const Icon(Icons.payments_rounded, size: 18),
-                label: const Text('+ تسديد دفعة'),
-                onPressed: () async {
-                  final receipt = await showSettlePartyDebtDialog(
-                    context,
-                    partyType: 'supplier',
-                    partyId: supplier.id,
-                    partyName: supplier.name,
-                    currentBalance: account.netBaseBalance,
-                    userId: currentUserId,
-                  );
-                  if (receipt != null && context.mounted) {
-                    ref.read(supplierProfileProvider(supplier.id).notifier).loadProfileData(supplier.id);
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      SnackBar(
-                        content: Text(
-                          'تم اعتماد سند الصرف #${receipt.voucherNumber} بمبلغ ${fmt.format(receipt.paidAmount)} ر.ي • الرصيد المتبقي: ${fmt.format(receipt.newRemainingBalance)} ر.ي ✓',
-                        ),
-                        backgroundColor: const Color(0xFF059669),
-                      ),
+              if (account.netBaseBalance > 0.01)
+                FilledButton.icon(
+                  style: FilledButton.styleFrom(backgroundColor: const Color(0xFF059669)),
+                  icon: const Icon(Icons.payments_rounded, size: 18),
+                  label: const Text('+ تسديد دفعة'),
+                  onPressed: () async {
+                    final receipt = await showSettlePartyDebtDialog(
+                      context,
+                      partyType: 'supplier',
+                      partyId: supplier.id,
+                      partyName: supplier.name,
+                      currentBalance: account.netBaseBalance,
+                      userId: currentUserId,
                     );
-                  }
-                },
-              ),
+                    if (receipt != null && context.mounted) {
+                      ref.read(supplierProfileProvider(supplier.id).notifier).loadProfileData(supplier.id);
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(
+                          content: Text(
+                            'تم اعتماد سند الصرف #${receipt.voucherNumber} بمبلغ ${fmt.format(receipt.paidAmount)} ر.ي • الرصيد المتبقي: ${fmt.format(receipt.newRemainingBalance)} ر.ي ✓',
+                          ),
+                          backgroundColor: const Color(0xFF059669),
+                        ),
+                      );
+                    }
+                  },
+                )
+              else
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFECFDF5),
+                    borderRadius: BorderRadius.circular(20),
+                    border: Border.all(color: const Color(0xFF6EE7B7)),
+                  ),
+                  child: const Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(Icons.verified_rounded, size: 17, color: Color(0xFF059669)),
+                      SizedBox(width: 6),
+                      Text(
+                        'الحساب مسدّد بالكامل ✓',
+                        style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12.5, color: Color(0xFF047857)),
+                      ),
+                    ],
+                  ),
+                ),
             ],
           ),
         ],
