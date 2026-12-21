@@ -17,6 +17,7 @@ import 'user_permissions_screen.dart';
 import '../../../auth/presentation/providers/auth_provider.dart';
 import '../../../../core/security/role_guard.dart';
 
+import '../../../../core/widgets/section_help_button.dart';
 class UsersScreen extends ConsumerWidget {
   const UsersScreen({super.key});
 
@@ -249,7 +250,8 @@ class UsersScreen extends ConsumerWidget {
     return Directionality(
       textDirection: TextDirection.rtl,
       child: Scaffold(
-        appBar: AppBar(title: const Text('المستخدمون')),
+        appBar: AppBar(
+          actions: const [SectionHelpButton(sectionKey: SectionHelpKey.users)],title: const Text('المستخدمون')),
         body: state.isLoading
             ? const Center(child: CircularProgressIndicator())
             : Column(

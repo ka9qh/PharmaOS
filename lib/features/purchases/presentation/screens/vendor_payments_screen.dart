@@ -13,6 +13,7 @@ import '../../../suppliers/presentation/screens/supplier_profile_screen.dart';
 import '../../../auth/presentation/providers/auth_provider.dart';
 import '../../../../core/services/onyx_treasury_guard.dart';
 
+import '../../../../core/widgets/section_help_button.dart';
 class VendorPaymentsScreen extends ConsumerStatefulWidget {
   final int? supplierId;
   const VendorPaymentsScreen({super.key, this.supplierId});
@@ -84,6 +85,7 @@ class _VendorPaymentsScreenState extends ConsumerState<VendorPaymentsScreen> {
         appBar: AppBar(
           title: const Text('فواتير الموردين غير المسددة'),
           actions: [
+            const SectionHelpButton(sectionKey: SectionHelpKey.vendorPayments),
             IconButton(
               icon: const Icon(Icons.refresh),
               tooltip: 'تحديث',

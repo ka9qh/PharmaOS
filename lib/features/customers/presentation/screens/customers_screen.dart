@@ -12,6 +12,7 @@ import '../../domain/entities/customers_entity.dart';
 import 'customer_details_screen.dart';
 import '../../../prescriptions/presentation/providers/prescriptions_provider.dart';
 
+import '../../../../core/widgets/section_help_button.dart';
 class CustomersScreen extends ConsumerStatefulWidget {
   const CustomersScreen({super.key});
 
@@ -380,6 +381,7 @@ class _CustomersScreenState extends ConsumerState<CustomersScreen>
             ],
           ),
           actions: [
+            const SectionHelpButton(sectionKey: SectionHelpKey.customers),
             IconButton(
               icon: const Icon(Icons.refresh),
               tooltip: 'تحديث البيانات',

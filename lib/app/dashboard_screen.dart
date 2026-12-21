@@ -15,6 +15,7 @@ import '../features/stock_alerts/presentation/providers/stock_alerts_provider.da
 import '../features/notifications/presentation/providers/notifications_provider.dart';
 import '../features/audit_logs/presentation/providers/audit_logs_provider.dart';
 import '../core/widgets/owner_floating_notification.dart';
+import '../core/widgets/section_help_button.dart';
 import '../core/models/app_update_info.dart';
 import '../core/services/update_service.dart';
 import '../features/chat/presentation/screens/desktop_live_chat_screen.dart';
@@ -107,6 +108,7 @@ class DashboardScreen extends ConsumerWidget {
             ],
           ),
           actions: [
+            const SectionHelpButton(sectionKey: SectionHelpKey.dashboard),
             ValueListenableBuilder<AppUpdateInfo?>(
               valueListenable: UpdateService.availableUpdateNotifier,
               builder: (context, update, _) {

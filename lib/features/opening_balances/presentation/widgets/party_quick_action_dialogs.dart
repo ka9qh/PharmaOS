@@ -359,6 +359,7 @@ Future<DebtSettlementReceipt?> showSettlePartyDebtDialog(
   required int partyId,
   required String partyName,
   required double currentBalance,
+  String? initialRef,
   int userId = 1,
 }) async {
   final isSupplier = partyType == 'supplier';
@@ -366,7 +367,7 @@ Future<DebtSettlementReceipt?> showSettlePartyDebtDialog(
   final amountCtrl = TextEditingController(
     text: currentBalance > 0 ? currentBalance.toStringAsFixed(0) : '',
   );
-  final refCtrl = TextEditingController();
+  final refCtrl = TextEditingController(text: initialRef ?? '');
   final notesCtrl = TextEditingController();
   String paymentMethod = 'نقدي';
   bool saving = false;

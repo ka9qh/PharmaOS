@@ -13,6 +13,7 @@ import '../../../auth/presentation/providers/auth_provider.dart';
 import '../../../../core/utils/unit_converter.dart';
 import '../../../../core/widgets/multi_unit_quantity_widget.dart';
 
+import '../../../../core/widgets/section_help_button.dart';
 class _AggregatedReconcileItem {
   final StockSummary base;
   final int totalSystemPills;
@@ -303,6 +304,7 @@ class _InventoryReconciliationScreenState
             ],
           ),
           actions: [
+            const SectionHelpButton(sectionKey: SectionHelpKey.inventoryReconciliation),
             IconButton(
               icon: const Icon(Icons.refresh),
               tooltip: 'تحديث المخزون',

@@ -249,6 +249,7 @@ class PurchasesDataSourceImpl implements PurchasesDataSource {
       paymentId = await _db.into(_db.vendorPayments).insert(
             VendorPaymentsCompanion.insert(
               supplierId: purchase.supplierId,
+              purchaseId: Value(purchaseId),
               amount: effectiveAmount,
               paymentMethod: Value(paymentMethod),
               walletId: Value(walletId),

@@ -527,7 +527,14 @@ class OpeningBalancesRepository {
         }
       } catch (_) {}
 
-      var remainingVp = payments.fold<double>(0.0, (s, v) => s + v.amount);
+      // خريطة دقيقة للدفعات المربوطة بفاتورة شراء محددة (عبر purchaseId) منعاً لضياع السداد الفوري أو ازدواجية الحساب
+      final linkedVpByPurchase = <int, double>{};
+      for (final v in payments) {
+        if (v.purchaseId != null) {
+          linkedVpByPurchase[v.purchaseId!] = (linkedVpByPurchase[v.purchaseId!] ?? 0.0) + v.amount;
+        }
+      }
+
       final sortedP = List<PurchaseRow>.of(purchases)..sort((a, b) => a.createdAt.compareTo(b.createdAt));
 
       for (final p in sortedP) {
@@ -552,12 +559,8 @@ class OpeningBalancesRepository {
           recordId: p.id,
         ));
         if (p.paidAmount > 0) {
-          final vpAfter = payments
-              .where((v) => !v.createdAt.isBefore(p.createdAt))
-              .fold<double>(0.0, (s, v) => s + v.amount);
-          final absorbed = (remainingVp < vpAfter ? remainingVp : vpAfter).clamp(0.0, p.paidAmount);
-          final upfront = p.paidAmount - absorbed;
-          remainingVp -= absorbed;
+          final linkedForThisPurchase = linkedVpByPurchase[p.id] ?? 0.0;
+          final upfront = (p.paidAmount - linkedForThisPurchase).clamp(0.0, p.totalAmount);
           if (upfront > 0.01) {
             raw.add((
               sortAt: p.createdAt.add(const Duration(seconds: 1)),

@@ -21,6 +21,7 @@ import '../../../suppliers/domain/entities/suppliers_entity.dart';
 import '../../../suppliers/domain/repositories/suppliers_repository.dart';
 import '../../data/supplier_returns_repository.dart';
 
+import '../../../../core/widgets/section_help_button.dart';
 class SupplierReturnsScreen extends ConsumerStatefulWidget {
   final int? initialSupplierId;
   final int? initialBatchId;
@@ -574,6 +575,7 @@ class _SupplierReturnsScreenState extends ConsumerState<SupplierReturnsScreen>
         appBar: AppBar(
           title: const Text('مرتجعات الموردين (مردود المشتريات)'),
           actions: [
+            const SectionHelpButton(sectionKey: SectionHelpKey.supplierReturns),
             IconButton(
               icon: const Icon(Icons.refresh),
               tooltip: 'تحديث',

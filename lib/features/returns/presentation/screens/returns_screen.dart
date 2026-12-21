@@ -10,6 +10,7 @@ import '../widgets/returns_widget.dart';
 import '../../domain/entities/returns_entity.dart';
 import 'return_form_screen.dart';
 
+import '../../../../core/widgets/section_help_button.dart';
 class ReturnsScreen extends ConsumerStatefulWidget {
   const ReturnsScreen({super.key});
 
@@ -78,6 +79,7 @@ class _ReturnsScreenState extends ConsumerState<ReturnsScreen>
       textDirection: TextDirection.rtl,
       child: Scaffold(
         appBar: AppBar(
+          actions: const [SectionHelpButton(sectionKey: SectionHelpKey.returns)],
           title: const Text('المرتجعات'),
           bottom: TabBar(
             controller: _tabController,

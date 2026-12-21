@@ -23,6 +23,7 @@ import '../../domain/entities/suppliers_entity.dart';
 import '../providers/supplier_profile_provider.dart';
 import 'supplier_ledger_screen.dart';
 
+import '../../../../core/widgets/section_help_button.dart';
 class SupplierProfileScreen extends ConsumerWidget {
   final SupplierEntity supplier;
 
@@ -64,6 +65,7 @@ class SupplierProfileScreen extends ConsumerWidget {
               ],
             ),
             actions: [
+            const SectionHelpButton(sectionKey: SectionHelpKey.supplierProfile),
               IconButton(
                 icon: const Icon(Icons.print_outlined),
                 tooltip: 'كشف حساب قابل للطباعة والتصدير',

@@ -26,6 +26,7 @@ import '../../../opening_balances/data/opening_balances_repository.dart';
 import '../../../suppliers/domain/entities/suppliers_entity.dart';
 import '../../../suppliers/domain/repositories/suppliers_repository.dart';
 
+import '../../../../core/widgets/section_help_button.dart';
 class ErpReportsHubScreen extends StatefulWidget {
   const ErpReportsHubScreen({super.key});
 
@@ -772,6 +773,7 @@ class _ErpReportsHubScreenState extends State<ErpReportsHubScreen> {
         appBar: AppBar(
           title: const Text('مركز التقارير المالية والمخزنية الشامل (ERP)'),
           actions: [
+            const SectionHelpButton(sectionKey: SectionHelpKey.erpReports),
             TextButton.icon(icon: const Icon(Icons.table_chart_outlined), label: const Text('تصدير Excel/CSV'), onPressed: _rows.isEmpty ? null : _exportCsv),
             TextButton.icon(icon: const Icon(Icons.print_outlined), label: const Text('طباعة A4'), onPressed: _rows.isEmpty ? null : () => _printPdf(thermal80mm: false)),
             TextButton.icon(icon: const Icon(Icons.receipt_outlined), label: const Text('طباعة 80mm'), onPressed: _rows.isEmpty ? null : () => _printPdf(thermal80mm: true)),

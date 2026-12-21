@@ -8,6 +8,7 @@ import '../../../../core/di/service_locator.dart';
 import '../../../auth/presentation/providers/auth_provider.dart';
 import '../../data/opening_balances_repository.dart';
 
+import '../../../../core/widgets/section_help_button.dart';
 class CapitalReconciliationScreen extends ConsumerStatefulWidget {
   const CapitalReconciliationScreen({super.key});
 
@@ -183,6 +184,7 @@ class _CapitalReconciliationScreenState extends ConsumerState<CapitalReconciliat
         appBar: AppBar(
           title: const Text('مطابقة الجرد والمديونية (ضمار المحل / رأس المال)'),
           actions: [
+            const SectionHelpButton(sectionKey: SectionHelpKey.capitalReconciliation),
             TextButton.icon(
               icon: const Icon(Icons.add_circle_outline),
               label: const Text('زيادة رأس مال'),

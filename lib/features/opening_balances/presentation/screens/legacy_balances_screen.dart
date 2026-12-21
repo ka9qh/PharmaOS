@@ -14,6 +14,8 @@ import '../../../../core/security/role_guard.dart';
 import '../../../../core/services/app_refresh_bus.dart';
 import '../../../../core/services/shift_manager_service.dart';
 import '../../../../core/widgets/original_document_viewer_dialog.dart';
+import '../../../../core/widgets/section_help_button.dart';
+import '../widgets/inline_party_debt_review_panel.dart';
 import '../../../ai_scanner/data/ai_document_scanner_service.dart';
 import '../../../ai_scanner/presentation/screens/ai_document_review_screen.dart';
 import '../../../auth/presentation/providers/auth_provider.dart';
@@ -1185,6 +1187,7 @@ class _LegacyBalancesScreenState extends ConsumerState<LegacyBalancesScreen> wit
             ],
           ),
           actions: [
+            const SectionHelpButton(sectionKey: SectionHelpKey.legacyBalances),
             TextButton.icon(
               icon: const Icon(Icons.account_balance_wallet_rounded, size: 18),
               label: const Text('الحسابات الموحدة للموردين'),
@@ -1416,6 +1419,13 @@ class _LegacyBalancesScreenState extends ConsumerState<LegacyBalancesScreen> wit
                         compact: true,
                       ),
                   ],
+                ),
+                InlinePartyDebtReviewPanel(
+                  partyType: s.partyType,
+                  partyId: s.partyId,
+                  partyName: s.partyName,
+                  userId: ref.read(authNotifierProvider).user?.id ?? 1,
+                  onSettled: _loadAll,
                 ),
               ],
             ),

@@ -10,6 +10,7 @@ import '../providers/expiry_alerts_provider.dart';
 import '../providers/stock_alerts_provider.dart';
 import '../widgets/stock_alerts_widget.dart';
 
+import '../../../../core/widgets/section_help_button.dart';
 class StockAlertsScreen extends ConsumerStatefulWidget {
   final int initialTabIndex; // 0 = منتهي وقريب الانتهاء | 1 = نواقص المخزون
 
@@ -94,6 +95,7 @@ class _StockAlertsScreenState extends ConsumerState<StockAlertsScreen> with Sing
         appBar: AppBar(
           title: const Text('تنبيهات انتهاء الصلاحية ونواقص المخزون'),
           actions: [
+            const SectionHelpButton(sectionKey: SectionHelpKey.stockAlerts),
             IconButton(
               tooltip: 'تحديث فوري',
               icon: const Icon(Icons.refresh),

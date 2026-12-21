@@ -31,6 +31,7 @@ import 'package:pharmaos/core/services/update_service.dart';
 import 'package:pharmaos/core/utils/product_catalog_profiles.dart';
 import 'package:pharmaos/core/utils/smart_pricing_engine.dart';
 import 'package:pharmaos/core/utils/unit_converter.dart';
+import 'package:pharmaos/core/widgets/section_help_button.dart';
 import 'package:pharmaos/features/stock_alerts/data/datasources/stock_alerts_datasource.dart';
 import 'package:pharmaos/features/stock_alerts/data/repositories/stock_alerts_repository_impl.dart';
 import 'package:pharmaos/features/stock_alerts/domain/usecases/get_expiring_batches_usecase.dart';
@@ -2112,6 +2113,131 @@ void main() {
           await realDrift.close();
         }
       }
+    });
+
+    test('19. تطابق حسابات الديون القديمة والجديدة والتسديدات بنسبة 100% (بلا ضياع أي دفعة) + اكتمال شروحات الـ 32 قسماً', () async {
+      final purchasesDs = PurchasesDataSourceImpl(db, glRepo);
+      final supsDs = SuppliersDataSourceImpl(db, glRepo);
+      // إعداد مورد ودواء لاختبار الدمج الكامل بين: دين قديم + شراء نقدي + شراء آجل + سداد فاتورة + تسديد دين قديم
+      final supId = await db.into(db.suppliers).insert(
+        SuppliersCompanion.insert(name: 'شركة الدقة المحاسبية للأدوية'),
+      );
+      final medId = await db.into(db.medicines).insert(
+        MedicinesCompanion.insert(
+          sku: 'ACC-T19-01',
+          barcode: '9988776655',
+          nameAr: 'دواء اختبار التطابق 19',
+          purchasePrice: 1000,
+          sellingPrice: 1200,
+        ),
+      );
+
+      // 1. دين قديم: 100,000 ر.ي
+      await openingRepo.addLegacyBalance(
+        partyType: 'supplier',
+        partyId: supId,
+        partyName: 'شركة الدقة المحاسبية للأدوية',
+        invoiceNumber: 'OLD-T19',
+        direction: 'credit_payable',
+        amount: 100000,
+        currencyCode: 'YER_OLD',
+        docDate: '2026-01-01',
+      );
+
+      // 2. فاتورة شراء نقدية بالكامل: 30,000 ر.ي (مدفوعة مقدماً بالكامل)
+      await purchasesDs.createPurchaseTransactional(
+        supplierId: supId,
+        supplierInvoiceRef: 'CASH-P1',
+        paidAmount: 30000,
+        items: [
+          (
+            medicineId: medId,
+            quantity: 30,
+            unitCost: 1000.0,
+            sellingPrice: 1200.0,
+            batchNumber: 'B-T19-1',
+            expiryDate: DateTime(2028, 1, 1),
+            qtyCarton: 0,
+            qtyPack: 30,
+            qtyStrip: 0,
+            qtyPill: 0,
+          ),
+        ],
+      );
+
+      // 3. فاتورة شراء آجلة: 50,000 ر.ي (مدفوع وقت الشراء 10,000 والمتبقي 40,000)
+      final p2 = await purchasesDs.createPurchaseTransactional(
+        supplierId: supId,
+        supplierInvoiceRef: 'CRED-P2',
+        paidAmount: 10000,
+        items: [
+          (
+            medicineId: medId,
+            quantity: 50,
+            unitCost: 1000.0,
+            sellingPrice: 1200.0,
+            batchNumber: 'B-T19-2',
+            expiryDate: DateTime(2028, 6, 1),
+            qtyCarton: 0,
+            qtyPack: 50,
+            qtyStrip: 0,
+            qtyPill: 0,
+          ),
+        ],
+      );
+
+      // 4. سداد لاحق على فاتورة الشراء #2 بمبلغ 15,000 ر.ي (يربط purchaseId)
+      await purchasesDs.addPaymentToPurchase(
+        purchaseId: p2.id,
+        amount: 15000,
+        paymentMethod: 'نقدي',
+      );
+
+      // 5. تسديد دين قديم بمبلغ 40,000 ر.ي (سند صرف مستقل)
+      final receipt = await openingRepo.settlePartyDebt(
+        partyType: 'supplier',
+        partyId: supId,
+        partyName: 'شركة الدقة المحاسبية للأدوية',
+        amount: 40000,
+        paymentMethod: 'نقدي',
+        referenceInvoiceNo: 'OLD-T19',
+      );
+
+      // الحساب الرياضي الحقيقي:
+      // الإجمالي علينا = 100,000 + 30,000 + 50,000 = 180,000
+      // الإجمالي المسدّد = 30,000 + 10,000 + 15,000 + 40,000 = 95,000
+      // الصافي المتبقي الحقيقي = 85,000 بالضبط في جميع الشاشات بلا أي فرق!
+      expect(receipt.newRemainingBalance, 85000.0);
+
+      final unified = await openingRepo.getUnifiedPartyAccount(
+        partyType: 'supplier',
+        partyId: supId,
+      );
+      expect(unified.legacyPrimaryTotal, 100000.0);
+      expect(unified.invoicesTotal, 80000.0);
+      expect(unified.paymentsTotal, 95000.0);
+      expect(unified.netBaseBalance, 85000.0);
+
+      final summary = (await openingRepo.getPartyDebtSummaries(partyType: 'supplier'))
+          .firstWhere((s) => s.partyId == supId);
+      expect(summary.remainingBalance, 85000.0);
+
+      final phDebt = (await supsDs.getPharmacyDebts())
+          .firstWhere((d) => d['supplierId'] == supId);
+      expect(phDebt['totalAmountOwed'], 180000.0);
+      expect(phDebt['totalAmountPaid'], 95000.0);
+      expect(phDebt['remainingDebt'], 85000.0);
+
+      // التحقق من تغطية «شرح القسم» لجميع الـ 32 قسماً بدون نقص
+      for (final key in SectionHelpKey.values) {
+        final info = SectionHelpRegistry.get(key);
+        expect(info.title.trim(), isNotEmpty);
+        expect(info.whatIsIt.trim(), isNotEmpty);
+        expect(info.whenToUse, isNotEmpty);
+        expect(info.connectedTo, isNotEmpty);
+        expect(info.benefitsAndTips, isNotEmpty);
+      }
+      print('UNIFIED_ACCOUNTING_&_HELP_OK: owed=180000 paid=95000 net=85000 (0.00 diff across 3 sources) | helpSections=${SectionHelpKey.values.length}');
     });
   });
 }

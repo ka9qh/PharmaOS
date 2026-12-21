@@ -20,6 +20,7 @@ import '../../../messaging/presentation/screens/messaging_center_screen.dart';
 import '../../../opening_balances/data/opening_balances_repository.dart';
 import '../../../opening_balances/presentation/widgets/party_quick_action_dialogs.dart';
 
+import '../../../../core/widgets/section_help_button.dart';
 class CustomerDetailsScreen extends ConsumerStatefulWidget {
   final int customerId;
   const CustomerDetailsScreen({super.key, required this.customerId});
@@ -144,6 +145,7 @@ class _CustomerDetailsScreenState extends ConsumerState<CustomerDetailsScreen> {
             ],
           ),
           actions: [
+            const SectionHelpButton(sectionKey: SectionHelpKey.customerDetails),
             IconButton(
               icon: const Icon(Icons.refresh),
               tooltip: 'تحديث البيانات',

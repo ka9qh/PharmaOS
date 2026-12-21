@@ -1,5 +1,7 @@
 import 'package:drift/drift.dart';
 import '../../../../core/database/app_database.dart';
+import '../../../../core/services/app_refresh_bus.dart';
+import '../../../../core/services/cloud_sync_service.dart';
 import '../../../accounting/domain/repositories/general_ledger_repository.dart';
 import '../../../accounting/domain/entities/accounting_entities.dart';
 
@@ -152,7 +154,7 @@ class SuppliersDataSourceImpl implements SuppliersDataSource {
             if (diff < 0) {
               debts[sid]!['totalAmountPaid'] = (debts[sid]!['totalAmountPaid'] as double) + diff.abs();
             } else if (diff > 0) {
-              debts[sid]!['totalPurchases'] = (debts[sid]!['totalPurchases'] as double) + diff;
+              debts[sid]!['totalAmountOwed'] = (debts[sid]!['totalAmountOwed'] as double) + diff;
             }
           }
         }
@@ -168,18 +170,38 @@ class SuppliersDataSourceImpl implements SuppliersDataSource {
       }
     } catch (_) {}
 
-    // 4. سندات التسديد المستقلة غير الموزعة على فواتير مشتريات
+    // 4. حساب دقيق للمدفوعات بدون تكرار أو ضياع أي دفعة (السداد الفوري عند الشراء + جميع سندات الصرف vendor_payments)
     for (final sid in debts.keys.toList()) {
       final supPurchases = purchases.where((p) => p.supplierId == sid).toList();
       final supPayments = payments.where((v) => v.supplierId == sid).toList();
-      final paidOnPurchases = supPurchases.fold<double>(0.0, (s, p) => s + p.paidAmount);
-      final vpTotal = supPayments.fold<double>(0.0, (s, v) => s + v.amount);
-      final extraVp = (vpTotal - paidOnPurchases).clamp(0.0, double.infinity);
-      if (extraVp > 0) {
-        debts[sid]!['totalAmountPaid'] = (debts[sid]!['totalAmountPaid'] as double) + extraVp;
+
+      // الدفعات المربوطة بفاتورة محددة عبر purchaseId (مضافة مسبقاً على paidAmount الخاص بتلك الفاتورة)
+      final linkedByPurchase = <int, double>{};
+      for (final v in supPayments) {
+        if (v.purchaseId != null) {
+          linkedByPurchase[v.purchaseId!] = (linkedByPurchase[v.purchaseId!] ?? 0.0) + v.amount;
+        }
       }
-      debts[sid]!['remainingDebt'] =
-          (debts[sid]!['totalAmountOwed'] as double) - (debts[sid]!['totalAmountPaid'] as double);
+
+      // استخراج الدفعات الفورية الفعلية وقت إنشاء كل فاتورة شراء بدقة
+      double totalUpfrontOnly = 0.0;
+      for (final p in supPurchases) {
+        final linked = linkedByPurchase[p.id] ?? 0.0;
+        final upfront = (p.paidAmount - linked).clamp(0.0, p.totalAmount);
+        totalUpfrontOnly += upfront;
+      }
+
+      final paidAlreadyCountedFromPurchases = supPurchases.fold<double>(0.0, (s, p) => s + p.paidAmount);
+      final vpTotal = supPayments.fold<double>(0.0, (s, v) => s + v.amount);
+      final exactTotalPaidForPurchasesAndVouchers = totalUpfrontOnly + vpTotal;
+
+      // استبدال paidAmount الخام بالمجموع الدقيق (فوري + سندات) مع الإبقاء على المرتجعات والمدين القديم كما هي
+      debts[sid]!['totalAmountPaid'] =
+          (debts[sid]!['totalAmountPaid'] as double) - paidAlreadyCountedFromPurchases + exactTotalPaidForPurchasesAndVouchers;
+      debts[sid]!['remainingDebt'] = double.parse(
+        ((debts[sid]!['totalAmountOwed'] as double) - (debts[sid]!['totalAmountPaid'] as double))
+            .toStringAsFixed(2),
+      );
     }
 
     // إرجاع الموردين الذين عليهم رصيد مستحق فعلي فقط
@@ -198,28 +220,35 @@ class SuppliersDataSourceImpl implements SuppliersDataSource {
     }
 
     final paymentId = await _db.transaction(() async {
-      final pid = await _db.into(_db.vendorPayments).insert(
-        VendorPaymentsCompanion.insert(
-          supplierId: supplierId,
-          amount: amount,
-          paymentMethod: Value(paymentMethod),
-          notes: Value(notes),
-          createdAt: Value(DateTime.now()),
-        ),
-      );
-
-      // توزيع المبلغ المسدد على فواتير الشراء غير المسددة بالكامل لهذا المورد (FIFO)
+      // توزيع المبلغ المسدد على فواتير الشراء غير المسددة بالكامل لهذا المورد (FIFO) مع ربط purchaseId بدقة منعاً لأي ازدواجية
       var remainingToAllocate = amount;
       final unpaidPurchases = await (_db.select(_db.purchases)
             ..where((p) => p.supplierId.equals(supplierId) & p.paidAmount.isSmallerThan(p.totalAmount))
             ..orderBy([(p) => OrderingTerm.asc(p.createdAt)]))
           .get();
 
+      int? firstPaymentId;
       for (final purchase in unpaidPurchases) {
-        if (remainingToAllocate <= 0) break;
+        if (remainingToAllocate <= 0.001) break;
         final unpaidBalance = purchase.totalAmount - purchase.paidAmount;
         final payForThisInvoice = remainingToAllocate < unpaidBalance ? remainingToAllocate : unpaidBalance;
-        
+
+        final pid = await _db.into(_db.vendorPayments).insert(
+          VendorPaymentsCompanion.insert(
+            supplierId: supplierId,
+            purchaseId: Value(purchase.id),
+            amount: payForThisInvoice,
+            paymentMethod: Value(paymentMethod),
+            notes: Value(
+              (notes != null && notes.trim().isNotEmpty)
+                  ? '${notes.trim()} (فاتورة #${purchase.purchaseNumber})'
+                  : 'سداد فاتورة مشتريات #${purchase.purchaseNumber}',
+            ),
+            createdAt: Value(DateTime.now()),
+          ),
+        );
+        firstPaymentId ??= pid;
+
         await (_db.update(_db.purchases)..where((p) => p.id.equals(purchase.id))).write(
           PurchasesCompanion(
             paidAmount: Value(purchase.paidAmount + payForThisInvoice),
@@ -229,7 +258,25 @@ class SuppliersDataSourceImpl implements SuppliersDataSource {
         remainingToAllocate -= payForThisInvoice;
       }
 
-      return pid;
+      // المتبقي من الدفعة (سداد دين قديم / رصيد سابق على المورد) يُسجل بسند مستقل (purchaseId = null)
+      if (remainingToAllocate > 0.001) {
+        final pid = await _db.into(_db.vendorPayments).insert(
+          VendorPaymentsCompanion.insert(
+            supplierId: supplierId,
+            amount: remainingToAllocate,
+            paymentMethod: Value(paymentMethod),
+            notes: Value(
+              (notes != null && notes.trim().isNotEmpty)
+                  ? notes.trim()
+                  : 'سند صرف تسديد دين/رصيد سابق للمورد',
+            ),
+            createdAt: Value(DateTime.now()),
+          ),
+        );
+        firstPaymentId ??= pid;
+      }
+
+      return firstPaymentId ?? 0;
     });
 
     // القيود المحاسبية
@@ -275,6 +322,8 @@ class SuppliersDataSourceImpl implements SuppliersDataSource {
     } catch (e) {
       print('Error posting vendor payment journal entry: $e');
     }
+    CloudSyncService.scheduleSync(reason: 'vendor_payment_$paymentId');
+    AppRefreshBus.notify('vendor_payment_$paymentId');
   }
 
   @override

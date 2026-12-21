@@ -26,6 +26,7 @@ import '../widgets/cloud_sync_card.dart';
 import '../widgets/secure_activation_tokens_card.dart';
 import 'devices_branches_management_screen.dart';
 
+import '../../../../core/widgets/section_help_button.dart';
 class SettingsScreen extends ConsumerStatefulWidget {
   const SettingsScreen({super.key});
 
@@ -206,7 +207,8 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     return Directionality(
       textDirection: TextDirection.rtl,
       child: Scaffold(
-        appBar: AppBar(title: const Text('الإعدادات')),
+        appBar: AppBar(
+          actions: const [SectionHelpButton(sectionKey: SectionHelpKey.settings)],title: const Text('الإعدادات')),
         body: state.isLoading
             ? const Center(child: CircularProgressIndicator())
             : ListView(

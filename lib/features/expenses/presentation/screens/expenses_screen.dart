@@ -16,6 +16,7 @@ import '../../../wallets/presentation/providers/wallets_provider.dart';
 import '../../../auth/presentation/providers/auth_provider.dart';
 import '../../../../core/services/onyx_treasury_guard.dart';
 
+import '../../../../core/widgets/section_help_button.dart';
 class ExpensesScreen extends ConsumerStatefulWidget {
   const ExpensesScreen({super.key});
 
@@ -615,6 +616,7 @@ class _ExpensesScreenState extends ConsumerState<ExpensesScreen> {
         appBar: AppBar(
           title: const Text('سجل المصاريف والسحبيات'),
           actions: [
+            const SectionHelpButton(sectionKey: SectionHelpKey.expenses),
             IconButton(
               icon: const Icon(Icons.refresh),
               tooltip: 'تحديث المصاريف',

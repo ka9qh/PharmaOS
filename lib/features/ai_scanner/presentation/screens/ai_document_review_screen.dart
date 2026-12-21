@@ -28,6 +28,7 @@ import '../../../suppliers/domain/repositories/suppliers_repository.dart';
 import '../../data/ai_document_scanner_service.dart';
 import '../widgets/ai_invoice_copilot_panel.dart';
 
+import '../../../../core/widgets/section_help_button.dart';
 class AiDocumentReviewScreen extends ConsumerStatefulWidget {
   final int initialTabIndex;
   final bool autoStartPicker;
@@ -902,6 +903,7 @@ class _AiDocumentReviewScreenState extends ConsumerState<AiDocumentReviewScreen>
             ],
           ),
           actions: [
+            const SectionHelpButton(sectionKey: SectionHelpKey.aiScanner),
             if (_pickedFiles.isNotEmpty && _targetRoute == 'purchase_invoice')
               Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 6),

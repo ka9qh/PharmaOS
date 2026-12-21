@@ -11,6 +11,7 @@ import '../../../../core/services/app_refresh_bus.dart';
 import '../../../../core/services/gemini_online_ai_service.dart';
 import '../../data/messaging_service.dart';
 
+import '../../../../core/widgets/section_help_button.dart';
 class _PartyContactRow {
   final String partyType; // 'customer' | 'supplier'
   final int partyId;
@@ -354,6 +355,7 @@ ${jsonEncode(summaryInput)}
       child: Scaffold(
         backgroundColor: const Color(0xFFF8FAFC),
         appBar: AppBar(
+          actions: const [SectionHelpButton(sectionKey: SectionHelpKey.messaging)],
           title: const Text('مركز الرسائل والتواصل والوكيل الذكي للتحصيل'),
           bottom: TabBar(
             controller: _tabController,

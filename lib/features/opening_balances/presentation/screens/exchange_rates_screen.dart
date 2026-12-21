@@ -4,6 +4,7 @@ import 'package:intl/intl.dart' hide TextDirection;
 import '../../../../core/di/service_locator.dart';
 import '../../data/opening_balances_repository.dart';
 
+import '../../../../core/widgets/section_help_button.dart';
 class ExchangeRatesScreen extends StatefulWidget {
   const ExchangeRatesScreen({super.key});
 
@@ -80,7 +81,8 @@ class _ExchangeRatesScreenState extends State<ExchangeRatesScreen> {
         backgroundColor: const Color(0xFFF8FAFC),
         appBar: AppBar(
           title: const Text('تعدد العملات وأسعار الصرف وفوارق الصرف'),
-          actions: [IconButton(icon: const Icon(Icons.refresh), onPressed: _load)],
+          actions: [
+            const SectionHelpButton(sectionKey: SectionHelpKey.exchangeRates),IconButton(icon: const Icon(Icons.refresh), onPressed: _load)],
         ),
         body: _loading
             ? const Center(child: CircularProgressIndicator())

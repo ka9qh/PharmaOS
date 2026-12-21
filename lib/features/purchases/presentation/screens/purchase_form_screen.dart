@@ -24,6 +24,7 @@ import '../../../medicines/domain/entities/medicines_entity.dart';
 import '../../../auth/presentation/providers/auth_provider.dart';
 import '../../../ai_scanner/presentation/screens/ai_document_review_screen.dart';
 
+import '../../../../core/widgets/section_help_button.dart';
 class _DraftLine {
   int? medicineId;
   String medicineName = '';
@@ -434,6 +435,7 @@ class _PurchaseFormScreenState extends ConsumerState<PurchaseFormScreen> {
         appBar: AppBar(
           title: const Text('فاتورة شراء جديدة'),
           actions: [
+            const SectionHelpButton(sectionKey: SectionHelpKey.purchaseForm),
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
               child: FilledButton.icon(

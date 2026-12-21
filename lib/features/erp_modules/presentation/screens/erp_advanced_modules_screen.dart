@@ -7,6 +7,7 @@ import '../../../../core/services/app_refresh_bus.dart';
 import '../../../../core/services/cloud_sync_service.dart';
 import '../../../../core/utils/unit_converter.dart';
 
+import '../../../../core/widgets/section_help_button.dart';
 class _WarehouseSummaryStats {
   final int distinctMedicines;
   final int batchesCount;
@@ -778,6 +779,7 @@ class _ErpAdvancedModulesScreenState extends State<ErpAdvancedModulesScreen> wit
       child: Scaffold(
         backgroundColor: const Color(0xFFF8FAFC),
         appBar: AppBar(
+          actions: const [SectionHelpButton(sectionKey: SectionHelpKey.erpModules)],
           title: const Text('المستودعات، الأصول الثابتة، الشيكات، وعروض الأسعار'),
           bottom: TabBar(
             controller: _tabController,

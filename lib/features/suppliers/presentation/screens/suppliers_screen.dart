@@ -6,6 +6,7 @@ import '../providers/suppliers_provider.dart';
 import 'supplier_profile_screen.dart';
 import '../../../../core/services/medicine_translation_service.dart';
 
+import '../../../../core/widgets/section_help_button.dart';
 class SuppliersScreen extends ConsumerStatefulWidget {
   const SuppliersScreen({super.key});
 
@@ -57,6 +58,7 @@ class _SuppliersScreenState extends ConsumerState<SuppliersScreen> {
         appBar: AppBar(
           title: Text('دليل الموردين والوكالات (${state.items.length} مورد)'),
           actions: [
+            const SectionHelpButton(sectionKey: SectionHelpKey.suppliers),
             IconButton(
               icon: const Icon(Icons.refresh),
               tooltip: 'تحديث',

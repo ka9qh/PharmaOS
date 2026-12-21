@@ -43,6 +43,7 @@ import '../../../../core/services/official_date_time_service.dart';
 import '../../../closing/presentation/widgets/shift_start_dialog.dart';
 import '../../../closing/presentation/widgets/pre_exit_shift_closing_dialog.dart';
 
+import '../../../../core/widgets/section_help_button.dart';
 class PosScreen extends ConsumerStatefulWidget {
   const PosScreen({super.key});
 
@@ -1128,6 +1129,7 @@ class _PosScreenState extends ConsumerState<PosScreen> {
             ],
           ),
           actions: [
+            const SectionHelpButton(sectionKey: SectionHelpKey.pos),
             // شارات الإحصائيات المباشرة
             Container(
               padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),

@@ -9,6 +9,7 @@ import '../../../../core/database/app_database.dart';
 import '../../../../core/services/app_refresh_bus.dart';
 import '../../../../core/services/shift_manager_service.dart';
 
+import '../../../../core/widgets/section_help_button.dart';
 class DailyClosingScreen extends StatefulWidget {
   const DailyClosingScreen({super.key});
 
@@ -369,6 +370,7 @@ class _DailyClosingScreenState extends State<DailyClosingScreen> with SingleTick
             ],
           ),
           actions: [
+            const SectionHelpButton(sectionKey: SectionHelpKey.dailyClosing),
             IconButton(
               icon: const Icon(Icons.refresh),
               tooltip: 'تحديث كافة البيانات',

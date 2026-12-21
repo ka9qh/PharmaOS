@@ -10,6 +10,7 @@ import 'supplier_profile_screen.dart';
 import '../../../../core/services/medicine_translation_service.dart';
 import '../../../../core/services/partnered_entities_service.dart';
 
+import '../../../../core/widgets/section_help_button.dart';
 class ActiveSuppliersScreen extends ConsumerStatefulWidget {
   const ActiveSuppliersScreen({super.key});
 
@@ -255,6 +256,7 @@ class _ActiveSuppliersScreenState extends ConsumerState<ActiveSuppliersScreen> {
         appBar: AppBar(
           title: Text('الموردون المتعامل معهم (${partneredSuppliers.length})'),
           actions: [
+            const SectionHelpButton(sectionKey: SectionHelpKey.activeSuppliers),
             IconButton(
               icon: const Icon(Icons.refresh),
               tooltip: 'تحديث',

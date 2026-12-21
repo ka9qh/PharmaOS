@@ -18,6 +18,7 @@ import '../../../medicines/domain/repositories/medicines_repository.dart';
 import '../../../medicines/presentation/providers/medicines_provider.dart';
 import '../../../medicines/presentation/screens/medicine_form_screen.dart';
 
+import '../../../../core/widgets/section_help_button.dart';
 class InventoryScreen extends ConsumerStatefulWidget {
   const InventoryScreen({super.key});
 
@@ -195,6 +196,7 @@ class _InventoryScreenState extends ConsumerState<InventoryScreen> {
         appBar: AppBar(
           title: const Text('مخزون الصيدلية (الأدوية المتوفرة)'),
           actions: [
+            const SectionHelpButton(sectionKey: SectionHelpKey.inventory),
             IconButton(
               icon: const Icon(Icons.refresh),
               tooltip: 'تحديث المخزون',

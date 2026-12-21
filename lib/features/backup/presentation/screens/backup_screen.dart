@@ -13,6 +13,7 @@ import '../../../../core/services/google_drive_service.dart';
 import '../../../../core/services/multi_destination_backup_service.dart';
 import '../../../../core/security/role_guard.dart';
 
+import '../../../../core/widgets/section_help_button.dart';
 class BackupScreen extends ConsumerStatefulWidget {
   const BackupScreen({super.key});
 
@@ -352,6 +353,7 @@ class _BackupScreenState extends ConsumerState<BackupScreen> {
         appBar: AppBar(
           title: const Text('النسخ السحابي والربط مع Google Drive'),
           actions: [
+            const SectionHelpButton(sectionKey: SectionHelpKey.backup),
             IconButton(
               icon: const Icon(Icons.refresh),
               tooltip: 'تحديث',

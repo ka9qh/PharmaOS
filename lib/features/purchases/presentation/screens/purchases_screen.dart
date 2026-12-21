@@ -6,6 +6,7 @@ import '../providers/purchases_provider.dart';
 import '../widgets/purchases_widget.dart';
 import 'purchase_form_screen.dart';
 
+import '../../../../core/widgets/section_help_button.dart';
 class PurchasesScreen extends ConsumerStatefulWidget {
   const PurchasesScreen({super.key});
 
@@ -54,6 +55,7 @@ class _PurchasesScreenState extends ConsumerState<PurchasesScreen> {
         appBar: AppBar(
           title: const Text('المشتريات وتوريد الأدوية'),
           actions: [
+            const SectionHelpButton(sectionKey: SectionHelpKey.purchases),
             IconButton(
               icon: const Icon(Icons.refresh),
               tooltip: 'تحديث',

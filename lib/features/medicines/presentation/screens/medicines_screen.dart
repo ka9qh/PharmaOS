@@ -17,6 +17,7 @@ import '../../../inventory/presentation/widgets/receive_stock_dialog.dart';
 import '../../../settings/presentation/screens/medicine_import_screen.dart';
 import '../../../../core/security/role_guard.dart';
 
+import '../../../../core/widgets/section_help_button.dart';
 enum MedicinesFilter { all, cosmeticsAndDiapers, incomplete }
 
 class MedicinesScreen extends ConsumerStatefulWidget {
@@ -421,6 +422,7 @@ class _MedicinesScreenState extends ConsumerState<MedicinesScreen> {
         appBar: AppBar(
           title: const Text('دليل أدوية السوق اليمني (قائمة الأدوية الشاملة)'),
           actions: [
+            const SectionHelpButton(sectionKey: SectionHelpKey.medicines),
             FilledButton.tonalIcon(
               icon: const Icon(Icons.file_upload_outlined),
               label: const Text('استيراد من Excel/CSV'),

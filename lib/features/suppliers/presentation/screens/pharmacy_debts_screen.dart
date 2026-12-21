@@ -16,7 +16,10 @@ import '../screens/supplier_ledger_screen.dart';
 import '../screens/supplier_profile_screen.dart';
 import '../../domain/entities/suppliers_entity.dart';
 import '../../domain/repositories/suppliers_repository.dart';
+import '../../../../core/services/app_refresh_bus.dart';
 import '../../../../core/services/partnered_entities_service.dart';
+import '../../../../core/widgets/section_help_button.dart';
+import '../../../opening_balances/presentation/widgets/inline_party_debt_review_panel.dart';
 
 class PharmacyDebtsScreen extends ConsumerStatefulWidget {
   const PharmacyDebtsScreen({super.key});
@@ -35,15 +38,23 @@ class _PharmacyDebtsScreenState extends ConsumerState<PharmacyDebtsScreen>
   String _dateFilter = 'all'; // all, today, this_week, this_month, custom
   DateTimeRange? _customDateRange;
 
+  void _onBusRefresh() {
+    if (!mounted) return;
+    _loadExternalDebts();
+    ref.read(pharmacyDebtsNotifierProvider.notifier).loadDebts();
+  }
+
   @override
   void initState() {
     super.initState();
     _tabController = TabController(length: 2, vsync: this);
+    AppRefreshBus.version.addListener(_onBusRefresh);
     _loadExternalDebts();
   }
 
   @override
   void dispose() {
+    AppRefreshBus.version.removeListener(_onBusRefresh);
     _tabController.dispose();
     _searchController.dispose();
     super.dispose();
@@ -561,6 +572,7 @@ class _PharmacyDebtsScreenState extends ConsumerState<PharmacyDebtsScreen>
             ],
           ),
           actions: [
+            const SectionHelpButton(sectionKey: SectionHelpKey.pharmacyDebts),
             IconButton(
               icon: const Icon(Icons.history),
               tooltip: 'سجل سندات السداد',
@@ -734,7 +746,9 @@ class _PharmacyDebtsScreenState extends ConsumerState<PharmacyDebtsScreen>
                                   margin: const EdgeInsets.symmetric(vertical: 6),
                                   shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
                                   elevation: 1,
-                                  child: ListTile(
+                                  child: Column(
+                                    children: [
+                                      ListTile(
                                     onTap: () async {
                                       await Navigator.push(
                                         context,
@@ -775,7 +789,7 @@ class _PharmacyDebtsScreenState extends ConsumerState<PharmacyDebtsScreen>
                                             borderRadius: BorderRadius.circular(8),
                                           ),
                                           child: Text(
-                                            'إجمالي التوريدات: ${debt.totalPurchases.toStringAsFixed(0)} ر.ي',
+                                            'إجمالي التوريدات والديون: ${debt.totalPurchases.toStringAsFixed(0)} ر.ي',
                                             style: const TextStyle(fontSize: 11, color: Colors.blueGrey),
                                           ),
                                         ),
@@ -786,12 +800,12 @@ class _PharmacyDebtsScreenState extends ConsumerState<PharmacyDebtsScreen>
                                       child: Row(
                                         children: [
                                           Text(
-                                            'المسدد: ${debt.totalPaid.toStringAsFixed(0)} ر.ي',
+                                            'المسدد والمرتجع: ${debt.totalPaid.toStringAsFixed(0)} ر.ي',
                                             style: const TextStyle(fontSize: 12, color: Colors.green, fontWeight: FontWeight.bold),
                                           ),
                                           const SizedBox(width: 14),
                                           Text(
-                                            'المتبقي كدين: ${debt.remainingDebt.toStringAsFixed(0)} ر.ي',
+                                            'الصافي المتبقي الحقيقي: ${debt.remainingDebt.toStringAsFixed(0)} ر.ي',
                                             style: const TextStyle(fontSize: 13, color: Colors.red, fontWeight: FontWeight.bold),
                                           ),
                                         ],
@@ -852,6 +866,17 @@ class _PharmacyDebtsScreenState extends ConsumerState<PharmacyDebtsScreen>
                                         ),
                                       ],
                                     ),
+                                      ),
+                                      Padding(
+                                        padding: const EdgeInsets.fromLTRB(12, 0, 12, 10),
+                                        child: InlinePartyDebtReviewPanel(
+                                          partyType: 'supplier',
+                                          partyId: debt.supplierId,
+                                          partyName: debt.supplierName,
+                                          onSettled: () => ref.read(pharmacyDebtsNotifierProvider.notifier).loadDebts(),
+                                        ),
+                                      ),
+                                    ],
                                   ),
                                 );
                               },

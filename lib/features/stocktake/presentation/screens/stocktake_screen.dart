@@ -15,6 +15,7 @@ import '../../../medicines/domain/repositories/medicines_repository.dart';
 import '../../../opening_balances/presentation/screens/capital_reconciliation_screen.dart';
 import '../../data/stocktake_repository.dart';
 
+import '../../../../core/widgets/section_help_button.dart';
 class StocktakeScreen extends ConsumerStatefulWidget {
   const StocktakeScreen({super.key});
 
@@ -907,6 +908,7 @@ class _StocktakeScreenState extends ConsumerState<StocktakeScreen> with SingleTi
             ],
           ),
           actions: [
+            const SectionHelpButton(sectionKey: SectionHelpKey.stocktake),
             TextButton.icon(
               icon: const Icon(Icons.add_circle_outline),
               label: const Text('جلسة جرد جديدة'),
