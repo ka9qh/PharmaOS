@@ -185,6 +185,10 @@ class SearchableSupplierPicker {
                         ),
                       ),
                     );
+                    Future.delayed(const Duration(milliseconds: 300), () {
+                      nameCtrl.dispose();
+                      phoneCtrl.dispose();
+                    });
                   },
                 ),
               ],
@@ -193,6 +197,7 @@ class SearchableSupplierPicker {
         },
       ),
     );
+    Future.delayed(const Duration(milliseconds: 300), () => searchController.dispose());
   }
 }
 

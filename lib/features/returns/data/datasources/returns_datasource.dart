@@ -12,6 +12,7 @@ import '../../../../core/errors/app_exceptions.dart';
 import '../../domain/entities/returns_entity.dart';
 import '../../../accounting/domain/repositories/general_ledger_repository.dart';
 import '../../../accounting/domain/entities/accounting_entities.dart';
+import '../../../../core/services/app_refresh_bus.dart';
 import '../../../../core/services/cloud_sync_service.dart';
 import '../../../../core/services/onyx_treasury_guard.dart';
 
@@ -67,9 +68,70 @@ class ReturnsDataSourceImpl implements ReturnsDataSource {
   final GeneralLedgerRepository _glRepo;
   ReturnsDataSourceImpl(this._db, this._glRepo);
 
-  Future<Map<int, String>> _medicineNameMap() async {
-    final rows = await _db.select(_db.medicines).get();
+  /// جلب أسماء الأصناف المطلوبة فقط عبر WHERE id IN (...) بدلاً من تحميل كامل جدول medicines (33,558+ صنف)
+  Future<Map<int, String>> _medicineNameMapForIds(Iterable<int> ids) async {
+    final uniqueIds = ids.toSet().toList();
+    if (uniqueIds.isEmpty) return const {};
+    final rows = await (_db.select(_db.medicines)
+          ..where((m) => m.id.isIn(uniqueIds)))
+        .get();
     return {for (final m in rows) m.id: m.nameAr};
+  }
+
+  Future<Map<int, int>> _returnedQuantitiesForSaleItems(Iterable<int> saleItemIds) async {
+    final uniqueIds = saleItemIds.toSet().toList();
+    if (uniqueIds.isEmpty) return const {};
+    final rows = await (_db.select(_db.returnItems)
+          ..where((r) => r.originalSaleItemId.isIn(uniqueIds)))
+        .get();
+    final map = <int, int>{};
+    for (final r in rows) {
+      final sid = r.originalSaleItemId;
+      if (sid != null) map[sid] = (map[sid] ?? 0) + r.quantity;
+    }
+    return map;
+  }
+
+  Future<List<SaleLookupResult>> _buildSaleLookupsBatch(List<SaleRow> sales) async {
+    if (sales.isEmpty) return const [];
+    final saleIds = sales.map((s) => s.id).toList();
+    final allItems = await (_db.select(_db.saleItems)
+          ..where((si) => si.saleId.isIn(saleIds)))
+        .get();
+    final medicineNames = await _medicineNameMapForIds(allItems.map((e) => e.medicineId));
+    final returnedByItem = await _returnedQuantitiesForSaleItems(allItems.map((e) => e.id));
+
+    final itemsBySale = <int, List<SaleItemRow>>{};
+    for (final item in allItems) {
+      itemsBySale.putIfAbsent(item.saleId, () => []).add(item);
+    }
+
+    final results = <SaleLookupResult>[];
+    for (final sale in sales) {
+      final items = itemsBySale[sale.id] ?? const [];
+      final netSaleFactor = (sale.subTotal > 0 && sale.discount > 0)
+          ? ((sale.subTotal - sale.discount) / sale.subTotal).clamp(0.0, 1.0)
+          : 1.0;
+      final lookups = items
+          .map(
+            (item) => SaleItemLookup(
+              saleItemId: item.id,
+              medicineId: item.medicineId,
+              medicineName: medicineNames[item.medicineId] ?? 'غير معروف',
+              originalQuantity: item.quantity,
+              alreadyReturned: returnedByItem[item.id] ?? 0,
+              unitPrice: item.unitPrice,
+              conversionFactor: item.conversionFactor > 0 ? item.conversionFactor : 1,
+              taxRate: item.taxRate,
+              netSaleFactor: netSaleFactor,
+              salePaymentMethod: sale.paymentMethod,
+              saleWalletId: sale.walletId,
+            ),
+          )
+          .toList();
+      results.add(SaleLookupResult(saleId: sale.id, invoiceNumber: sale.invoiceNumber, items: lookups));
+    }
+    return results;
   }
 
   Future<int> _returnedQuantityForSaleItem(int saleItemId) async {
@@ -92,53 +154,30 @@ class ReturnsDataSourceImpl implements ReturnsDataSource {
           ..where((s) => s.invoiceNumber.equals(invoiceNumber.trim())))
         .getSingleOrNull();
     if (sale == null) return null;
-
-    final items = await (_db.select(_db.saleItems)..where((si) => si.saleId.equals(sale.id))).get();
-    final medicineNames = await _medicineNameMap();
-    final netSaleFactor = (sale.subTotal > 0 && sale.discount > 0)
-        ? ((sale.subTotal - sale.discount) / sale.subTotal).clamp(0.0, 1.0)
-        : 1.0;
-
-    final lookups = <SaleItemLookup>[];
-    for (final item in items) {
-      final returned = await _returnedQuantityForSaleItem(item.id);
-      lookups.add(SaleItemLookup(
-        saleItemId: item.id,
-        medicineId: item.medicineId,
-        medicineName: medicineNames[item.medicineId] ?? 'غير معروف',
-        originalQuantity: item.quantity,
-        alreadyReturned: returned,
-        unitPrice: item.unitPrice,
-        conversionFactor: item.conversionFactor > 0 ? item.conversionFactor : 1,
-        taxRate: item.taxRate,
-        netSaleFactor: netSaleFactor,
-        salePaymentMethod: sale.paymentMethod,
-        saleWalletId: sale.walletId,
-      ));
-    }
-
-    return SaleLookupResult(saleId: sale.id, invoiceNumber: sale.invoiceNumber, items: lookups);
+    final list = await _buildSaleLookupsBatch([sale]);
+    return list.isEmpty ? null : list.first;
   }
-  
+
   @override
   Future<List<SaleLookupResult>> findSalesByMedicineName(String medicineName) async {
-    final meds = await (_db.select(_db.medicines)..where((m) => m.nameAr.contains(medicineName) | m.nameEn.contains(medicineName))).get();
+    final meds = await (_db.select(_db.medicines)
+          ..where((m) => m.nameAr.contains(medicineName) | m.nameEn.contains(medicineName))
+          ..limit(80))
+        .get();
     if (meds.isEmpty) return [];
     final medIds = meds.map((m) => m.id).toList();
 
     final saleItems = await (_db.select(_db.saleItems)..where((si) => si.medicineId.isIn(medIds))).get();
     if (saleItems.isEmpty) return [];
-    
-    final saleIds = saleItems.map((si) => si.saleId).toSet().toList();
-    final sales = await (_db.select(_db.sales)..where((s) => s.id.isIn(saleIds))
-      ..orderBy([(s) => OrderingTerm.desc(s.createdAt)])).get();
 
-    final List<SaleLookupResult> results = [];
-    for (final sale in sales) {
-      final res = await findSaleByInvoiceNumber(sale.invoiceNumber);
-      if (res != null) results.add(res);
-    }
-    return results;
+    final saleIds = saleItems.map((si) => si.saleId).toSet().toList();
+    final sales = await (_db.select(_db.sales)
+          ..where((s) => s.id.isIn(saleIds))
+          ..orderBy([(s) => OrderingTerm.desc(s.createdAt)])
+          ..limit(50))
+        .get();
+
+    return _buildSaleLookupsBatch(sales);
   }
 
   @override
@@ -147,13 +186,7 @@ class ReturnsDataSourceImpl implements ReturnsDataSource {
           ..orderBy([(s) => OrderingTerm.desc(s.createdAt)])
           ..limit(limit))
         .get();
-        
-    final List<SaleLookupResult> results = [];
-    for (final sale in sales) {
-      final res = await findSaleByInvoiceNumber(sale.invoiceNumber);
-      if (res != null) results.add(res);
-    }
-    return results;
+    return _buildSaleLookupsBatch(sales);
   }
 
   @override
@@ -165,7 +198,7 @@ class ReturnsDataSourceImpl implements ReturnsDataSource {
 
     final items =
         await (_db.select(_db.purchaseItems)..where((pi) => pi.purchaseId.equals(purchase.id))).get();
-    final medicineNames = await _medicineNameMap();
+    final medicineNames = await _medicineNameMapForIds(items.map((e) => e.medicineId));
 
     final lookups = <PurchaseItemLookup>[];
     for (final item in items) {
@@ -370,6 +403,7 @@ class ReturnsDataSourceImpl implements ReturnsDataSource {
       }
     });
     CloudSyncService.scheduleSync(reason: 'customer_return_$saleItemId');
+    AppRefreshBus.notify('customer_return_$saleItemId');
   }
 
   @override
@@ -521,6 +555,7 @@ class ReturnsDataSourceImpl implements ReturnsDataSource {
       }
     });
     CloudSyncService.scheduleSync(reason: 'bulk_return_$saleId');
+    AppRefreshBus.notify('bulk_return_$saleId');
   }
 
   @override
@@ -629,6 +664,7 @@ class ReturnsDataSourceImpl implements ReturnsDataSource {
       }
     });
     CloudSyncService.scheduleSync(reason: 'vendor_return_$purchaseItemId');
+    AppRefreshBus.notify('vendor_return_$purchaseItemId');
   }
 
   @override

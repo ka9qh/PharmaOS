@@ -111,4 +111,10 @@ Future<void> showPackagingConfigDialog(
       ),
     ),
   );
+  Future.delayed(const Duration(milliseconds: 300), () {
+    middleNameController.dispose();
+    unitsPerMiddleController.dispose();
+    largeNameController.dispose();
+    middlesPerLargeController.dispose();
+  });
 }

@@ -15,6 +15,13 @@ class _AiChatWidgetState extends State<AiChatWidget> {
   final ScrollController _scrollController = ScrollController();
   bool _isLoading = false;
 
+  @override
+  void dispose() {
+    _textController.dispose();
+    _scrollController.dispose();
+    super.dispose();
+  }
+
   void _sendMessage() async {
     final text = _textController.text.trim();
     if (text.isEmpty) return;

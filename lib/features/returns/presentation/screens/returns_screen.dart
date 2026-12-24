@@ -28,11 +28,17 @@ class _ReturnsScreenState extends ConsumerState<ReturnsScreen>
   void initState() {
     super.initState();
     _tabController = TabController(length: 2, vsync: this);
-    _tabController.addListener(() => ref.read(returnsNotifierProvider.notifier).reset());
+    _tabController.addListener(_onTabChanged);
+  }
+
+  void _onTabChanged() {
+    if (!mounted) return;
+    ref.read(returnsNotifierProvider.notifier).reset();
   }
 
   @override
   void dispose() {
+    _tabController.removeListener(_onTabChanged);
     _tabController.dispose();
     _saleSearchController.dispose();
     _purchaseSearchController.dispose();

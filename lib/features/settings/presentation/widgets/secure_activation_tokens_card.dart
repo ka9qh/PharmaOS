@@ -336,6 +336,7 @@ class _SecureActivationTokensCardState extends State<SecureActivationTokensCard>
         ),
       ),
     );
+    Future.delayed(const Duration(milliseconds: 300), () => passwordCtrl.dispose());
 
     if (authenticated == true && mounted) {
       setState(() => _isUnlocked = true);

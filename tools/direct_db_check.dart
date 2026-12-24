@@ -1,10 +1,18 @@
-import 'package:drift/drift.dart';
+import 'dart:io';
 import 'package:drift/native.dart';
 import 'package:pharmaos/core/database/app_database.dart';
-import 'package:sqlite3/sqlite3.dart';
 
 void main() async {
-  final db = AppDatabase(NativeDatabase(sqlite3.open('data/pharmaos_dev.db')));
-  final count = await db.select(db.medicines).get();
-  print('Total medicines: ${count.length}');
+  final file = File('data/pharmaos_dev.db');
+  if (!file.existsSync()) {
+    print('DB not found at ${file.path}');
+    return;
+  }
+  final db = AppDatabase.forTesting(NativeDatabase(file));
+  try {
+    final count = await db.select(db.medicines).get();
+    print('Total medicines: ${count.length}');
+  } finally {
+    await db.close();
+  }
 }

@@ -243,6 +243,12 @@ void main() {
   });
 
   test('Supplier payment allocation, ledger anti-double-counting & payroll GL 5202', () async {
+    // فتح وردية بعهدة نقدية كافية للوفاء بحارس الخزينة (أونكس) عند الدفع النقدي
+    await ShiftManagerService.startNewShift(
+      expectedOpeningCash: 20000.0,
+      countedOpeningCash: 20000.0,
+      cashierName: 'المدير المالي',
+    );
     final supplier = await suppliersRepo.create(name: 'مورد المشتريات');
     final medId = await db.into(db.medicines).insert(
           MedicinesCompanion.insert(

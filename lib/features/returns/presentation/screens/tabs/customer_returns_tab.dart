@@ -17,6 +17,12 @@ class _CustomerReturnsTabState extends ConsumerState<CustomerReturnsTab> {
   bool _isSearching = false;
   List<MedicineEntity> _searchResults = [];
 
+  @override
+  void dispose() {
+    _searchController.dispose();
+    super.dispose();
+  }
+
   void _onSearchChanged(String value) async {
     final query = value.trim();
     if (query.isEmpty) {
@@ -110,6 +116,14 @@ class _UnlinkedCustomerReturnDialogState extends ConsumerState<_UnlinkedCustomer
   void initState() {
     super.initState();
     _amountController.text = widget.medicine.sellingPrice.toStringAsFixed(2);
+  }
+
+  @override
+  void dispose() {
+    _qtyController.dispose();
+    _amountController.dispose();
+    _reasonController.dispose();
+    super.dispose();
   }
 
   void _submit() async {

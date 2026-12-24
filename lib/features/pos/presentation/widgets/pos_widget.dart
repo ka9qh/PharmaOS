@@ -82,7 +82,7 @@ class CartItemRow extends StatelessWidget {
           ],
         ),
       ),
-    );
+    ).whenComplete(() => Future.delayed(const Duration(milliseconds: 300), () => ctrl.dispose()));
   }
 
   void _showEditQuantityDialog(BuildContext context) {
@@ -125,7 +125,7 @@ class CartItemRow extends StatelessWidget {
           ],
         ),
       ),
-    );
+    ).whenComplete(() => Future.delayed(const Duration(milliseconds: 300), () => ctrl.dispose()));
   }
 
   void _showEditExpiryDialog(BuildContext context) {

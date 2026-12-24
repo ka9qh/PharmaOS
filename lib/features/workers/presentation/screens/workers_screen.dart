@@ -184,6 +184,11 @@ class WorkersScreen extends ConsumerWidget {
           ],
         ),
       ),
-    );
+    ).whenComplete(() => Future.delayed(const Duration(milliseconds: 300), () {
+      nameController.dispose();
+      roleController.dispose();
+      phoneController.dispose();
+      salaryController.dispose();
+    }));
   }
 }

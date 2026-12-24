@@ -10,9 +10,6 @@ class UiStringsCustomizationWidget extends ConsumerStatefulWidget {
 }
 
 class _UiStringsCustomizationWidgetState extends ConsumerState<UiStringsCustomizationWidget> {
-  final _keyController = TextEditingController();
-  final _valueController = TextEditingController();
-
   final Map<String, String> _availableKeys = {
     'pos_checkout_btn': 'نقطة البيع - زر الإتمام',
     'dashboard_sales_card': 'الداشبورد - كرت المبيعات',
@@ -63,14 +60,15 @@ class _UiStringsCustomizationWidgetState extends ConsumerState<UiStringsCustomiz
                       child: Row(
                         children: [
                           Expanded(
-                            child: TextField(
-                              controller: TextEditingController(text: currentValue),
+                            child: TextFormField(
+                              key: ValueKey('$key-$currentValue'),
+                              initialValue: currentValue,
                               decoration: const InputDecoration(
                                 labelText: 'الاسم الجديد',
                                 border: OutlineInputBorder(),
                                 isDense: true,
                               ),
-                              onSubmitted: (val) {
+                              onFieldSubmitted: (val) {
                                 if (val.trim().isEmpty) {
                                   ref.read(uiStringsProvider.notifier).deleteString(key);
                                 } else {

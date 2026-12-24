@@ -1,6 +1,9 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:drift/native.dart';
+import 'package:get_it/get_it.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:pharmaos/core/database/app_database.dart';
+import 'package:pharmaos/core/services/shift_manager_service.dart';
 import 'package:pharmaos/core/security/audit_logger.dart';
 import 'package:pharmaos/core/security/permissions_service.dart';
 import 'package:pharmaos/core/security/role_guard.dart';
@@ -13,13 +16,18 @@ import 'package:pharmaos/features/returns/data/datasources/returns_datasource.da
 import 'package:drift/drift.dart';
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
   test('Comprehensive System Audit & Test Protocol (In-Memory Database)', () async {
+    SharedPreferences.setMockInitialValues({});
     print('\n======================================================');
     print('🚀 بدء تنفيذ دليل الاختبار والفحص الشامل للنظام');
     print('======================================================\n');
 
     // 1. تهيئة قاعدة البيانات المشفرة في الذاكرة
     final db = AppDatabase.forTesting(NativeDatabase.memory());
+    await GetIt.instance.reset();
+    GetIt.instance.registerSingleton<AppDatabase>(db);
     final auditLogger = AuditLogger(db);
     final glRepo = GeneralLedgerRepositoryImpl(db);
     final permissionsService = PermissionsService(db, auditLogger);
@@ -30,6 +38,11 @@ void main() {
 
     // زراعة الحسابات المحاسبية الأساسية المطلوبة للقيود
     await glRepo.seedDefaultAccountsIfEmpty();
+    await ShiftManagerService.startNewShift(
+      expectedOpeningCash: 50000.0,
+      countedOpeningCash: 50000.0,
+      cashierName: 'مدير التدقيق',
+    );
 
     print('✓ [1/7] تم تهيئة محرك النظام، الحسابات المحاسبية، وقاعدة البيانات بنجاح.');
 
@@ -84,15 +97,25 @@ void main() {
           medicineId: medicineId,
           quantity: 10,
           unitCost: 1000.0,
+          sellingPrice: 1500.0,
           batchNumber: 'BATCH-NEAR-2026',
           expiryDate: expiryNear,
+          qtyCarton: 0,
+          qtyPack: 10,
+          qtyStrip: 0,
+          qtyPill: 0,
         ),
         (
           medicineId: medicineId,
           quantity: 20,
           unitCost: 1000.0,
+          sellingPrice: 1500.0,
           batchNumber: 'BATCH-FAR-2027',
           expiryDate: expiryFar,
+          qtyCarton: 0,
+          qtyPack: 20,
+          qtyStrip: 0,
+          qtyPill: 0,
         ),
       ],
     );

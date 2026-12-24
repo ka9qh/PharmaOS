@@ -139,6 +139,10 @@ class SuppliersManagementWidget extends ConsumerWidget {
           ],
         ),
       ),
-    );
+    ).whenComplete(() => Future.delayed(const Duration(milliseconds: 300), () {
+      nameController.dispose();
+      contactController.dispose();
+      notesController.dispose();
+    }));
   }
 }

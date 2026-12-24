@@ -122,6 +122,6 @@ class CompaniesManagementWidget extends ConsumerWidget {
           ],
         ),
       ),
-    );
+    ).whenComplete(() => Future.delayed(const Duration(milliseconds: 300), () => controller.dispose()));
   }
 }

@@ -2,6 +2,7 @@ import 'package:drift/drift.dart';
 import '../../../../core/database/app_database.dart';
 import '../../../accounting/domain/repositories/general_ledger_repository.dart';
 import '../../../accounting/domain/entities/accounting_entities.dart';
+import '../../../../core/services/app_refresh_bus.dart';
 import '../../../../core/services/cloud_sync_service.dart';
 
 class StockRowData {
@@ -423,6 +424,7 @@ class InventoryDataSourceImpl implements InventoryDataSource {
       } catch (_) {}
     }
     CloudSyncService.scheduleSync(reason: 'inventory_receive_$medicineId');
+    AppRefreshBus.notify('inventory_receive_$medicineId');
   }
 
   @override
@@ -541,6 +543,7 @@ class InventoryDataSourceImpl implements InventoryDataSource {
       }
     });
     CloudSyncService.scheduleSync(reason: 'inventory_writeoff_$medicineId');
+    AppRefreshBus.notify('inventory_writeoff_$medicineId');
   }
 
   @override
@@ -645,6 +648,7 @@ class InventoryDataSourceImpl implements InventoryDataSource {
     }
 
     CloudSyncService.scheduleSync(reason: 'inventory_reconcile_$medicineId');
+    AppRefreshBus.notify('inventory_reconcile_$medicineId');
   }
 
   @override
@@ -689,6 +693,7 @@ class InventoryDataSourceImpl implements InventoryDataSource {
       }
     });
     CloudSyncService.scheduleSync(reason: 'inventory_batch_$batchId');
+    AppRefreshBus.notify('inventory_batch_$batchId');
   }
 
   @override
@@ -696,6 +701,7 @@ class InventoryDataSourceImpl implements InventoryDataSource {
     await (_db.update(_db.batches)..where((b) => b.medicineId.equals(medicineId)))
         .write(const BatchesCompanion(quantity: Value(0)));
     CloudSyncService.scheduleSync(reason: 'inventory_clear_$medicineId');
+    AppRefreshBus.notify('inventory_clear_$medicineId');
   }
 
   @override
@@ -704,5 +710,6 @@ class InventoryDataSourceImpl implements InventoryDataSource {
     await (_db.update(_db.batches)..where((b) => b.id.equals(batchId)))
         .write(const BatchesCompanion(quantity: Value(0)));
     CloudSyncService.scheduleSync(reason: 'inventory_del_batch_$batchId');
+    AppRefreshBus.notify('inventory_del_batch_$batchId');
   }
 }

@@ -28,6 +28,7 @@ import '../../../suppliers/domain/entities/suppliers_entity.dart';
 import '../../../suppliers/domain/repositories/suppliers_repository.dart';
 
 import '../../../../core/widgets/section_help_button.dart';
+import '../../data/erp_reports_service.dart';
 class ErpReportsHubScreen extends StatefulWidget {
   const ErpReportsHubScreen({super.key});
 
@@ -52,6 +53,7 @@ class _ErpReportsHubScreenState extends State<ErpReportsHubScreen> {
   List<String?> _rowImagePaths = [];
   Map<String, String> _kpis = {};
   double _currentStatementBalance = 0.0;
+  String? _reportError;
 
   static const _reportDefs = [
     ('statement', 'كشف حساب تفصيلي', Icons.receipt_long_rounded),
@@ -176,181 +178,80 @@ class _ErpReportsHubScreenState extends State<ErpReportsHubScreen> {
   }
 
   Future<void> _loadReport() async {
-    setState(() => _loading = true);
+    setState(() {
+      _loading = true;
+      _reportError = null;
+    });
     final db = sl<AppDatabase>();
+    final openingRepo = sl<OpeningBalancesRepository>();
+    final reportsSvc = ErpReportsService(db, openingRepo);
     final cols = <String>[];
     final data = <List<String>>[];
     final imgs = <String?>[];
     final kpis = <String, String>{};
     String title = '';
     double stmtBal = 0.0;
+    String? errorMessage;
 
     try {
       switch (_selectedReport) {
         case 'statement':
-          title = _statementPartyType == 'customer' ? 'كشف حساب عميل تفصيلي (مصدر حقيقة واحد)' : 'كشف حساب مورد/شركة تفصيلي (مصدر حقيقة واحد)';
+          title = _statementPartyType == 'customer'
+              ? 'كشف حساب عميل تفصيلي (مصدر حقيقة واحد — موحّد)'
+              : 'كشف حساب مورد/شركة تفصيلي (مصدر حقيقة واحد — موحّد)';
           cols.addAll(['التاريخ', 'نوع المستند', 'رقم المستند', 'البيان', 'رقم المرجع', 'مدين', 'دائن', 'الرصيد', 'الصورة']);
           final pid = _selectedPartyId;
           if (pid == null) break;
 
-          final rawEvents = <Map<String, dynamic>>[];
-          // 1. الأرصدة القديمة والفواتير السابقة
-          final legacy = await sl<OpeningBalancesRepository>().getLegacyBalances(
+          // مصدر الحقيقة الواحد: نفس المحرك الموحّد في صفحة المورد والعميل (شامل مرتجعات الموردين والمبيعات الآجلة بدون مضاعفة)
+          final unified = await reportsSvc.buildUnifiedPartyStatement(
             partyType: _statementPartyType,
             partyId: pid,
           );
-          for (final l in legacy) {
-            final isDebit = l.direction == 'debit_receivable';
-            rawEvents.add({
-              'date': l.docDate,
-              'docType': 'رصيد افتتاحي / فاتورة سابقة',
-              'num': l.invoiceNumber ?? '-',
-              'desc': '${l.notes ?? ''} (${l.currencyCode})',
-              'ref': l.referenceNo ?? '-',
-              'debit': isDebit ? l.baseAmount : 0.0,
-              'credit': !isDebit ? l.baseAmount : 0.0,
-              'img': l.attachmentImagePath,
-            });
-          }
-
-          if (_statementPartyType == 'customer') {
-            final sales = await db.customSelect(
-              'SELECT invoice_number, total_amount, discount, payment_method, attachment_image_path, created_at '
-              'FROM sales WHERE customer_id = $pid AND status NOT IN (\'cancelled\', \'void\') ORDER BY created_at ASC;',
-            ).get();
-            for (final s in sales) {
-              final dt = DateTime.fromMillisecondsSinceEpoch(s.read<int>('created_at') * 1000);
-              final amt = (s.data['total_amount'] as num?)?.toDouble() ?? 0;
-              final disc = (s.data['discount'] as num?)?.toDouble() ?? 0;
-              rawEvents.add({
-                'date': DateFormat('yyyy-MM-dd').format(dt),
-                'docType': 'فاتورة مبيعات (${s.readNullable<String>('payment_method') ?? 'نقدي'})',
-                'num': s.read<String>('invoice_number'),
-                'desc': disc > 0 ? 'مبيعات صيدلية (خصم ${_fmt.format(disc)})' : 'مبيعات صيدلية',
-                'ref': s.read<String>('invoice_number'),
-                'debit': amt,
-                'credit': (s.readNullable<String>('payment_method') == 'آجل') ? 0.0 : amt,
-                'img': s.readNullable<String>('attachment_image_path'),
-              });
-            }
-            final cpays = await db.customSelect(
-              'SELECT id, amount, payment_method, notes, created_at FROM customer_payments WHERE customer_id = $pid ORDER BY created_at ASC;',
-            ).get();
-            for (final pRow in cpays) {
-              final dt = DateTime.fromMillisecondsSinceEpoch(pRow.read<int>('created_at') * 1000);
-              rawEvents.add({
-                'date': DateFormat('yyyy-MM-dd').format(dt),
-                'docType': 'سند قبض عميل (${pRow.readNullable<String>('payment_method') ?? 'نقدي'})',
-                'num': 'CP-${pRow.read<int>('id')}',
-                'desc': pRow.readNullable<String>('notes') ?? 'دفعة من الحساب',
-                'ref': '-',
-                'debit': 0.0,
-                'credit': (pRow.data['amount'] as num?)?.toDouble() ?? 0,
-                'img': null,
-              });
-            }
-          } else {
-            final purch = await db.customSelect(
-              'SELECT id, purchase_number, supplier_invoice_ref, total_amount, paid_amount, '
-              'COALESCE(attachment_image_path, invoice_image_path) AS img_path, created_at '
-              'FROM purchases WHERE supplier_id = $pid ORDER BY created_at ASC;',
-            ).get();
-            for (final pr in purch) {
-              final dt = DateTime.fromMillisecondsSinceEpoch(pr.read<int>('created_at') * 1000);
-              final tot = (pr.data['total_amount'] as num?)?.toDouble() ?? 0;
-              final paid = (pr.data['paid_amount'] as num?)?.toDouble() ?? 0;
-              rawEvents.add({
-                'date': DateFormat('yyyy-MM-dd').format(dt),
-                'docType': 'فاتورة مشتريات',
-                'num': pr.read<String>('purchase_number'),
-                'desc': pr.readNullable<String>('supplier_invoice_ref') ?? 'توريد أدوية',
-                'ref': pr.readNullable<String>('supplier_invoice_ref') ?? '-',
-                'debit': paid,
-                'credit': tot,
-                'img': pr.readNullable<String>('img_path'),
-              });
-            }
-            final vpays = await db.customSelect(
-              'SELECT id, amount, payment_method, notes, created_at FROM vendor_payments WHERE supplier_id = $pid ORDER BY created_at ASC;',
-            ).get();
-            for (final vp in vpays) {
-              final dt = DateTime.fromMillisecondsSinceEpoch(vp.read<int>('created_at') * 1000);
-              rawEvents.add({
-                'date': DateFormat('yyyy-MM-dd').format(dt),
-                'docType': 'سند صرف مورد (${vp.readNullable<String>('payment_method') ?? 'نقدي'})',
-                'num': 'VP-${vp.read<int>('id')}',
-                'desc': vp.readNullable<String>('notes') ?? 'سداد دفعة',
-                'ref': '-',
-                'debit': (vp.data['amount'] as num?)?.toDouble() ?? 0,
-                'credit': 0.0,
-                'img': null,
-              });
-            }
-          }
-
-          rawEvents.sort((a, b) => (a['date'] as String).compareTo(b['date'] as String));
-          double running = 0.0;
           double sumD = 0.0;
           double sumC = 0.0;
-          for (final ev in rawEvents) {
-            final d = ev['debit'] as double;
-            final c = ev['credit'] as double;
-            sumD += d;
-            sumC += c;
-            running += (_statementPartyType == 'customer') ? (d - c) : (c - d);
-            final imgPath = ev['img'] as String?;
-            imgs.add(imgPath);
+          for (final line in unified.lines) {
+            sumD += line.debit;
+            sumC += line.credit;
+            imgs.add(line.attachmentImagePath);
             data.add([
-              ev['date'].toString(),
-              ev['docType'].toString(),
-              ev['num'].toString(),
-              ev['desc'].toString(),
-              ev['ref'].toString(),
-              _fmt.format(d),
-              _fmt.format(c),
-              _fmt.format(running),
-              (imgPath != null && imgPath.isNotEmpty) ? 'IMG' : '-',
+              line.docDate,
+              line.docType,
+              line.docNumber,
+              '${line.description} (${line.currencyCode})',
+              line.referenceNo.isEmpty ? '-' : line.referenceNo,
+              _fmt.format(line.debit),
+              _fmt.format(line.credit),
+              _fmt.format(line.runningBalance),
+              (line.attachmentImagePath != null && line.attachmentImagePath!.isNotEmpty) ? 'IMG' : '-',
             ]);
           }
-          stmtBal = running;
+          stmtBal = unified.netBaseBalance;
           kpis['إجمالي المدين'] = '${_fmt.format(sumD)} ر.ي';
           kpis['إجمالي الدائن'] = '${_fmt.format(sumC)} ر.ي';
-          kpis['الرصيد النهائي'] = '${_fmt.format(running)} ر.ي';
+          kpis['الرصيد النهائي الموحّد'] = '${_fmt.format(stmtBal)} ر.ي';
           break;
 
         case 'aging':
-          title = 'تقرير أعمار الديون (0-30 / 31-60 / 61-90 / +90 يوم)';
-          cols.addAll(['الجهة', 'النوع', '0 - 30 يوم', '31 - 60 يوم', '61 - 90 يوم', 'أكثر من 90 يوم', 'الإجمالي']);
-          final now = DateTime.now();
-          final legacyAll = await sl<OpeningBalancesRepository>().getLegacyBalances();
-          final buckets = <String, List<double>>{};
-          final types = <String, String>{};
-          for (final l in legacyAll) {
-            final key = '${l.partyType}:${l.partyName}';
-            types[key] = l.partyType == 'customer' ? 'عميل' : 'مورد';
-            buckets.putIfAbsent(key, () => [0, 0, 0, 0]);
-            final dt = DateTime.tryParse(l.docDate) ?? now;
-            final days = now.difference(dt).inDays;
-            final idx = days <= 30 ? 0 : (days <= 60 ? 1 : (days <= 90 ? 2 : 3));
-            buckets[key]![idx] += l.baseAmount;
-          }
+          title = 'تقرير أعمار الديون الحقيقية (0-30 / 31-60 / 61-90 / +90 يوم — الفواتير المفتوحة فقط)';
+          cols.addAll(['الجهة', 'النوع', '0 - 30 يوم', '31 - 60 يوم', '61 - 90 يوم', 'أكثر من 90 يوم', 'الإجمالي المفتوح']);
+          final agingRows = await reportsSvc.buildRealAgingReport();
           double grand = 0;
-          for (final entry in buckets.entries) {
-            final b = entry.value;
-            final tot = b[0] + b[1] + b[2] + b[3];
-            grand += tot;
+          for (final row in agingRows) {
+            grand += row.total;
             imgs.add(null);
             data.add([
-              entry.key.split(':').last,
-              types[entry.key] ?? '-',
-              _fmt.format(b[0]),
-              _fmt.format(b[1]),
-              _fmt.format(b[2]),
-              _fmt.format(b[3]),
-              _fmt.format(tot),
+              row.partyName,
+              row.partyType == 'customer' ? 'عميل' : 'مورد',
+              _fmt.format(row.bucket0To30),
+              _fmt.format(row.bucket31To60),
+              _fmt.format(row.bucket61To90),
+              _fmt.format(row.bucketOver90),
+              _fmt.format(row.total),
             ]);
           }
-          kpis['إجمالي الديون المُعمَّرة'] = '${_fmt.format(grand)} ر.ي';
+          kpis['عدد الحسابات المفتوحة'] = '${agingRows.length}';
+          kpis['إجمالي الديون المفتوحة المُعمَّرة'] = '${_fmt.format(grand)} ر.ي';
           break;
 
         case 'trial_balance':
@@ -377,61 +278,53 @@ class _ErpReportsHubScreenState extends State<ErpReportsHubScreen> {
           break;
 
         case 'balance_sheet':
-          title = 'قائمة المركز المالي (شامل ضمار المحل والأصول الثابتة)';
+          title = 'قائمة المركز المالي (شامل الدرج والمحافظ الإلكترونية وضمار المحل والأصول الثابتة)';
           cols.addAll(['البند المحاسبي', 'التصنيف', 'القيمة (ر.ي)']);
-          final cash = await ShiftManagerService.calculateSystemDrawerBalance();
-          final invVal = ((await db.customSelect('SELECT COALESCE(SUM(quantity * purchase_price), 0) AS v FROM batches WHERE quantity > 0;').getSingle()).data['v'] as num?)?.toDouble() ?? 0;
-          final assetsVal = ((await db.customSelect('SELECT COALESCE(SUM(current_value), 0) AS v FROM fixed_assets WHERE is_active = 1;').getSingle()).data['v'] as num?)?.toDouble() ?? 0;
-          final snap = await sl<OpeningBalancesRepository>().computeCapitalReconciliation();
-          final ownerCap = await sl<OpeningBalancesRepository>().getCurrentNetOwnerCapital();
-
-          final totalAssets = cash + invVal + snap.customerReceivablesTotal + assetsVal;
-          final totalLiab = snap.supplierPayablesTotal + snap.customerCreditsTotal;
+          final bs = await reportsSvc.buildBalanceSheet();
+          final walletNames = bs.walletBreakdown.isEmpty
+              ? 'لا توجد محافظ'
+              : bs.walletBreakdown.map((w) => '${w.name}: ${_fmt.format(w.balance)}').join(' • ');
 
           final bsRows = [
-            ['الصندوق النقدي (درج الصيدلية)', 'أصول متداولة', _fmt.format(cash)],
-            ['المخزون الدوائي بالتكلفة', 'أصول متداولة', _fmt.format(invVal)],
-            ['ذمم العملاء (الديون لنا)', 'أصول متداولة', _fmt.format(snap.customerReceivablesTotal)],
-            ['الأصول الثابتة والتجهيزات (مربوطة تلقائياً)', 'أصول ثابتة', _fmt.format(assetsVal)],
-            ['ذمم الموردين والالتزامات', 'خصوم متداولة', _fmt.format(totalLiab)],
-            ['ضمار المحل (رأس المال المعتمد)', 'حقوق ملكية', _fmt.format(ownerCap)],
+            ['الصندوق النقدي (درج الصيدلية)', 'أصول متداولة', _fmt.format(bs.cashInDrawer)],
+            ['المحافظ الإلكترونية ($walletNames)', 'أصول متداولة', _fmt.format(bs.walletsTotal)],
+            ['المخزون الدوائي بالتكلفة', 'أصول متداولة', _fmt.format(bs.inventoryCostValue)],
+            ['ذمم العملاء (الديون لنا)', 'أصول متداولة', _fmt.format(bs.customerReceivables)],
+            ['الأصول الثابتة والتجهيزات (مربوطة تلقائياً)', 'أصول ثابتة', _fmt.format(bs.fixedAssetsValue)],
+            ['ذمم الموردين والالتزامات', 'خصوم متداولة', _fmt.format(bs.totalLiabilities)],
+            ['ضمار المحل (رأس المال المعتمد)', 'حقوق ملكية', _fmt.format(bs.ownerCapital)],
+            ['صافي أرباح/خسائر الفترة الحالية', 'حقوق ملكية', _fmt.format(bs.currentNetProfit)],
           ];
           data.addAll(bsRows);
           imgs.addAll(List.filled(bsRows.length, null));
-          kpis['إجمالي الأصول'] = '${_fmt.format(totalAssets)} ر.ي';
-          kpis['الأصول الثابتة'] = '${_fmt.format(assetsVal)} ر.ي';
-          kpis['إجمالي الخصوم'] = '${_fmt.format(totalLiab)} ر.ي';
-          kpis['ضمار المحل (رأس المال)'] = '${_fmt.format(ownerCap)} ر.ي';
+          kpis['إجمالي الأصول'] = '${_fmt.format(bs.totalAssets)} ر.ي';
+          kpis['المحافظ الإلكترونية'] = '${_fmt.format(bs.walletsTotal)} ر.ي';
+          kpis['الأصول الثابتة'] = '${_fmt.format(bs.fixedAssetsValue)} ر.ي';
+          kpis['إجمالي الخصوم'] = '${_fmt.format(bs.totalLiabilities)} ر.ي';
+          kpis['ضمار المحل (رأس المال)'] = '${_fmt.format(bs.ownerCapital)} ر.ي';
           break;
 
         case 'income':
-          title = 'قائمة الدخل والأرباح والخسائر (شامل الخصومات الفعلية)';
+          title = 'قائمة الدخل والأرباح والخسائر (شامل الخصومات والمرتجعات — مستثني تصفير الدرج)';
           cols.addAll(['البند', 'القيمة (ر.ي)']);
-          final grossSalesTot = ((await db.customSelect('SELECT COALESCE(SUM(sub_total), 0) AS v FROM sales WHERE status NOT IN (\'cancelled\', \'void\');').getSingle()).data['v'] as num?)?.toDouble() ?? 0;
-          final discTot = ((await db.customSelect('SELECT COALESCE(SUM(discount), 0) AS v FROM sales WHERE status NOT IN (\'cancelled\', \'void\');').getSingle()).data['v'] as num?)?.toDouble() ?? 0;
-          final salesTot = ((await db.customSelect('SELECT COALESCE(SUM(total_amount), 0) AS v FROM sales WHERE status NOT IN (\'cancelled\', \'void\');').getSingle()).data['v'] as num?)?.toDouble() ?? 0;
-          final returnsTot = ((await db.customSelect('SELECT COALESCE(SUM(total_amount), 0) AS v FROM returns WHERE sale_id IS NOT NULL;').getSingle()).data['v'] as num?)?.toDouble() ?? 0;
-          final cogsTot = ((await db.customSelect('SELECT COALESCE(SUM(si.quantity * COALESCE(b.purchase_price, m.purchase_price, 0)), 0) AS v FROM sale_items si LEFT JOIN batches b ON b.id = si.batch_id LEFT JOIN medicines m ON m.id = si.medicine_id;').getSingle()).data['v'] as num?)?.toDouble() ?? 0;
-          final expTot = ((await db.customSelect('SELECT COALESCE(SUM(amount), 0) AS v FROM expenses;').getSingle()).data['v'] as num?)?.toDouble() ?? 0;
-          final netSales = salesTot - returnsTot;
-          final grossProfit = netSales - cogsTot;
-          final netProfit = grossProfit - expTot;
+          final inc = await reportsSvc.buildIncomeStatement();
 
           final incRows = [
-            ['إجمالي المبيعات قبل الخصم', _fmt.format(grossSalesTot > 0 ? grossSalesTot : salesTot)],
-            ['(-) خصومات المبيعات', _fmt.format(discTot)],
-            ['(-) مردودات المبيعات', _fmt.format(returnsTot)],
-            ['صافي المبيعات', _fmt.format(netSales)],
-            ['(-) تكلفة البضاعة المباعة', _fmt.format(cogsTot)],
-            ['مجمل الربح', _fmt.format(grossProfit)],
-            ['(-) المصروفات التشغيلية', _fmt.format(expTot)],
-            ['صافي الربح / الخسارة', _fmt.format(netProfit)],
+            ['إجمالي المبيعات قبل الخصم', _fmt.format(inc.grossSalesBeforeDiscount)],
+            ['(-) خصومات المبيعات', _fmt.format(inc.totalDiscounts)],
+            ['(-) مردودات المبيعات', _fmt.format(inc.returnsTotal)],
+            ['صافي المبيعات', _fmt.format(inc.netSales)],
+            ['(-) صافي تكلفة البضاعة المباعة (بعد طرح تكلفة المرتجعات)', _fmt.format(inc.netCogs)],
+            ['مجمل الربح', _fmt.format(inc.grossProfit)],
+            ['(-) المصروفات التشغيلية (مستثني تصفير الدرج للخزنة)', _fmt.format(inc.operatingExpenses)],
+            ['صافي الربح / الخسارة', _fmt.format(inc.netProfit)],
           ];
           data.addAll(incRows);
           imgs.addAll(List.filled(incRows.length, null));
-          kpis['صافي المبيعات'] = '${_fmt.format(netSales)} ر.ي';
-          kpis['إجمالي الخصومات'] = '${_fmt.format(discTot)} ر.ي';
-          kpis['صافي الربح'] = '${_fmt.format(netProfit)} ر.ي';
+          kpis['صافي المبيعات'] = '${_fmt.format(inc.netSales)} ر.ي';
+          kpis['صافي التكلفة (COGS)'] = '${_fmt.format(inc.netCogs)} ر.ي';
+          kpis['المصروفات التشغيلية'] = '${_fmt.format(inc.operatingExpenses)} ر.ي';
+          kpis['صافي الربح'] = '${_fmt.format(inc.netProfit)} ر.ي';
           break;
 
         case 'stock_val':
@@ -554,7 +447,10 @@ class _ErpReportsHubScreenState extends State<ErpReportsHubScreen> {
           kpis['التسويات المخزنية'] = '${recons.length}';
           break;
       }
-    } catch (_) {}
+    } catch (e, st) {
+      debugPrint('[ErpReportsHubScreen] Report "$_selectedReport" failed: $e\n$st');
+      errorMessage = 'تعذر تحميل التقرير ($_selectedReport): $e';
+    }
 
     if (!mounted) return;
     setState(() {
@@ -564,6 +460,7 @@ class _ErpReportsHubScreenState extends State<ErpReportsHubScreen> {
       _rowImagePaths = imgs;
       _kpis = kpis;
       _currentStatementBalance = stmtBal;
+      _reportError = errorMessage;
       _loading = false;
     });
   }
@@ -592,7 +489,9 @@ class _ErpReportsHubScreenState extends State<ErpReportsHubScreen> {
     try {
       final fontData = await rootBundle.load('assets/fonts/Cairo-Regular.ttf');
       arabicFont = pw.Font.ttf(fontData);
-    } catch (_) {}
+    } catch (e) {
+      debugPrint('Cairo TTF fallback: $e');
+    }
 
     final pageFormat = thermal80mm ? PdfPageFormat.roll80 : PdfPageFormat.a4;
     final theme = arabicFont != null ? pw.ThemeData.withFont(base: arabicFont, bold: arabicFont) : null;
@@ -756,8 +655,32 @@ class _ErpReportsHubScreenState extends State<ErpReportsHubScreen> {
                   Expanded(
                     child: _loading
                         ? const Center(child: CircularProgressIndicator())
-                        : _rows.isEmpty
-                            ? const Center(child: Text('لا توجد بيانات مطابقة لهذا التقرير حالياً.'))
+                        : _reportError != null
+                            ? Center(
+                                child: Padding(
+                                  padding: const EdgeInsets.all(24),
+                                  child: Column(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Icon(Icons.error_outline_rounded, size: 48, color: Colors.red.shade600),
+                                      const SizedBox(height: 10),
+                                      Text(
+                                        _reportError!,
+                                        textAlign: TextAlign.center,
+                                        style: TextStyle(color: Colors.red.shade800, fontWeight: FontWeight.bold),
+                                      ),
+                                      const SizedBox(height: 12),
+                                      FilledButton.icon(
+                                        icon: const Icon(Icons.refresh),
+                                        label: const Text('إعادة المحاولة'),
+                                        onPressed: _loadReport,
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              )
+                            : _rows.isEmpty
+                                ? const Center(child: Text('لا توجد بيانات مطابقة لهذا التقرير حالياً.'))
                             : SingleChildScrollView(
                                 padding: const EdgeInsets.symmetric(horizontal: 12),
                                 child: SingleChildScrollView(

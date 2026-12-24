@@ -93,6 +93,14 @@ class _VendorReturnDialogState extends ConsumerState<_VendorReturnDialog> {
     );
   }
 
+  @override
+  void dispose() {
+    _qtyController.dispose();
+    _amountController.dispose();
+    _reasonController.dispose();
+    super.dispose();
+  }
+
   void _submit() async {
     Navigator.pop(context);
     ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('تم تسجيل الطلب بنجاح')));

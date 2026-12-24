@@ -79,12 +79,14 @@ class _CsvImportScreenState extends State<CsvImportScreen> {
               Row(
                 children: [
                   Expanded(
-                    child: TextField(
-                      readOnly: true,
-                      controller: TextEditingController(text: _selectedDirectory ?? 'لم يتم اختيار مجلد'),
+                    child: InputDecorator(
                       decoration: const InputDecoration(
                         labelText: 'مسار المجلد',
                         border: OutlineInputBorder(),
+                      ),
+                      child: Text(
+                        _selectedDirectory ?? 'لم يتم اختيار مجلد',
+                        overflow: TextOverflow.ellipsis,
                       ),
                     ),
                   ),

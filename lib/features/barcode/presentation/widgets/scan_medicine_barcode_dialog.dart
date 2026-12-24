@@ -113,6 +113,16 @@ class _ScanMedicineBarcodeDialogState extends ConsumerState<ScanMedicineBarcodeD
 
   String get _initialCleanBarcode => _cleanBarcode(widget.currentBarcode);
 
+  void _onScannerFocusChanged() {
+    if (_scannerFocusNode.hasFocus && _barcodeCtrl.text.isNotEmpty) {
+      _barcodeCtrl.selection = TextSelection(
+        baseOffset: 0,
+        extentOffset: _barcodeCtrl.text.length,
+      );
+    }
+    if (mounted) setState(() {});
+  }
+
   @override
   void initState() {
     super.initState();
@@ -125,16 +135,7 @@ class _ScanMedicineBarcodeDialogState extends ConsumerState<ScanMedicineBarcodeD
       CurvedAnimation(parent: _pulseCtrl, curve: Curves.easeInOut),
     );
 
-    _scannerFocusNode.addListener(() {
-      if (_scannerFocusNode.hasFocus && _barcodeCtrl.text.isNotEmpty) {
-        // تحديد النص بالكامل تلقائياً لكي يستبدله جهاز القارئ مباشرة عند مسح العلبة
-        _barcodeCtrl.selection = TextSelection(
-          baseOffset: 0,
-          extentOffset: _barcodeCtrl.text.length,
-        );
-      }
-      if (mounted) setState(() {});
-    });
+    _scannerFocusNode.addListener(_onScannerFocusChanged);
 
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
@@ -153,6 +154,7 @@ class _ScanMedicineBarcodeDialogState extends ConsumerState<ScanMedicineBarcodeD
   @override
   void dispose() {
     _debounce?.cancel();
+    _scannerFocusNode.removeListener(_onScannerFocusChanged);
     _pulseCtrl.dispose();
     _scannerFocusNode.dispose();
     _barcodeCtrl.dispose();

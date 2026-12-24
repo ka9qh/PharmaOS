@@ -31,13 +31,26 @@ supabase/functions/.env
 *.tgz
 *.zip
 *.log
-/assets/data/
+/assets/data/*
+!/assets/data/.gitkeep
 /seed_data/
 # حزم التطبيقات التنفيذية الكبيرة
 *.apk
 /releases/*.apk
 
-# ملفات الاختبار المؤقتة
+# ملفات الاختبار والتطوير المؤقتة
 scratch/
 mobile/pharmaos_owner_app/bin/
 *.ps1
+.vs/
+errors.txt
+temp_*.txt
+/test_*.dart
+fix.py
+test_db.js
+PROJECT_TREE.txt
+task.md
+requirements_text.txt
+requirements.pdf
+package.json
+package-lock.json

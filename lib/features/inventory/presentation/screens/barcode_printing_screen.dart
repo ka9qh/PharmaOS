@@ -36,6 +36,14 @@ class _BarcodePrintingScreenState extends ConsumerState<BarcodePrintingScreen> {
   final TextEditingController _widthCtrl = TextEditingController(text: '50');
   final TextEditingController _heightCtrl = TextEditingController(text: '25');
 
+  @override
+  void dispose() {
+    _searchController.dispose();
+    _widthCtrl.dispose();
+    _heightCtrl.dispose();
+    super.dispose();
+  }
+
   Future<void> _search(String query) async {
     if (query.trim().isEmpty) {
       setState(() => _searchResults.clear());

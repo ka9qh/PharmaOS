@@ -204,6 +204,9 @@ class CustomWidgetsManagementWidget extends ConsumerWidget {
           }
         ),
       ),
-    );
+    ).whenComplete(() => Future.delayed(const Duration(milliseconds: 300), () {
+          labelController.dispose();
+          actionDataController.dispose();
+        }));
   }
 }

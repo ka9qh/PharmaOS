@@ -63,6 +63,10 @@ class AccountingScreen extends ConsumerWidget {
         ),
       ),
     );
+    Future.delayed(const Duration(milliseconds: 300), () {
+      amountController.dispose();
+      notesController.dispose();
+    });
   }
 
   @override

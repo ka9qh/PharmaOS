@@ -821,4 +821,6 @@ Future<void> showManualAddToCartDialog(
       ),
     ),
   );
+  _debounceTimer?.cancel();
+  Future.delayed(const Duration(milliseconds: 300), () => searchController.dispose());
 }

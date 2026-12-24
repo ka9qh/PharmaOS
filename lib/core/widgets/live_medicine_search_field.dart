@@ -43,19 +43,21 @@ class _LiveMedicineSearchFieldState extends State<LiveMedicineSearchField> {
   bool _showDropdown = false;
   List<MedicineEntity> _results = [];
 
+  void _onFocusChanged() {
+    if (!_focusNode.hasFocus && mounted) {
+      Future.delayed(const Duration(milliseconds: 180), () {
+        if (mounted && !_focusNode.hasFocus) {
+          setState(() => _showDropdown = false);
+        }
+      });
+    }
+  }
+
   @override
   void initState() {
     super.initState();
     _ctrl = TextEditingController(text: widget.initialText);
-    _focusNode.addListener(() {
-      if (!_focusNode.hasFocus && mounted) {
-        Future.delayed(const Duration(milliseconds: 180), () {
-          if (mounted && !_focusNode.hasFocus) {
-            setState(() => _showDropdown = false);
-          }
-        });
-      }
-    });
+    _focusNode.addListener(_onFocusChanged);
   }
 
   @override
@@ -71,6 +73,7 @@ class _LiveMedicineSearchFieldState extends State<LiveMedicineSearchField> {
   @override
   void dispose() {
     _debounce?.cancel();
+    _focusNode.removeListener(_onFocusChanged);
     _ctrl.dispose();
     _focusNode.dispose();
     super.dispose();

@@ -604,6 +604,11 @@ class _InvoiceDetailsScreenState extends ConsumerState<InvoiceDetailsScreen> {
             },
           ),
         );
+        Future.delayed(const Duration(milliseconds: 300), () {
+          qtyController.dispose();
+          reasonController.dispose();
+          repBatchController.dispose();
+        });
       },
     );
   }
@@ -867,6 +872,10 @@ class _InvoiceDetailsScreenState extends ConsumerState<InvoiceDetailsScreen> {
         ),
       ),
     );
+    Future.delayed(const Duration(milliseconds: 300), () {
+      amountController.dispose();
+      noteController.dispose();
+    });
   }
 
   Future<void> _processPayment(InvoiceEntity inv, double amount, String notes) async {

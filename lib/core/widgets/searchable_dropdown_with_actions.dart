@@ -110,6 +110,7 @@ class _SearchDialogState<T> extends State<_SearchDialog<T>> {
 
   @override
   void dispose() {
+    _searchController.removeListener(_filter);
     _searchController.dispose();
     super.dispose();
   }

@@ -56,6 +56,10 @@ class _MultiUnitQuantityWidgetState extends State<MultiUnitQuantityWidget> {
 
   @override
   void dispose() {
+    _cartonCtrl.removeListener(_notifyChange);
+    _packCtrl.removeListener(_notifyChange);
+    _stripCtrl.removeListener(_notifyChange);
+    _pillCtrl.removeListener(_notifyChange);
     _cartonCtrl.dispose();
     _packCtrl.dispose();
     _stripCtrl.dispose();

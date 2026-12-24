@@ -151,6 +151,10 @@ class _DevicesBranchesManagementScreenState extends State<DevicesBranchesManagem
         ],
       ),
     );
+    Future.delayed(const Duration(milliseconds: 300), () {
+      nameController.dispose();
+      codeController.dispose();
+    });
   }
 
   void _showUpgradeToMultiBranchDialog() {
@@ -257,6 +261,7 @@ class _DevicesBranchesManagementScreenState extends State<DevicesBranchesManagem
         ),
       ),
     );
+    Future.delayed(const Duration(milliseconds: 300), nameController.dispose);
   }
 
   @override

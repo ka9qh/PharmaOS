@@ -63,6 +63,8 @@ import 'package:pharmaos/features/inventory/data/repositories/inventory_reposito
 import 'package:pharmaos/features/messaging/data/messaging_service.dart';
 import 'package:pharmaos/features/opening_balances/data/opening_balances_repository.dart';
 import 'package:pharmaos/features/purchases/data/datasources/purchases_datasource.dart';
+import 'package:pharmaos/features/reports/data/erp_reports_service.dart';
+import 'package:pharmaos/features/returns/data/datasources/returns_datasource.dart';
 import 'package:pharmaos/features/workers/data/repositories/payroll_repository_impl.dart';
 import 'package:pharmaos/features/sales/data/datasources/sales_datasource.dart';
 import 'package:pharmaos/features/sales/domain/entities/sales_entity.dart';
@@ -2648,6 +2650,238 @@ void main() {
       );
 
       print('EXPERT_AUDIT_21_OK: settlements=${settlementRows.length} | backupIsolation=OK | offlinePrune=OK | corruptRestoreBlocked=OK | customerOverpayBlocked=OK | payrollGuard=OK | purchaseGuard=OK');
+    });
+
+    test('Batch 1 Audit #22: Zero-Discrepancy ERP Reports Hub (5 Fixes) + Fast Returns Batch Lookup + RefreshBus', () async {
+      final reportsSvc = ErpReportsService(db, openingRepo);
+      final purchasesDs = PurchasesDataSourceImpl(db, glRepo);
+      final returnsDs = ReturnsDataSourceImpl(db, glRepo);
+      final inventoryDs = InventoryDataSourceImpl(db, glRepo);
+      final suppReturnsRepo = SupplierReturnsRepository(db, glRepo);
+      final cashDs = CashRegisterDataSourceImpl(db);
+
+      // تهيئة وردية بعهدة نقدية + محفظة إلكترونية
+      await ShiftManagerService.startNewShift(
+        expectedOpeningCash: 50000.0,
+        countedOpeningCash: 50000.0,
+        cashierName: 'المدير العام',
+      );
+      await cashDs.addWallet('محفظة الكريمي');
+      final wallets = await cashDs.getWallets();
+      final walletId = wallets.first.id;
+
+      // إنشاء مورد، عميل، وصنف دواء
+      final supId = await db.into(db.suppliers).insert(SuppliersCompanion.insert(name: 'شركة الدقة المحاسبية'));
+      final custId = await db.into(db.customers).insert(CustomersCompanion.insert(name: 'عميل الدقة'));
+      final medId = await db.into(db.medicines).insert(
+        MedicinesCompanion.insert(
+          sku: 'B1-MED-22',
+          barcode: '6280000222',
+          nameAr: 'دواء الدقة 500',
+          purchasePrice: 100.0,
+          sellingPrice: 200.0,
+          qtyPerPack: const drift.Value(1),
+          qtyPerStrip: const drift.Value(1),
+        ),
+      );
+
+      // 1. كشف الحساب الموحّد للمورد: دين قديم 100,000 + شراء آجل 50,000 - مرتجع مورد 10,000 - سداد 20,000 = 120,000.00
+      await openingRepo.addLegacyBalance(
+        partyType: 'supplier',
+        partyId: supId,
+        partyName: 'شركة الدقة المحاسبية',
+        invoiceNumber: 'OLD-SUP-22',
+        direction: 'credit_payable',
+        amount: 100000,
+        currencyCode: 'YER_OLD',
+        docDate: '2026-01-01', // عمره > 90 يوماً
+      );
+      final pur = await purchasesDs.createPurchaseTransactional(
+        supplierId: supId,
+        supplierInvoiceRef: 'PUR-B1-22',
+        paidAmount: 0,
+        items: [
+          (
+            medicineId: medId,
+            quantity: 500, // 500 * 100 = 50,000
+            unitCost: 100.0,
+            sellingPrice: 200.0,
+            batchNumber: 'B22-1',
+            expiryDate: DateTime(2028, 12, 31),
+            qtyCarton: 0,
+            qtyPack: 500,
+            qtyStrip: 0,
+            qtyPill: 0,
+          ),
+        ],
+      );
+      final batch = await (db.select(db.batches)..where((b) => b.medicineId.equals(medId))).getSingle();
+      await suppReturnsRepo.createSupplierReturnTransactional(
+        supplierId: supId,
+        purchaseInvoiceId: pur.id,
+        reason: 'مرتجع فحص الدقة',
+        items: [
+          SupplierReturnDraftItem(
+            medicineId: medId,
+            medicineName: 'دواء الدقة 500',
+            batchId: batch.id,
+            batchNo: 'B22-1',
+            availableQtyAtSelection: 500,
+            quantity: 100, // 100 * 100 = 10,000
+            unitType: 'pill',
+            unitQty: 100,
+            unitCost: 100.0,
+            lineTotal: 10000.0,
+          ),
+        ],
+      );
+      await openingRepo.settlePartyDebt(
+        partyType: 'supplier',
+        partyId: supId,
+        partyName: 'شركة الدقة المحاسبية',
+        amount: 20000,
+        paymentMethod: 'نقدي',
+        notes: 'سداد جزء من المديونية',
+      );
+
+      final unifiedDirect = await openingRepo.getUnifiedPartyAccount(partyType: 'supplier', partyId: supId);
+      final hubStatement = await reportsSvc.buildUnifiedPartyStatement(partyType: 'supplier', partyId: supId);
+      expect(unifiedDirect.netBaseBalance, closeTo(120000.0, 0.001));
+      expect(hubStatement.netBaseBalance, closeTo(120000.0, 0.001));
+      expect((hubStatement.netBaseBalance - unifiedDirect.netBaseBalance).abs(), equals(0.0));
+
+      // 2. أعمار الديون الحقيقية (FIFO):
+      // دين قديم (2026-01-01): 100,000 - (10,000 مرتجع + 20,000 سداد) = 70,000 متبقية في >90 يوم
+      // فاتورة شراء جديدة (اليوم): 50,000 في 0-30 يوم => الإجمالي 120,000 بالمللي!
+      // كما نسجل ديناً على عميل ونسدّده بالكامل للتأكد أنه لا يظهر إطلاقاً في أعمار الديون!
+      await openingRepo.addLegacyBalance(
+        partyType: 'customer',
+        partyId: custId,
+        partyName: 'عميل الدقة',
+        invoiceNumber: 'OLD-CUST-PAID',
+        direction: 'debit_receivable',
+        amount: 8000,
+        currencyCode: 'YER_OLD',
+        docDate: '2025-05-01',
+      );
+      await openingRepo.settlePartyDebt(
+        partyType: 'customer',
+        partyId: custId,
+        partyName: 'عميل الدقة',
+        amount: 8000,
+        paymentMethod: 'نقدي',
+      );
+      final aging = await reportsSvc.buildRealAgingReport(asOf: DateTime(2026, 12, 25));
+      expect(aging.any((r) => r.partyType == 'customer' && r.partyId == custId), isFalse,
+          reason: 'العميل المسدّد بالكامل يجب ألا يظهر في أعمار الديون');
+      final supAging = aging.firstWhere((r) => r.partyType == 'supplier' && r.partyId == supId);
+      expect(supAging.total, closeTo(120000.0, 0.01));
+      expect(supAging.bucketOver90, closeTo(70000.0, 0.01));
+      expect(supAging.bucket0To30, closeTo(50000.0, 0.01));
+
+      // 3. قائمة الدخل (الأرباح والخسائر):
+      // بيع نقدي 10 وحدات (2000 بيع، 1000 تكلفة) + بيع بالمحفظة 5 وحدات (1000 بيع، 500 تكلفة)
+      // مرتجع 2 وحدة من البيع النقدي (400 مرتجع بيع، 200 تكلفة مرتجعة)
+      // مصروف فعلي 300 + سند 'تصفير الدرج وتوريد للخزنة' بمبلغ 15,000 (يجب استبعاده من المصروفات!)
+      final saleCash = await salesDs.createSaleTransactional(
+        items: [
+          CartLineInput(
+            medicineId: medId,
+            medicineName: 'دواء الدقة 500',
+            quantity: 10,
+            unitPrice: 200,
+            unitName: 'علبة',
+            conversionFactor: 1,
+            selectedQuantity: 10,
+          ),
+        ],
+        discount: 0,
+        paymentMethod: 'نقدي',
+      );
+      await salesDs.createSaleTransactional(
+        items: [
+          CartLineInput(
+            medicineId: medId,
+            medicineName: 'دواء الدقة 500',
+            quantity: 5,
+            unitPrice: 200,
+            unitName: 'علبة',
+            conversionFactor: 1,
+            selectedQuantity: 5,
+          ),
+        ],
+        discount: 0,
+        paymentMethod: 'محفظة',
+        walletId: walletId,
+        walletName: 'محفظة الكريمي',
+      );
+      final saleItem = await (db.select(db.saleItems)..where((si) => si.saleId.equals(saleCash.id))).getSingle();
+      final busBeforeRet = AppRefreshBus.version.value;
+      await returnsDs.createCustomerReturnTransactional(
+        saleItemId: saleItem.id,
+        quantity: 2,
+        paymentMethod: 'نقدي',
+        settlementMethod: 'refund',
+        reason: 'فحص COGS المرتجع',
+      );
+      expect(AppRefreshBus.version.value, greaterThan(busBeforeRet),
+          reason: 'يجب إطلاق AppRefreshBus فور نجاح المرتجع');
+
+      await db.into(db.expenses).insert(
+        ExpensesCompanion.insert(
+          category: 'كهرباء ومياه',
+          amount: 300,
+          paymentMethod: const drift.Value('نقدي'),
+          notes: const drift.Value('فاتورة كهرباء'),
+        ),
+      );
+      await db.into(db.expenses).insert(
+        ExpensesCompanion.insert(
+          category: 'تصفير الدرج وتوريد للخزنة',
+          amount: 15000,
+          paymentMethod: const drift.Value('نقدي'),
+          notes: const drift.Value('توريد للخزنة الرئيسية'),
+        ),
+      );
+
+      final income = await reportsSvc.buildIncomeStatement();
+      expect(income.salesTotal, closeTo(3000.0, 0.01));
+      expect(income.returnsTotal, closeTo(400.0, 0.01));
+      expect(income.netSales, closeTo(2600.0, 0.01));
+      expect(income.grossCogs, closeTo(1500.0, 0.01));
+      expect(income.returnedCogs, closeTo(200.0, 0.01));
+      expect(income.netCogs, closeTo(1300.0, 0.01));
+      expect(income.grossProfit, closeTo(1300.0, 0.01));
+      expect(income.operatingExpenses, closeTo(300.0, 0.01),
+          reason: 'يجب استبعاد تصفير الدرج وتوريد للخزنة من المصروفات التشغيلية');
+      expect(income.netProfit, closeTo(1000.0, 0.01));
+
+      // 4. المركز المالي يشمل أرصدة المحافظ الإلكترونية بوضوح (1,000 في محفظة الكريمي)
+      final bs = await reportsSvc.buildBalanceSheet();
+      expect(bs.walletsTotal, closeTo(1000.0, 0.01));
+      expect(
+        bs.totalAssets,
+        closeTo(
+          bs.inventoryCostValue +
+              bs.customerReceivables +
+              bs.cashInDrawer +
+              bs.walletsTotal +
+              bs.fixedAssetsValue,
+          0.01,
+        ),
+      );
+
+      // 5. سرعة استعلام المرتجعات (WHERE id IN) + إطلاق AppRefreshBus في المخزون
+      final recentSales = await returnsDs.getRecentSalesForReturns(limit: 50);
+      expect(recentSales.length, equals(2));
+      expect(recentSales.first.items.first.medicineName, equals('دواء الدقة 500'));
+
+      final busBeforeInv = AppRefreshBus.version.value;
+      await inventoryDs.writeOffStock(medicineId: medId, quantity: 1, reason: 'فحص تحديث المخزون');
+      expect(AppRefreshBus.version.value, greaterThan(busBeforeInv),
+          reason: 'يجب إطلاق AppRefreshBus فور نجاح تعديل المخزون');
+
+      print('BATCH1_AUDIT_22_OK: unifiedDiff=0.00 | agingOpenOnly=OK | netProfit=${income.netProfit} | walletsInBS=${bs.walletsTotal} | fastReturns=OK');
     });
   });
 }

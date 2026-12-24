@@ -62,6 +62,11 @@ class NeededItemsScreen extends ConsumerWidget {
         ],
       ),
     );
+    Future.delayed(const Duration(milliseconds: 300), () {
+      itemController.dispose();
+      notesController.dispose();
+      customerController.dispose();
+    });
   }
 
   @override

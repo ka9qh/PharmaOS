@@ -288,7 +288,7 @@ class CashRegisterScreen extends ConsumerWidget {
           ),
         ],
       ),
-    );
+    ).whenComplete(() => Future.delayed(const Duration(milliseconds: 300), () => controller.dispose()));
   }
 
   void _confirmDeleteWallet(BuildContext context, WidgetRef ref, int id, String name) {

@@ -249,7 +249,7 @@ class _WalletsManagementWidgetState extends ConsumerState<WalletsManagementWidge
           },
         ),
       ),
-    );
+    ).whenComplete(() => Future.delayed(const Duration(milliseconds: 300), () => controller.dispose()));
   }
 
   void _confirmDelete(BuildContext context, WidgetRef ref, int id, String name) {

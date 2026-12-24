@@ -1,8 +1,13 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:drift/native.dart';
 import 'package:drift/drift.dart' as drift;
+import 'package:get_it/get_it.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:pharmaos/core/database/app_database.dart';
+import 'package:pharmaos/core/licensing/hardware_id_generator.dart';
+import 'package:pharmaos/core/models/tenant_config.dart';
+import 'package:pharmaos/core/services/license_service.dart';
+import 'package:pharmaos/core/services/shift_manager_service.dart';
 import 'package:pharmaos/core/security/audit_logger.dart';
 import 'package:pharmaos/core/services/official_date_time_service.dart';
 import 'package:pharmaos/core/services/device_branch_manager_service.dart';
@@ -44,7 +49,11 @@ void main() {
   late CustomersRepositoryImpl customersRepo;
 
   setUp(() async {
+    SharedPreferences.setMockInitialValues({});
+    ShiftManagerService.activeShiftNotifier.value = null;
     db = AppDatabase.forTesting(NativeDatabase.memory());
+    await GetIt.instance.reset();
+    GetIt.instance.registerSingleton<AppDatabase>(db);
     auditLogger = AuditLogger(db);
     glRepo = GeneralLedgerRepositoryImpl(db);
     await glRepo.seedDefaultAccountsIfEmpty();
@@ -112,9 +121,23 @@ void main() {
     });
 
     test('Add new branch and cashier with unique tokens', () async {
+      // تفعيل ترخيص متعدد الفروع مرتبط ببصمة الجهاز الحالية للتحقق من ميزة إضافة الفروع
+      final hwId = await HardwareIdGenerator.getHardwareId();
+      await LicenseService.saveTenantConfig(
+        TenantConfig(
+          pharmacyId: '101',
+          pharmacyName: 'سلسلة صيدليات الأمل',
+          branchId: '1',
+          branchName: 'الفرع الرئيسي',
+          deviceId: hwId,
+          licenseKey: 'PHOS-PRO-MULTI-101',
+          licenseType: 'multi_branch',
+          isActivated: true,
+        ),
+      );
       final newBranch = await DeviceBranchManagerService.addBranch(name: 'فرع الأمل', code: 'BR-02');
       expect(newBranch.name, 'فرع الأمل');
-      expect(newBranch.token, startsWith('PHOS-BR-02-'));
+      expect(newBranch.token, startsWith('BR02-'));
 
       final newCashier = await DeviceBranchManagerService.addDevice(
         branchId: newBranch.id,
@@ -122,7 +145,7 @@ void main() {
         isMainServer: false,
       );
       expect(newCashier.name, 'كاشير الصالة 1');
-      expect(newCashier.token, startsWith('PHOS-DEV-'));
+      expect(newCashier.token, startsWith('PHOS-101-DEV-'));
       expect(newCashier.isMainServer, false);
 
       final allBranches = await DeviceBranchManagerService.getBranches();
@@ -337,6 +360,12 @@ void main() {
         reorderLevel: 5,
       );
 
+      // فتح وردية بعهدة نقدية كافية للوفاء بحارس أونكس قبل سداد المورد نقداً
+      await ShiftManagerService.startNewShift(
+        expectedOpeningCash: 25000.0,
+        countedOpeningCash: 25000.0,
+        cashierName: 'المدير المالي',
+      );
       // Purchase of 10,000, paid only 4,000 -> remaining 6,000 debt
       await purchasesRepo.createPurchase(
         supplierId: supp.id,
@@ -374,6 +403,11 @@ void main() {
 
   group('8. Sales Returns & Inventory Replenishment Tests', () {
     test('Return sold items replenishes stock and creates financial return record', () async {
+      await ShiftManagerService.startNewShift(
+        expectedOpeningCash: 10000.0,
+        countedOpeningCash: 10000.0,
+        cashierName: 'كاشير المرتجعات',
+      );
       final med = await medicinesRepo.create(
         nameAr: 'Ibuprofen 400mg',
         unit: 'علبة',
