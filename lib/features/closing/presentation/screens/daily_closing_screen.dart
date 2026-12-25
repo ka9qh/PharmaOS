@@ -8,6 +8,8 @@ import '../../../../core/di/service_locator.dart';
 import '../../../../core/database/app_database.dart';
 import '../../../../core/services/app_refresh_bus.dart';
 import '../../../../core/services/shift_manager_service.dart';
+import '../../../../core/services/connectivity_monitor_service.dart';
+import '../../../../core/services/multi_destination_backup_service.dart';
 
 import '../../../../core/widgets/section_help_button.dart';
 class DailyClosingScreen extends StatefulWidget {
@@ -276,6 +278,54 @@ class _DailyClosingScreenState extends State<DailyClosingScreen> with SingleTick
 
   Future<void> _performDailyClosing() async {
     setState(() => _isPerformingClosing = true);
+    // 1) إلزامية تأمين النسخة الاحتياطية وتأكيد وصولها لبوت تليجرام (عند توفر الإنترنت) قبل اعتماد إغلاق اليومية!
+    final onlineNow = await ConnectivityMonitorService.checkOnlineNow();
+    final backupRes = await MultiDestinationBackupService.performFullBackup(
+      triggerReason: 'إغلاق اليومية الشامل من شاشة الإغلاق',
+    );
+    if (onlineNow && !backupRes.telegramDone) {
+      if (mounted) {
+        setState(() => _isPerformingClosing = false);
+        showDialog(
+          context: context,
+          barrierDismissible: false,
+          builder: (ctx) => Directionality(
+            textDirection: TextDirection.rtl,
+            child: AlertDialog(
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+              title: const Row(
+                children: [
+                  Icon(Icons.warning_amber_rounded, color: Color(0xFFDC2626), size: 28),
+                  SizedBox(width: 8),
+                  Expanded(child: Text('لم يصل تأكيد استلام النسخة في بوت تليجرام')),
+                ],
+              ),
+              content: const Text(
+                'الإنترنت متصل حالياً ولكن لم يصل تأكيد وصول النسخة الاحتياطية إلى بوت تليجرام بعد.\n'
+                'لضمان أمان بيانات الصيدلية، لا يُعتمد إغلاق اليومية قبل تأكيد وصول النسخة للبوت. يرجى الضغط على «إعادة المحاولة الآن».',
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(ctx),
+                  child: const Text('إلغاء'),
+                ),
+                FilledButton.icon(
+                  style: FilledButton.styleFrom(backgroundColor: const Color(0xFF059669)),
+                  icon: const Icon(Icons.refresh_rounded, size: 18),
+                  label: const Text('إعادة المحاولة وإرسال للبوت الآن'),
+                  onPressed: () {
+                    Navigator.pop(ctx);
+                    _performDailyClosing();
+                  },
+                ),
+              ],
+            ),
+          ),
+        );
+      }
+      return;
+    }
+
     final path = await DailyClosingService.performDailyClosing(context);
     setState(() => _isPerformingClosing = false);
 
@@ -304,6 +354,17 @@ class _DailyClosingScreenState extends State<DailyClosingScreen> with SingleTick
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
+                  Text(
+                    backupRes.telegramDone
+                        ? '✅ تم تأكيد وصول النسخة الاحتياطية لبوت تليجرام وسوبا بيس (3 أيام) والمسار المخفي (14 يوماً).'
+                        : '⚠️ تم حفظ النسخة محلياً في المسار المخفي (أوفلاين) وسيتم رفعها تلقائياً لبوت تليجرام وسوبا بيس فور عودة الإنترنت.',
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.bold,
+                      color: backupRes.telegramDone ? const Color(0xFF065F46) : const Color(0xFFB45309),
+                    ),
+                  ),
+                  const SizedBox(height: 8),
                   const Text('تم حفظ وتصدير ملف تقرير اليومية ومزامنة النسخة الاحتياطية:'),
                   const SizedBox(height: 8),
                   Container(

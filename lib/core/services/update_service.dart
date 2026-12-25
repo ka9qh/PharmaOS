@@ -729,12 +729,17 @@ Remove-Item -LiteralPath \$MyInvocation.MyCommand.Path -Force -ErrorAction Silen
       final utf8WithBom = <int>[0xEF, 0xBB, 0xBF, ...utf8.encode(scriptContent)];
       await scriptFile.writeAsBytes(utf8WithBom, flush: true);
 
-      // مشغّل VBS منفصل يطلق PowerShell بنافذة مرئية واضحة (1) خارج Job Object التطبيق فلا يموت مع exit(0)
+      // مشغّل VBS بترميز UTF-16 LE مع BOM لدعم أسماء مستخدمي ويندوز العربية 100% ومنع قتل المحدّث عند exit(0)
       final escapedPs1 = scriptFile.path.replaceAll('"', '""');
       final vbsContent =
           'Set sh = CreateObject("WScript.Shell")\r\n'
           'sh.Run "powershell.exe -NoProfile -ExecutionPolicy Bypass -File ""$escapedPs1""", 1, False\r\n';
-      await vbsLauncher.writeAsString(vbsContent, flush: true);
+      final utf16LeBom = <int>[0xFF, 0xFE];
+      for (final unit in vbsContent.codeUnits) {
+        utf16LeBom.add(unit & 0xFF);
+        utf16LeBom.add((unit >> 8) & 0xFF);
+      }
+      await vbsLauncher.writeAsBytes(utf16LeBom, flush: true);
 
       await Process.start(
         'wscript.exe',
@@ -762,6 +767,8 @@ Remove-Item -LiteralPath \$MyInvocation.MyCommand.Path -Force -ErrorAction Silen
     String stageText = '';
     String sizeText = '';
     String? errorText;
+    int savedPartialBytes = 0;
+    bool partialChecked = false;
     int autoCountdown = autoStart ? 6 : 0;
     Timer? countdownTimer;
     bool timerInitialized = false;
@@ -773,6 +780,21 @@ Remove-Item -LiteralPath \$MyInvocation.MyCommand.Path -Force -ErrorAction Silen
       barrierDismissible: !update.isMandatory,
       builder: (ctx) => StatefulBuilder(
         builder: (context, setDialogState) {
+          if (!partialChecked) {
+            partialChecked = true;
+            getExistingPartialBytes(update).then((existing) {
+              if (existing > 0 && ctx.mounted) {
+                setDialogState(() {
+                  savedPartialBytes = existing;
+                  if (update.packageSizeBytes > 0) {
+                    progress = (existing / update.packageSizeBytes).clamp(0.0, 1.0);
+                    sizeText = '${formatMb(existing)} / ${formatMb(update.packageSizeBytes)}';
+                  }
+                });
+              }
+            });
+          }
+
           Future<void> startUpdateFlow() async {
             countdownTimer?.cancel();
             if (isRunningInsideArchiveTemp()) {
@@ -787,10 +809,11 @@ Remove-Item -LiteralPath \$MyInvocation.MyCommand.Path -Force -ErrorAction Silen
             setDialogState(() {
               autoCountdown = 0;
               isDownloading = true;
-              progress = 0.0;
+              if (savedPartialBytes == 0) progress = 0.0;
               errorText = null;
-              stageText = 'جاري أخذ نسخة احتياطية شاملة قبل التحديث...';
-              sizeText = '';
+              stageText = savedPartialBytes > 0
+                  ? 'جاري استئناف تنزيل التحديث من حيث توقف (${formatMb(savedPartialBytes)})...'
+                  : 'جاري أخذ نسخة احتياطية شاملة قبل التحديث...';
             });
 
             final zip = await downloadUpdatePackage(
@@ -802,6 +825,7 @@ Remove-Item -LiteralPath \$MyInvocation.MyCommand.Path -Force -ErrorAction Silen
                 if (ctx.mounted) {
                   setDialogState(() {
                     progress = pVal;
+                    savedPartialBytes = dl;
                     stageText = 'جاري تنزيل التحديث...';
                     sizeText = tot > 0 ? '${formatMb(dl)} / ${formatMb(tot)}' : formatMb(dl);
                   });
@@ -813,15 +837,24 @@ Remove-Item -LiteralPath \$MyInvocation.MyCommand.Path -Force -ErrorAction Silen
               if (ctx.mounted) {
                 setDialogState(() {
                   progress = 1.0;
-                  stageText = 'اكتمل التنزيل! جاري إغلاق النظام وتثبيت التحديث وإعادة الفتح...';
+                  stageText = 'اكتمل التنزيل وفحص السلامة! جاري تثبيت التحديث وإعادة فتح النظام تلقائياً...';
                 });
               }
               await Future.delayed(const Duration(milliseconds: 500));
-              await applyUpdateAndRestart(zip);
+              final applied = await applyUpdateAndRestart(zip);
+              if (!applied && ctx.mounted) {
+                setDialogState(() {
+                  isDownloading = false;
+                  errorText =
+                      'تم تنزيل حزمة التحديث وحفظها بالكامل، لكن تعذر تشغيل المثبّت التلقائي. تأكد أن النظام ليس داخل ملف مضغوط وأعد المحاولة.';
+                });
+              }
             } else if (ctx.mounted) {
               setDialogState(() {
                 isDownloading = false;
-                errorText = 'تعذر تنزيل التحديث حالياً. تأكد من الإنترنت وحاول مجدداً.';
+                errorText = savedPartialBytes > 0
+                    ? 'انقطع الإنترنت — تم حفظ التقدم (${formatMb(savedPartialBytes)}) وسيستكمل تلقائياً من حيث توقف عند الضغط مجدداً.'
+                    : 'تعذر تنزيل التحديث حالياً. تأكد من الإنترنت وحاول مجدداً.';
               });
             }
           }

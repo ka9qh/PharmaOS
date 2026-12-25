@@ -7,7 +7,8 @@
 
 import 'dart:async';
 import 'dart:io';
-import 'package:flutter/foundation.dart';
+import 'package:flutter/material.dart';
+import '../widgets/owner_floating_notification.dart';
 
 enum BackupSyncBannerKind {
   uploading,
@@ -144,6 +145,14 @@ class ConnectivityMonitorService {
       subtitle: 'تم تأمين النسخة ($fileName) على $targets.',
       timestamp: DateTime.now(),
     );
+    try {
+      OwnerFloatingNotification.show(
+        title: 'تم رفع آخر نسخة احتياطية للأمان ✅',
+        message: 'تم تأمين النسخة ($fileName) على $targets بنجاح.',
+        icon: Icons.cloud_done_rounded,
+        color: const Color(0xFF059669),
+      );
+    } catch (_) {}
     // إخفاء إشعار النجاح تلقائياً بعد 14 ثانية
     _bannerDismissTimer = Timer(const Duration(seconds: 14), () {
       if (syncBannerNotifier.value?.kind == BackupSyncBannerKind.success) {
@@ -170,6 +179,14 @@ class ConnectivityMonitorService {
           'تم حفظ النسخة محلياً بأمان ($fileName)، وتبقّى إكمال الرفع إلى $missing — سيستكمل النظام تلقائياً فور عودة الإنترنت من حيث توقف.',
       timestamp: DateTime.now(),
     );
+    try {
+      OwnerFloatingNotification.show(
+        title: 'اتصل بالإنترنت لإكمال رفع النسخة ⚠️',
+        message: 'تم حفظ النسخة محلياً بأمان — اتصل بالنت لاستكمال الرفع إلى $missing من حيث توقف.',
+        icon: Icons.wifi_off_rounded,
+        color: const Color(0xFFD97706),
+      );
+    } catch (_) {}
   }
 
   static void dismissBanner() {
