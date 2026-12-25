@@ -38,12 +38,30 @@ class _BackupScreenState extends ConsumerState<BackupScreen> {
   bool _isRestoring = false;
   bool _isCheckingCloudRestore = false;
   Map<String, dynamic>? _pendingOfflineManifest;
+  List<CloudBackupMetadata> _cloudBackups = const [];
+  bool _loadingCloudList = false;
 
   @override
   void initState() {
     super.initState();
     _loadGoogleDriveInfo();
     _loadPendingOfflineStatus();
+    _loadCloudBackupsList();
+  }
+
+  Future<void> _loadCloudBackupsList() async {
+    if (mounted) setState(() => _loadingCloudList = true);
+    try {
+      final list = await SupabaseCloudBackupService.listAvailableCloudBackups();
+      if (mounted) {
+        setState(() {
+          _cloudBackups = list;
+          _loadingCloudList = false;
+        });
+      }
+    } catch (_) {
+      if (mounted) setState(() => _loadingCloudList = false);
+    }
   }
 
   Future<void> _loadPendingOfflineStatus() async {
@@ -235,32 +253,66 @@ class _BackupScreenState extends ConsumerState<BackupScreen> {
       if (mounted) {
         setState(() => _isExportingLocal = false);
         ref.read(backupNotifierProvider.notifier).loadAll();
+        _loadCloudBackupsList();
+        final m = result.metrics;
+        final isBlocked = result.emptyOverwriteBlocked;
         showDialog(
           context: context,
           builder: (ctx) => Directionality(
             textDirection: TextDirection.rtl,
             child: AlertDialog(
               shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-              title: const Row(
+              title: Row(
                 children: [
-                  Icon(Icons.shield_rounded, color: Colors.green),
-                  SizedBox(width: 8),
-                  Text('تم إصدار النسخة الاحتياطية بنجاح'),
+                  Icon(
+                    isBlocked
+                        ? Icons.gpp_maybe_rounded
+                        : (result.hasError ? Icons.error_outline : Icons.shield_rounded),
+                    color: isBlocked ? Colors.orange : (result.hasError ? Colors.red : Colors.green),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      isBlocked
+                          ? 'حارس الأمان: تم حماية نسخك السابقة'
+                          : (result.hasError
+                              ? 'تعذر إتمام النسخة الاحتياطية'
+                              : 'تم إصدار وفحص النسخة الاحتياطية بنجاح'),
+                    ),
+                  ),
                 ],
               ),
               content: Column(
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  const Text('تم حفظ وتأمين نسخة صيدليتك بنجاح عبر القنوات المعتمدة:', style: TextStyle(fontWeight: FontWeight.bold)),
-                  const SizedBox(height: 8),
-                  if (result.localPath != null)
-                    SelectableText(result.localPath!, style: const TextStyle(fontSize: 12, color: Colors.blueGrey)),
-                  const SizedBox(height: 12),
-                  const Text(
-                    '✅ تم تشفير النسخة محلياً ومزامنتها سحابياً لحماية بيانات صيدليتك بشكل كامل.',
-                    style: TextStyle(fontSize: 12, color: Colors.green),
+                  Text(
+                    result.message ?? 'تم حفظ وتأمين نسخة صيدليتك بنجاح.',
+                    style: const TextStyle(fontWeight: FontWeight.bold, height: 1.5),
                   ),
+                  if (m != null && !isBlocked) ...[
+                    const SizedBox(height: 10),
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.all(10),
+                      decoration: BoxDecoration(
+                        color: Colors.teal.shade50,
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(color: Colors.teal.shade200),
+                      ),
+                      child: Text(
+                        '📦 الحجم: ${m.sizeReadable} | الإصدار: v${m.schemaVersion} (PRAGMA integrity_check = OK)\n'
+                        '💊 الأدوية: ${m.medicines} | 🧾 المبيعات: ${m.sales} | 📥 المشتريات: ${m.purchases}\n'
+                        '📋 أصناف الجرد: ${m.stocktakeItems} | 📑 الديون القديمة: ${m.legacyBalances}\n'
+                        '👥 العملاء: ${m.customers} | 🚚 الموردون: ${m.suppliers}',
+                        style: const TextStyle(fontSize: 12, height: 1.6),
+                      ),
+                    ),
+                  ],
+                  if (result.localPath != null && !isBlocked) ...[
+                    const SizedBox(height: 8),
+                    SelectableText(result.localPath!, style: const TextStyle(fontSize: 11, color: Colors.blueGrey)),
+                  ],
                 ],
               ),
               actions: [
@@ -554,13 +606,82 @@ class _BackupScreenState extends ConsumerState<BackupScreen> {
               ),
               const SizedBox(height: 18),
 
-              // ---------------- سجل النسخ المحلية ----------------
-              const Text('سجل النسخ الاحتياطية المحلية على هذا الجهاز:', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15)),
+              // ---------------- قائمة النسخ السابقة المتاحة للاستعادة (محلية + سحابية دوّارة 14 نسخة) ----------------
+              Row(
+                children: [
+                  const Icon(Icons.history_rounded, color: Colors.teal),
+                  const SizedBox(width: 8),
+                  const Expanded(
+                    child: Text(
+                      'النسخ السابقة المتاحة للاستعادة (آخر 14 نسخة دوّارة محلية وسحابية):',
+                      style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
+                    ),
+                  ),
+                  TextButton.icon(
+                    icon: const Icon(Icons.refresh, size: 16),
+                    label: const Text('تحديث القائمة'),
+                    onPressed: () {
+                      ref.read(backupNotifierProvider.notifier).loadAll();
+                      _loadCloudBackupsList();
+                    },
+                  ),
+                ],
+              ),
               const SizedBox(height: 10),
+
+              if (_loadingCloudList)
+                const Padding(
+                  padding: EdgeInsets.symmetric(vertical: 6),
+                  child: LinearProgressIndicator(minHeight: 3),
+                ),
+
+              if (_cloudBackups.isNotEmpty) ...[
+                for (final cb in _cloudBackups)
+                  Card(
+                    margin: const EdgeInsets.only(bottom: 8),
+                    color: Colors.indigo.shade50.withOpacity(0.5),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(12),
+                      side: BorderSide(color: Colors.indigo.shade200),
+                    ),
+                    child: ListTile(
+                      leading: const CircleAvatar(
+                        backgroundColor: Color(0xFFE0E7FF),
+                        child: Icon(Icons.cloud_done_rounded, color: Colors.indigo),
+                      ),
+                      title: Text(
+                        cb.fileName,
+                        style: const TextStyle(fontSize: 13, fontWeight: FontWeight.bold),
+                      ),
+                      subtitle: Text(
+                        '📅 ${cb.updatedAt.toString().substring(0, 16)}  •  📦 ${cb.fileSize}  •  🏥 ${cb.branchName}  •  ☁️ Supabase Storage'
+                        '${(cb.notes != null && cb.notes!.isNotEmpty) ? '\n📊 ${cb.notes}' : ''}',
+                        style: const TextStyle(fontSize: 11, height: 1.4),
+                      ),
+                      isThreeLine: true,
+                      trailing: FilledButton.tonalIcon(
+                        icon: const Icon(Icons.cloud_download_rounded, size: 16),
+                        label: const Text('استعادة'),
+                        onPressed: _isRestoring
+                            ? null
+                            : () async {
+                                final cfg = await LicenseService.getTenantConfig();
+                                if (!mounted) return;
+                                await CloudBackupRestoreDialog.show(
+                                  context,
+                                  pharmacyName: cfg.pharmacyName.isNotEmpty ? cfg.pharmacyName : 'صيدليتي',
+                                  backups: [cb],
+                                  isDuringActivation: false,
+                                );
+                              },
+                      ),
+                    ),
+                  ),
+              ],
 
               state.isLoading
                   ? const Center(child: CircularProgressIndicator())
-                  : state.backups.isEmpty
+                  : (state.backups.isEmpty && _cloudBackups.isEmpty)
                       ? Card(
                           child: Padding(
                             padding: const EdgeInsets.all(24),

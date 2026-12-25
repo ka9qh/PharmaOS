@@ -47,6 +47,7 @@ import '../features/backup/presentation/screens/backup_screen.dart';
 import '../features/settings/presentation/screens/settings_screen.dart';
 import '../features/audit_logs/presentation/screens/audit_logs_screen.dart';
 import '../features/owner_app/presentation/screens/owner_portal_screen.dart';
+import '../features/recovery/presentation/screens/rabie_auto_recovery_screen.dart';
 
 class AppRouter {
   AppRouter._();
@@ -73,6 +74,10 @@ class AppRouter {
         GoRoute(
           path: '/activation',
           builder: (context, state) => const ActivationScreen(),
+        ),
+        GoRoute(
+          path: '/rabie-recovery',
+          builder: (context, state) => const RabieAutoRecoveryScreen(),
         ),
         GoRoute(
           path: '/splash',

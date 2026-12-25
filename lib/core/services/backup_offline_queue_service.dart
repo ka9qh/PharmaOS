@@ -86,7 +86,11 @@ class BackupOfflineQueueService {
     if (candidates.isEmpty) return null;
     candidates.sort((a, b) => b.lastModifiedSync().compareTo(a.lastModifiedSync()));
     final newest = candidates.first;
-    await CompactBackupBuilder.pruneOldBackupsInDirectory(dir, keepFile: newest);
+    await CompactBackupBuilder.pruneRollingBackupsInDirectory(
+      dir,
+      keepFile: newest,
+      maxKeep: CompactBackupBuilder.defaultRollingKeepCount,
+    );
     return newest;
   }
 
@@ -151,7 +155,11 @@ class BackupOfflineQueueService {
           if (await tDir.exists()) {
             final mirrored = File(p.join(tDir.path, fileName));
             await newestFile.copy(mirrored.path);
-            await CompactBackupBuilder.pruneOldBackupsInDirectory(tDir, keepFile: mirrored);
+            await CompactBackupBuilder.pruneRollingBackupsInDirectory(
+              tDir,
+              keepFile: mirrored,
+              maxKeep: CompactBackupBuilder.defaultRollingKeepCount,
+            );
           }
         }
       } catch (_) {}

@@ -116,7 +116,9 @@ class SupabaseCloudBackupService {
   static const String bgVbsLauncherFileName = 'pharmaos_bg_backup_sync.vbs';
   static const String windowsTaskName = 'PharmaOS_CloudBackup_AutoSync';
 
-  /// مسار معزول 100% لكل صيدلية ولكل فرع داخل حاوية `backups` (ملف واحد ثابت يُستبدل دائماً)
+  static const int rollingCloudKeepCount = 14;
+
+  /// مسار معزول 100% لكل صيدلية ولكل فرع داخل حاوية `backups` (النسخة الأخيرة)
   static String buildIsolatedObjectPath({
     required int pharmacyId,
     required int branchId,
@@ -126,6 +128,22 @@ class SupabaseCloudBackupService {
     }
     final safeBranch = branchId > 0 ? branchId : 0;
     return 'pharmacy_$pharmacyId/branch_$safeBranch/latest_backup.pharmaos_backup';
+  }
+
+  /// مسار النسخ الدوّارة (آخر 14 نسخة بتاريخ ووقت) لكل فرع معزول
+  static String buildRollingObjectPath({
+    required int pharmacyId,
+    required int branchId,
+    DateTime? timestamp,
+  }) {
+    if (pharmacyId <= 0) {
+      throw ArgumentError('pharmacyId must be > 0 to guarantee tenant isolation');
+    }
+    final safeBranch = branchId > 0 ? branchId : 0;
+    final dt = timestamp ?? DateTime.now();
+    String two(int v) => v.toString().padLeft(2, '0');
+    final stamp = '${dt.year}-${two(dt.month)}-${two(dt.day)}_${two(dt.hour)}${two(dt.minute)}';
+    return 'pharmacy_$pharmacyId/branch_$safeBranch/backup_$stamp.pharmaos_backup';
   }
 
   /// التحقق من أن أي مسار ملف سحابي ينتمي فعلاً لهذه الصيدلية فقط (حماية مزدوجة من العميل + RLS)
@@ -178,6 +196,15 @@ class SupabaseCloudBackupService {
     }
 
     final objectPath = buildIsolatedObjectPath(pharmacyId: pharmacyId, branchId: branchId);
+    final rollingObjectPath = buildRollingObjectPath(pharmacyId: pharmacyId, branchId: branchId);
+    final metrics = await CompactBackupBuilder.inspectBackupFile(backupFile);
+    if (!metrics.integrityOk) {
+      return const CloudBackupUploadResult(
+        success: false,
+        message: 'فشل فحص سلامة ملف النسخة (PRAGMA integrity_check) — تم إلغاء الرفع السحابي.',
+      );
+    }
+
     final bytes = await backupFile.readAsBytes();
     final fileSize = bytes.length;
     final fileHash = md5.convert(bytes).toString();
@@ -194,7 +221,55 @@ class SupabaseCloudBackupService {
     final client = httpClient ?? http.Client();
     final ownsClient = httpClient == null;
     try {
-      // 1. رفع واستبدال الملف الوحيد في Storage (x-upsert: true => صفر تراكم!)
+      // 0. حارس الأمان السحابي: منع استبدال نسخة سحابية غنية بالبيانات بنسخة فارغة (0 فواتير و0 جرد و0 ديون)
+      if (metrics.isMeaningfullyEmpty) {
+        try {
+          final existingHistRes = await client
+              .get(
+                Uri.parse(
+                  '$url/rest/v1/cloud_backups_history?pharmacy_id=eq.$pharmacyId&select=file_size_bytes,notes&order=updated_at.desc&limit=1',
+                ),
+                headers: authHeaders,
+              )
+              .timeout(const Duration(seconds: 6));
+          if (existingHistRes.statusCode == 200) {
+            final list = jsonDecode(existingHistRes.body);
+            if (list is List && list.isNotEmpty) {
+              final prev = list.first as Map<String, dynamic>;
+              final prevNotes = (prev['notes'] ?? '').toString();
+              final prevBytes = (prev['file_size_bytes'] as num?)?.toInt() ?? 0;
+              final prevHadData = prevBytes > 110000 ||
+                  (prevNotes.contains('مشتريات:') && !prevNotes.contains('مشتريات: 0')) ||
+                  (prevNotes.contains('مبيعات:') && !prevNotes.contains('مبيعات: 0')) ||
+                  (prevNotes.contains('جرد:') && !prevNotes.contains('جرد: 0'));
+              if (prevHadData) {
+                return CloudBackupUploadResult(
+                  success: false,
+                  storageObjectPath: objectPath,
+                  message:
+                      '🛡️ حارس الأمان السحابي: تم رفض رفع نسخة فارغة فوق نسخة سحابية سابقة تحتوي بيانات حقيقية.',
+                );
+              }
+            }
+          }
+        } catch (_) {}
+      }
+
+      // 1. رفع النسخة الدوّارة المؤرّخة (آخر 14 نسخة لكل فرع معزول)
+      final rollingUri = Uri.parse('$url/storage/v1/object/$bucketName/$rollingObjectPath');
+      await client
+          .post(
+            rollingUri,
+            headers: {
+              ...authHeaders,
+              'x-upsert': 'true',
+              'Content-Type': 'application/octet-stream',
+            },
+            body: bytes,
+          )
+          .timeout(const Duration(seconds: 35));
+
+      // 1.5 تحديث مؤشر latest_backup.pharmaos_backup للتوافق العكسي مع الاستعادة السريعة
       final storageUri = Uri.parse('$url/storage/v1/object/$bucketName/$objectPath');
       final storageRes = await client
           .post(
@@ -207,6 +282,37 @@ class SupabaseCloudBackupService {
             body: bytes,
           )
           .timeout(const Duration(seconds: 35));
+
+      // 1.6 الاحتفاظ بآخر 14 نسخة دوّارة فقط داخل مجلد الفرع في Supabase Storage
+      try {
+        final safeBranch = branchId > 0 ? branchId : 0;
+        final folderPrefix = 'pharmacy_$pharmacyId/branch_$safeBranch';
+        final listRes = await client
+            .post(
+              Uri.parse('$url/storage/v1/object/list/$bucketName'),
+              headers: {...authHeaders, 'Content-Type': 'application/json'},
+              body: jsonEncode({'prefix': folderPrefix, 'limit': 100, 'offset': 0}),
+            )
+            .timeout(const Duration(seconds: 8));
+        if (listRes.statusCode == 200) {
+          final objs = (jsonDecode(listRes.body) as List)
+              .whereType<Map<String, dynamic>>()
+              .where((o) => (o['name'] ?? '').toString().startsWith('backup_'))
+              .toList()
+            ..sort((a, b) => (b['name'] ?? '').toString().compareTo((a['name'] ?? '').toString()));
+          if (objs.length > rollingCloudKeepCount) {
+            for (final oldObj in objs.sublist(rollingCloudKeepCount)) {
+              final oldName = oldObj['name'].toString();
+              await client
+                  .delete(
+                    Uri.parse('$url/storage/v1/object/$bucketName/$folderPrefix/$oldName'),
+                    headers: authHeaders,
+                  )
+                  .timeout(const Duration(seconds: 6));
+            }
+          }
+        }
+      } catch (_) {}
 
       if (storageRes.statusCode < 200 || storageRes.statusCode >= 300) {
         debugPrint(
@@ -248,7 +354,7 @@ class SupabaseCloudBackupService {
           'device_code': deviceCode,
           'backup_type': 'compact_gzip',
           'status': 'completed',
-          'notes': triggerReason,
+          'notes': '$triggerReason | ${metrics.toSummaryLine()}',
           'updated_at': nowIso,
         };
 
@@ -376,39 +482,54 @@ class SupabaseCloudBackupService {
         } catch (_) {}
       }
 
-      // إذا لم يُسجّل صف في history لكن الملف موجود فعلاً في المسار المعزول لهذا الفرع، نكتشفه تلقائياً
-      if (verified.isEmpty) {
-        final branchId = int.tryParse(config.branchId.trim()) ?? 0;
-        final directPath = buildIsolatedObjectPath(pharmacyId: pharmacyId, branchId: branchId);
+      // اكتشاف جميع النسخ الدوّارة (آخر 14 نسخة) والمسار القديم (<id>/...) في Supabase Storage لهذا الفرع
+      final branchId = int.tryParse(config.branchId.trim()) ?? 0;
+      final safeBranch = branchId > 0 ? branchId : 0;
+      final seenObjPaths = verified.map((m) => m.storageObjectPath).toSet();
+      for (final folderPrefix in ['pharmacy_$pharmacyId/branch_$safeBranch', '$pharmacyId']) {
         try {
-          final head = await client
-              .head(
-                Uri.parse('$url/storage/v1/object/$bucketName/$directPath'),
-                headers: authHeaders,
+          final listRes = await client
+              .post(
+                Uri.parse('$url/storage/v1/object/list/$bucketName'),
+                headers: {...authHeaders, 'Content-Type': 'application/json'},
+                body: jsonEncode({'prefix': folderPrefix, 'limit': 30, 'offset': 0}),
               )
-              .timeout(const Duration(seconds: 6));
-          if (head.statusCode == 200) {
-            final len = int.tryParse(head.headers['content-length'] ?? '0') ?? 0;
-            final sizeStr = len >= 1024 * 1024
-                ? '${(len / (1024 * 1024)).toStringAsFixed(2)} MB'
-                : '${(len / 1024).toStringAsFixed(1)} KB';
-            verified.add(
-              CloudBackupMetadata(
-                id: 'direct-$pharmacyId-$branchId',
-                pharmacyId: pharmacyId,
-                branchId: branchId,
-                branchName: config.branchName.trim().isNotEmpty ? config.branchName.trim() : 'الفرع الرئيسي',
-                fileName: 'latest_backup.pharmaos_backup',
-                fileSize: sizeStr,
-                fileSizeBytes: len,
-                storageObjectPath: directPath,
-                updatedAt: DateTime.now(),
-              ),
-            );
+              .timeout(const Duration(seconds: 8));
+          if (listRes.statusCode == 200) {
+            final objs = (jsonDecode(listRes.body) as List).whereType<Map<String, dynamic>>();
+            for (final o in objs) {
+              final nm = (o['name'] ?? '').toString();
+              if (nm.isEmpty || o['id'] == null) continue;
+              final fullPath = '$folderPrefix/$nm';
+              if (!doesObjectPathBelongToPharmacy(fullPath, pharmacyId)) continue;
+              if (!seenObjPaths.add(fullPath)) continue;
+              final metaMap = (o['metadata'] is Map) ? Map<String, dynamic>.from(o['metadata']) : const <String, dynamic>{};
+              final len = (metaMap['size'] as num?)?.toInt() ?? 0;
+              final sizeStr = len >= 1024 * 1024
+                  ? '${(len / (1024 * 1024)).toStringAsFixed(2)} MB'
+                  : '${(len / 1024).toStringAsFixed(1)} KB';
+              final upd = DateTime.tryParse((o['updated_at'] ?? o['created_at'] ?? '').toString())?.toLocal() ??
+                  DateTime.now();
+              verified.add(
+                CloudBackupMetadata(
+                  id: 'storage-$fullPath',
+                  pharmacyId: pharmacyId,
+                  branchId: safeBranch,
+                  branchName: config.branchName.trim().isNotEmpty ? config.branchName.trim() : 'الفرع الرئيسي',
+                  fileName: nm,
+                  fileSize: sizeStr,
+                  fileSizeBytes: len,
+                  storageObjectPath: fullPath,
+                  notes: 'نسخة سحابية دوّارة (Supabase Storage)',
+                  updatedAt: upd,
+                ),
+              );
+            }
           }
         } catch (_) {}
       }
 
+      verified.sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
       return verified;
     } catch (e) {
       debugPrint('⚠️ listAvailableCloudBackups error: $e');
@@ -553,10 +674,11 @@ class SupabaseCloudBackupService {
         await supportDir.create(recursive: true);
       }
 
-      // ضمان وجود نسخة أوفلاين واحدة فقط (حذف أي نسخ أقدم في نفس المجلد)
-      await CompactBackupBuilder.pruneOldBackupsInDirectory(
+      // سياسة النسخ الدوّارة (آخر 14 نسخة بتاريخ ووقت — عدم حذف النسخ التاريخية!)
+      await CompactBackupBuilder.pruneRollingBackupsInDirectory(
         backupFile.parent,
         keepFile: backupFile,
+        maxKeep: CompactBackupBuilder.defaultRollingKeepCount,
       );
 
       final bytes = await backupFile.readAsBytes();

@@ -32,6 +32,8 @@ class MultiBackupProgress {
   final String? localPath;
   final String? message;
   final bool hasError;
+  final bool emptyOverwriteBlocked;
+  final BackupDataMetrics? metrics;
 
   const MultiBackupProgress({
     this.localDone = false,
@@ -40,6 +42,8 @@ class MultiBackupProgress {
     this.localPath,
     this.message,
     this.hasError = false,
+    this.emptyOverwriteBlocked = false,
+    this.metrics,
   });
 
   bool get isAllComplete => localDone && (driveDone || true) && cloudVaultDone;
@@ -150,29 +154,17 @@ class MultiDestinationBackupService {
       final responseBody = await streamedResponse.stream.bytesToString();
 
       if (streamedResponse.statusCode == 200) {
-        debugPrint('✅ Telegram cloud vault backup delivered successfully');
-        // حذف الرسالة القديمة في الخلفية بدون تأخير سرعة الرد للمستخدم
-        unawaited(() async {
-          try {
-            final parsed = jsonDecode(responseBody);
-            final tgResult = parsed is Map ? parsed['result'] : null;
-            final newMsgId = tgResult is Map ? tgResult['message_id'] : null;
-            if (newMsgId is int) {
-              final prefs = await SharedPreferences.getInstance();
-              final oldMsgId = prefs.getInt(prefLastTelegramMsgId);
-              await prefs.setInt(prefLastTelegramMsgId, newMsgId);
-              if (oldMsgId != null && oldMsgId != newMsgId) {
-                await http
-                    .post(
-                      Uri.parse('https://api.telegram.org/bot$token/deleteMessage'),
-                      headers: {'Content-Type': 'application/json'},
-                      body: jsonEncode({'chat_id': chatId, 'message_id': oldMsgId}),
-                    )
-                    .timeout(const Duration(seconds: 6));
-              }
-            }
-          } catch (_) {}
-        }());
+        debugPrint('✅ Telegram cloud vault backup delivered successfully (historical messages preserved)');
+        // إيقاف حذف رسائل تليجرام السابقة تماماً لحفظ السجل التاريخي للنسخ الاحتياطية بأمان!
+        try {
+          final parsed = jsonDecode(responseBody);
+          final tgResult = parsed is Map ? parsed['result'] : null;
+          final newMsgId = tgResult is Map ? tgResult['message_id'] : null;
+          if (newMsgId is int) {
+            final prefs = await SharedPreferences.getInstance();
+            await prefs.setInt(prefLastTelegramMsgId, newMsgId);
+          }
+        } catch (_) {}
         return true;
       } else {
         debugPrint('⚠️ Telegram upload failed (${streamedResponse.statusCode}): $responseBody');
@@ -210,10 +202,10 @@ class MultiDestinationBackupService {
       final officialTimeFormatted = OfficialDateTimeService.formatOfficialDateTime(now);
       final safePharmacyName = pharmacyName.replaceAll(RegExp(r'[\\/:*?"<>|]'), '_');
 
-      // 1. تفريغ الذاكرة المؤقتة لقاعدة البيانات (WAL Checkpoint)
+      // 1. دمج كامل ملف -wal إلزامياً في ملف القاعدة الرئيسي عبر PRAGMA wal_checkpoint(TRUNCATE)
       try {
         final db = sl<AppDatabase>();
-        await db.customStatement('PRAGMA wal_checkpoint(FULL);');
+        await db.customStatement('PRAGMA wal_checkpoint(TRUNCATE);');
       } catch (_) {}
 
       // تحديد مسار قاعدة البيانات الحالية
@@ -236,7 +228,7 @@ class MultiDestinationBackupService {
         return err;
       }
 
-      // 2. إنشاء وتصدير النسخة المحلية الأولى
+      // 2. إنشاء وتصدير النسخة المحلية الأولى (دوّارة: آخر 14 نسخة + فحص integrity_check + حارس منع الفارغة)
       final desktopBackupsDir = Directory(Platform.isWindows
           ? p.join(Platform.environment['USERPROFILE'] ?? '', 'Desktop', 'PharmaOS_Backups')
           : p.join(supportDir.path, 'PharmaOS_Backups'));
@@ -245,33 +237,80 @@ class MultiDestinationBackupService {
         await desktopBackupsDir.create(recursive: true);
       }
 
+      final tenantCfg = await LicenseService.getTenantConfig();
+      final pIdTag = tenantCfg.pharmacyId.trim().isNotEmpty && tenantCfg.pharmacyId.trim() != '0'
+          ? '_p${tenantCfg.pharmacyId.trim()}_b${tenantCfg.branchId.trim()}'
+          : '';
       final dateOnlyStr = '${now.year}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}';
       final timeOnlyStr = '${now.hour.toString().padLeft(2, '0')}-${now.minute.toString().padLeft(2, '0')}-${now.second.toString().padLeft(2, '0')}';
-      final backupFileName = 'نسخة_أمان_${safePharmacyName}_${dateOnlyStr}_$timeOnlyStr.pharmaos_backup';
+      final backupFileName = 'نسخة_أمان_${safePharmacyName}${pIdTag}_${dateOnlyStr}_$timeOnlyStr.pharmaos_backup';
 
       final localBackupFile = File(p.join(desktopBackupsDir.path, backupFileName));
-      // بناء نسخة احتياطية شاملة وخفيفة جداً (~85 كيلوبايت) وحذف النسخ المحلية القديمة تلقائياً
+      // بناء نسخة احتياطية شاملة بعد دمج -wal و VACUUM INTO و PRAGMA integrity_check وحفظ user_version الحقيقي
       final compactStats = await CompactBackupBuilder.buildCompactBackup(
         sourceDbFile: sourceDb,
         targetFile: localBackupFile,
       );
-      await CompactBackupBuilder.pruneOldBackupsInDirectory(
+
+      final metrics = compactStats.metrics;
+      if (!metrics.integrityOk) {
+        try {
+          if (await localBackupFile.exists()) await localBackupFile.delete();
+        } catch (_) {}
+        const err = MultiBackupProgress(
+          hasError: true,
+          message: 'فشل التحقق من سلامة النسخة (PRAGMA integrity_check). لم يتم استبدال النسخ السابقة.',
+        );
+        onProgress?.call(err);
+        return err;
+      }
+
+      // حارس الأمان الإلزامي: منع حفظ أو رفع نسخة فارغة فوق نسخة سابقة تحتوي بيانات حقيقية
+      final emptyBlocked = await CompactBackupBuilder.shouldBlockEmptyOverwrite(
+        candidateMetrics: metrics,
+        targetDir: desktopBackupsDir,
+        excludeFile: localBackupFile,
+      );
+      if (emptyBlocked) {
+        try {
+          if (await localBackupFile.exists()) await localBackupFile.delete();
+        } catch (_) {}
+        final blockedProg = MultiBackupProgress(
+          hasError: true,
+          emptyOverwriteBlocked: true,
+          metrics: metrics,
+          message:
+              '🛡️ حارس الأمان: تم منع استبدال النسخ السابقة بنسخة فارغة (0 فواتير و0 جرد و0 ديون). بياناتك السابقة محفوظة بأمان.',
+        );
+        onProgress?.call(blockedProg);
+        return blockedProg;
+      }
+
+      // الاحتفاظ بآخر 14 نسخة دوّارة بتاريخ ووقت (إيقاف سياسة حذف النسخ السابقة!)
+      await CompactBackupBuilder.pruneRollingBackupsInDirectory(
         desktopBackupsDir,
         keepFile: localBackupFile,
+        maxKeep: CompactBackupBuilder.defaultRollingKeepCount,
       );
 
       final sizeText = compactStats.compressedBytes >= 1024 * 1024
           ? '${compactStats.compressedMb.toStringAsFixed(2)} ميجابايت'
           : '${compactStats.compressedKb.toStringAsFixed(1)} كيلوبايت';
+      final statsSummary =
+          'الحجم: $sizeText • الإصدار: v${metrics.schemaVersion} • '
+          'الأدوية: ${metrics.medicines} | المبيعات: ${metrics.sales} | المشتريات: ${metrics.purchases} | '
+          'الجرد: ${metrics.stocktakeItems} | الديون القديمة: ${metrics.legacyBalances} | '
+          'العملاء: ${metrics.customers} | الموردون: ${metrics.suppliers}';
 
       var currentProgress = MultiBackupProgress(
         localDone: true,
         localPath: localBackupFile.path,
-        message: 'تم إنشاء النسخة الخفيفة وحذف القديم بنجاح ($sizeText)',
+        metrics: metrics,
+        message: 'تم إنشاء وفحص النسخة بنجاح ($statsSummary)',
       );
       onProgress?.call(currentProgress);
 
-      // 3. مزامنة النسخة مع مجلدات Google Drive و OneDrive المحلية إن وجدت
+      // 3. مزامنة النسخة مع مجلدات Google Drive و OneDrive المحلية (دوّارة 14 نسخة)
       bool driveSynced = false;
       try {
         final userProfile = Platform.environment['USERPROFILE'] ?? '';
@@ -287,9 +326,10 @@ class MultiDestinationBackupService {
           if (await tDir.exists()) {
             final mirrored = File(p.join(tDir.path, backupFileName));
             await localBackupFile.copy(mirrored.path);
-            await CompactBackupBuilder.pruneOldBackupsInDirectory(
+            await CompactBackupBuilder.pruneRollingBackupsInDirectory(
               tDir,
               keepFile: mirrored,
+              maxKeep: CompactBackupBuilder.defaultRollingKeepCount,
             );
             driveSynced = true;
           }
@@ -350,16 +390,17 @@ class MultiDestinationBackupService {
             final safePhone = _escapeHtml(pharmacyPhone);
             final safeReason = _escapeHtml(triggerReason);
             final caption = '''
-🏥 <b>نسخة احتياطية مشفرة ومضغوطة - PharmaOS Cloud Vault</b>
+🏥 <b>نسخة احتياطية مشفرة ومفحوصة - PharmaOS Cloud Vault</b>
 ━━━━━━━━━━━━━━━━━━━━
 🏢 <b>الصيدلية:</b> $safeTitle
 📞 <b>الهاتف:</b> $safePhone
 📅 <b>التوقيت الرسمي:</b> $officialTimeFormatted
-📦 <b>الحجم المضغوط:</b> $fileLengthKb كيلوبايت ($fileLengthMb ميجابايت)
+📦 <b>الحجم:</b> $fileLengthKb كيلوبايت ($fileLengthMb ميجابايت) | <b>الإصدار:</b> v${metrics.schemaVersion}
+📊 <b>السجلات:</b> أدوية ${metrics.medicines} | مبيعات ${metrics.sales} | مشتريات ${metrics.purchases} | جرد ${metrics.stocktakeItems} | ديون ${metrics.legacyBalances} | عملاء ${metrics.customers} | موردون ${metrics.suppliers}
 🏷️ <b>الحدث:</b> $safeReason
-🔒 <b>الحماية:</b> SQLite AES-256 + GZIP Encrypted Vault
+🔒 <b>الحماية:</b> PRAGMA integrity_check = OK (WAL مدموج 100%)
 ━━━━━━━━━━━━━━━━━━━━
-✅ <b>نسخة أمان شاملة ومضغوطة للبيانات والفواتير والمخزون.</b>
+✅ <b>نسخة أمان دوّارة محفوظة بدون حذف النسخ التاريخية.</b>
 ''';
 
             vaultSent = await uploadDocumentToTelegram(
@@ -415,9 +456,10 @@ class MultiDestinationBackupService {
         driveDone: driveSynced,
         cloudVaultDone: isCloudOk,
         localPath: localBackupFile.path,
+        metrics: metrics,
         message: isCloudOk
-            ? 'تم تأمين النسخة الاحتياطية في الخزينة السحابية بنجاح ✅'
-            : 'تم حفظ النسخة محلياً وجدولتها للمزامنة السحابية فور توفر الإنترنت ✅',
+            ? 'تم تأمين النسخة الاحتياطية بنجاح ✓\n$statsSummary'
+            : 'تم حفظ النسخة محلياً وجدولتها للمزامنة السحابية ✓\n$statsSummary',
       );
       onProgress?.call(finalProgress);
 

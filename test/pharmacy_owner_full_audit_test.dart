@@ -22,6 +22,8 @@ import 'package:pharmaos/core/services/app_storage_paths.dart';
 import 'package:pharmaos/core/services/backup_offline_queue_service.dart';
 import 'package:pharmaos/core/services/backup_service.dart';
 import 'package:pharmaos/core/services/compact_backup_builder.dart';
+import 'package:pharmaos/core/services/rabie_auto_recovery_service.dart';
+import 'package:sqlite3/sqlite3.dart' as raw_sqlite;
 import 'package:pharmaos/core/services/supabase_cloud_backup_service.dart';
 import 'package:pharmaos/core/services/day_closing_service.dart';
 import 'package:pharmaos/core/services/gemini_online_ai_service.dart';
@@ -2535,7 +2537,7 @@ void main() {
         throwsA(isA<ArgumentError>()),
       );
 
-      // 3. التحقق من حذف النسخ الأوفلاين الأقدم والإبقاء على أحدث نسخة واحدة فقط
+      // 3. التحقق من اختيار أحدث نسخة مع تطبيق سياسة الـ 14 نسخة دوّارة (عدم حذف النسخ السابقة!)
       final tmpDir = await Directory.systemTemp.createTemp('pharmaos_t21_offline_');
       try {
         final f1 = File('${tmpDir.path}${Platform.pathSeparator}old1.pharmaos_backup')..writeAsStringSync('v1');
@@ -2545,8 +2547,8 @@ void main() {
         final f3 = File('${tmpDir.path}${Platform.pathSeparator}newest.pharmaos_backup')..writeAsStringSync('v3');
         final newest = await BackupOfflineQueueService.selectNewestAndPruneDir(tmpDir);
         expect(newest?.path, f3.path);
-        expect(f1.existsSync(), isFalse);
-        expect(f2.existsSync(), isFalse);
+        expect(f1.existsSync(), isTrue);
+        expect(f2.existsSync(), isTrue);
         expect(f3.existsSync(), isTrue);
 
         // 4. التحقق من رفض الملفات التالفة أثناء الاستعادة الآمنة (PRAGMA integrity_check)
@@ -3715,6 +3717,222 @@ void main() {
       expect(priceAudit.isNotEmpty, isTrue);
 
       print('SEARCH_SACHETS_EDIT_27_OK: liveSearch=OK | sachetsFormat="2 علبة و 3 ظرف" | customForms=OK | medicineEditAndAudit=OK');
+    });
+
+    test('Backup Engine Hardening Audit #28: WAL Merge + user_version + integrity_check + 14 Rolling Backups + Empty-Overwrite Guard', () async {
+      final tmpDir = await Directory.systemTemp.createTemp('pharmaos_bkp_audit28_');
+      try {
+        // 1. إنشاء قاعدة WAL حقيقية مع بيانات داخل -wal بدون checkpoint مسبق
+        final walDbFile = File('${tmpDir.path}\\live_wal_source.db');
+        final liveDb = AppDatabase.forTesting(NativeDatabase(walDbFile));
+        try {
+          await liveDb.customStatement('PRAGMA journal_mode = WAL;');
+          await liveDb.customStatement(
+            "INSERT INTO customers (name, phone) VALUES ('عميل WAL فوري', '771122334');",
+          );
+          await liveDb.customStatement(
+            "INSERT INTO suppliers (name) VALUES ('مورد WAL فوري');",
+          );
+          await liveDb.customStatement(
+            "INSERT INTO legacy_balances (party_type, party_id, invoice_number, direction, amount, currency_code, exchange_rate, base_amount, doc_date, created_at) "
+            "VALUES ('supplier', 1, 'WAL-INV-1', 'credit_payable', 25000, 'YER_OLD', 1.0, 25000, '2026-12-25', '2026-12-25T03:00:00Z');",
+          );
+
+          // بناء النسخة المضغوطة مع دمج WAL عبر activeDb (wal_checkpoint(TRUNCATE) + VACUUM INTO)
+          final richBackupFile = File('${tmpDir.path}\\rolling_00_rich.pharmaos_backup');
+          final stats = await CompactBackupBuilder.buildCompactBackup(
+            sourceDbFile: walDbFile,
+            targetFile: richBackupFile,
+            activeDb: liveDb,
+            useActiveDbForWal: true,
+          );
+
+          expect(stats.metrics.integrityOk, isTrue, reason: 'يجب اجتياز PRAGMA integrity_check');
+          expect(stats.metrics.schemaVersion, equals(26), reason: 'يجب حفظ user_version = 26 وليس 0');
+          expect(stats.metrics.customers, greaterThanOrEqualTo(1), reason: 'يجب دمج بيانات -wal (العملاء) داخل النسخة');
+          expect(stats.metrics.legacyBalances, greaterThanOrEqualTo(1), reason: 'يجب دمج بيانات -wal (الديون القديمة) داخل النسخة');
+          expect(stats.metrics.isMeaningfullyEmpty, isFalse);
+
+          // 2. اختبار حارس الأمان: منع استبدال نسخة غنية بنسخة فارغة (0 فواتير و0 جرد و0 ديون)
+          final rollingDir = Directory('${tmpDir.path}\\rolling_dir');
+          await rollingDir.create(recursive: true);
+          final existingRich = File('${rollingDir.path}\\backup_2026-12-25_01-00.pharmaos_backup');
+          await richBackupFile.copy(existingRich.path);
+
+          final emptyMetrics = const BackupDataMetrics(
+            schemaVersion: 26,
+            integrityOk: true,
+            medicines: 33558,
+            sales: 0,
+            purchases: 0,
+            stocktakeItems: 0,
+            legacyBalances: 0,
+            customers: 0,
+            batches: 0,
+            suppliers: 276,
+          );
+          final shouldBlock = await CompactBackupBuilder.shouldBlockEmptyOverwrite(
+            candidateMetrics: emptyMetrics,
+            targetDir: rollingDir,
+          );
+          expect(shouldBlock, isTrue, reason: 'حارس الأمان يجب أن يرفض استبدال نسخة فيها بيانات بنسخة فارغة');
+
+          // 3. اختبار سياسة الـ 14 نسخة دوّارة: إنشاء 16 نسخة والتأكد من بقاء أحدث 14 نسخة فقط
+          for (int i = 1; i <= 15; i++) {
+            final f = File('${rollingDir.path}\\backup_2026-12-25_02-${i.toString().padLeft(2, '0')}.pharmaos_backup');
+            await richBackupFile.copy(f.path);
+            await f.setLastModified(DateTime(2026, 12, 25, 2, i));
+          }
+          final pruned = await CompactBackupBuilder.pruneRollingBackupsInDirectory(
+            rollingDir,
+            maxKeep: 14,
+          );
+          final remaining = rollingDir.listSync().whereType<File>().toList();
+          expect(pruned, equals(2));
+          expect(remaining.length, equals(14), reason: 'يجب الاحتفاظ بآخر 14 نسخة دوّارة دائماً');
+
+          print('BACKUP_ENGINE_28_OK: userVersion=${stats.metrics.schemaVersion} | walMerged=OK | emptyGuardBlocked=true | rollingKept=${remaining.length}');
+        } finally {
+          await liveDb.close();
+        }
+      } finally {
+        try {
+          if (await tmpDir.exists()) await tmpDir.delete(recursive: true);
+        } catch (_) {}
+      }
+    });
+
+    test('Rabie 466 Zero-Click Auto-Recovery Audit #29 (100% Offline + Strict 1537 Isolation + Never Downgrade Newer Local)', () async {
+      final real466Backup = File(
+        r'C:\Users\hp\Desktop\EMERGENCY_RECOVERY_2026_12_25\supabase_backups\backups__466__latest_backup.pharmaos_backup',
+      );
+      final tmpDir = await Directory.systemTemp.createTemp('pharmaos_rabie466_audit29_');
+      try {
+        final seedDir = Directory('${tmpDir.path}\\bundle_466');
+        await seedDir.create(recursive: true);
+        final bundledSeed = File('${seedDir.path}\\${RabieAutoRecoveryService.bundledSeedFileName}');
+
+        final bool hasReal466 = await real466Backup.exists();
+        if (hasReal466) {
+          await real466Backup.copy(bundledSeed.path);
+        } else {
+          // بديل حتمي في حال التشغيل في بيئة CI بدون ملف سطح المكتب
+          final mockSrc = File('${tmpDir.path}\\mock_466.db');
+          final mDb = AppDatabase.forTesting(NativeDatabase(mockSrc));
+          try {
+            await mDb.into(mDb.licenses).insert(
+              LicensesCompanion.insert(
+                pharmacyId: const drift.Value(466),
+                hardwareId: 'WMIC-2077D924-4694-E311-ACA3-008CFA97EE57',
+                licenseKey: 'PHOS-SINGLE-TEST-466',
+                pharmacyName: 'الربيع العربي',
+              ),
+            );
+            await mDb.customStatement("INSERT INTO customers (name) VALUES ('عميل 466');");
+          } finally {
+            await mDb.close();
+          }
+          await CompactBackupBuilder.buildCompactBackup(sourceDbFile: mockSrc, targetFile: bundledSeed, useActiveDbForWal: false);
+        }
+
+        // 1. فحص العزل الصارم: جهاز 1537 (جهاز التجارب) ممنوع أن تتدخل فيه حزمة 466!
+        final dev1537Dir = Directory('${tmpDir.path}\\appdata_1537');
+        await dev1537Dir.create(recursive: true);
+        await File('${dev1537Dir.path}\\${AppStoragePaths.licenseVaultFileName}').writeAsString(
+          const TenantConfig(
+            pharmacyId: '1537',
+            pharmacyName: 'الربيع',
+            licenseKey: 'PHOS-SINGLE-DEV-1537',
+            branchId: '17',
+            branchName: 'الفرع الرئيسي',
+            deviceId: 'WMIC-B0DC1098-F3FA-44D2-9EC5-65F320A51ECE',
+            isActivated: true,
+          ).toJson(),
+        );
+        SharedPreferences.setMockInitialValues({});
+        final shouldRunOn1537 = await RabieAutoRecoveryService.shouldRunOnStartup(
+          searchDirOverride: seedDir,
+          appDataDirOverride: dev1537Dir,
+        );
+        expect(shouldRunOn1537, isFalse, reason: 'ممنوع تماماً تشغيل استرداد 466 على جهاز 1537');
+
+        // 2. حالة أ (أوفلاين 100% على جهاز العميل الفارغ): استرداد كامل لنسخة 466 وترقيتها إلى v26 بدون فقدان أي سجل
+        final client466Dir = Directory('${tmpDir.path}\\appdata_client_466');
+        await client466Dir.create(recursive: true);
+        LicenseService.testVaultDirOverride = client466Dir;
+        LicenseService.testHardwareIdOverride = 'WMIC-2077D924-4694-E311-ACA3-008CFA97EE57';
+        LicenseService.clearMemoryCacheForTesting();
+        SharedPreferences.setMockInitialValues({});
+
+        final shouldRunOn466 = await RabieAutoRecoveryService.shouldRunOnStartup(
+          searchDirOverride: seedDir,
+          appDataDirOverride: client466Dir,
+        );
+        expect(shouldRunOn466, isTrue);
+
+        final resA = await RabieAutoRecoveryService.runZeroClickRecovery(
+          appDataDirOverride: client466Dir,
+          bundledSeedOverride: bundledSeed,
+          extraLocalSearchDirsOverride: const [],
+          recycleBinDirsOverride: const [],
+          enableOnlineCheck: false,
+          skipLiveDbReopen: true,
+        );
+        expect(resA.success, isTrue, reason: resA.message);
+        expect(resA.schemaVersion, equals(26));
+        expect(resA.keptNewerLocalDb, isFalse);
+        expect(Directory(resA.safetySnapshotDir!).existsSync(), isTrue);
+
+        if (hasReal466) {
+          expect(resA.stocktakeItemsCount, equals(667), reason: 'يجب استعادة جميع أصناف الجرد الـ 667 بدون نقص');
+          expect(resA.purchasesCount, equals(28), reason: 'يجب استعادة جميع فواتير الشراء الـ 28');
+          expect(resA.legacyBalancesCount, equals(24), reason: 'يجب استعادة جميع الديون القديمة الـ 24');
+          expect(resA.customersCount, equals(12), reason: 'يجب استعادة جميع العملاء الـ 12');
+          expect(resA.suppliersCount, equals(298), reason: 'يجب استعادة جميع الموردين الـ 298');
+        }
+
+        // التحقق من تثبيت تفعيل «صيدلية الربيع العربي» (466) مباشرة بدون شاشة التفعيل
+        final pinnedCfg = await LicenseService.getTenantConfig();
+        expect(pinnedCfg.isActivated, isTrue);
+        expect(pinnedCfg.pharmacyId, equals('466'));
+        expect(pinnedCfg.pharmacyName, contains('الربيع العربي'));
+
+        // 3. حالة ب (العميل لديه بيانات أحدث محلياً بعد 01:44 ص): يجب اختيار المحلية الأحدث وعدم التراجع لـ 01:44 ص!
+        final clientDbFile = File('${client466Dir.path}\\pharmaos_secure.db');
+        final rawConn = raw_sqlite.sqlite3.open(clientDbFile.path);
+        try {
+          rawConn.execute(
+            "INSERT INTO sales (invoice_number, total_amount, discount, payment_method, status, created_at) "
+            "VALUES ('INV-AFTER-0144-001', 1500, 0, 'نقدي', 'completed', 1798170000);",
+          );
+          rawConn.execute('PRAGMA wal_checkpoint(TRUNCATE);');
+        } finally {
+          rawConn.dispose();
+        }
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setBool(RabieAutoRecoveryService.prefCompletedKey, false);
+
+        final resB = await RabieAutoRecoveryService.runZeroClickRecovery(
+          appDataDirOverride: client466Dir,
+          bundledSeedOverride: bundledSeed,
+          extraLocalSearchDirsOverride: const [],
+          recycleBinDirsOverride: const [],
+          enableOnlineCheck: false,
+          skipLiveDbReopen: true,
+        );
+        expect(resB.success, isTrue, reason: resB.message);
+        expect(resB.keptNewerLocalDb, isTrue, reason: 'يجب الإبقاء على النسخة المحلية الأحدث وعدم التراجع لنسخة 01:44 ص');
+        expect(resB.salesCount, equals(1), reason: 'يجب حفظ فاتورة المبيعات الجديدة بعد 01:44 ص وعدم مسحها');
+
+        print('RABIE_466_RECOVERY_29_OK: isolated1537=OK | offline466Restored(stocktake=${resA.stocktakeItemsCount}, purchases=${resA.purchasesCount}, legacy=${resA.legacyBalancesCount}, customers=${resA.customersCount}, suppliers=${resA.suppliersCount}, v${resA.schemaVersion}) | newerLocalPreserved=${resB.keptNewerLocalDb}(sales=${resB.salesCount})');
+      } finally {
+        LicenseService.testVaultDirOverride = null;
+        LicenseService.testHardwareIdOverride = null;
+        LicenseService.clearMemoryCacheForTesting();
+        try {
+          if (await tmpDir.exists()) await tmpDir.delete(recursive: true);
+        } catch (_) {}
+      }
     });
   });
 }

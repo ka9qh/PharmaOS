@@ -21,6 +21,7 @@ import 'core/widgets/owner_floating_notification.dart';
 import 'core/services/license_service.dart';
 import 'core/services/backup_offline_queue_service.dart';
 import 'core/services/supabase_cloud_backup_service.dart';
+import 'core/services/rabie_auto_recovery_service.dart';
 import 'features/closing/presentation/widgets/pre_exit_shift_closing_dialog.dart';
 
 Future<void> main() async {
@@ -48,11 +49,20 @@ Future<void> main() async {
   // 2) تهيئة خدمة الوقت والتاريخ الرسمي ورصد منتصف الليل التلقائي
   OfficialDateTimeService.initialize();
 
+  // 2.5) فحص الاسترداد التلقائي الذكي لحزمة «صيدلية الربيع العربي» (466) قبل شاشة التفعيل (يعمل أوفلاين 100%)
+  final bool needsRabieRecovery = await RabieAutoRecoveryService.shouldRunOnStartup();
+
   // 3) فحص التفعيل الدائم مع التحقق من بصمة الجهاز والحالة السحابية الصارمة
-  final bool isValid = await LicenseService.isLicenseValid(checkCloudNow: true);
+  final bool isValid = needsRabieRecovery
+      ? false
+      : await LicenseService.isLicenseValid(checkCloudNow: true);
 
   // 4) فتح مسار التطبيق الأساسي فوراً بدون تحميل عمليات ثقيلة أثناء الإقلاع
-  final router = AppRouter.build(initialLocation: isValid ? '/login' : '/activation');
+  final router = AppRouter.build(
+    initialLocation: needsRabieRecovery
+        ? '/rabie-recovery'
+        : (isValid ? '/login' : '/activation'),
+  );
 
   // ربط القفل الفوري عن بُعد: فور إيقاف أو حذف الصيدلية من SuperAdmin يُطرد التطبيق فوراً إلى شاشة التفعيل
   LicenseService.onLicenseRevokedOrPaused = (reason) {

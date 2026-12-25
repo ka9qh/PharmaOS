@@ -61,9 +61,10 @@ class AutomatedBackupService {
         sourceDbFile: dbFile,
         targetFile: backupFile,
       );
-      await CompactBackupBuilder.pruneOldBackupsInDirectory(
+      await CompactBackupBuilder.pruneRollingBackupsInDirectory(
         syncDir,
         keepFile: backupFile,
+        maxKeep: CompactBackupBuilder.defaultRollingKeepCount,
       );
       debugPrint('تمت المزامنة الأوفلاين واستبدال النسخة القديمة بنجاح: ${backupFile.path}');
       return true;

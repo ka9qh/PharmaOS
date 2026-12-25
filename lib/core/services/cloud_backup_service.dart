@@ -141,7 +141,7 @@ class CloudBackupService {
     // تفريغ كافة العمليات والفواتير من الذاكرة إلى ملف الداتابيز 100%
     try {
       final db = sl<AppDatabase>();
-      await db.customStatement('PRAGMA wal_checkpoint(FULL);');
+      await db.customStatement('PRAGMA wal_checkpoint(TRUNCATE);');
     } catch (_) {}
 
     if (await dbFile.exists()) {
@@ -149,9 +149,10 @@ class CloudBackupService {
         sourceDbFile: dbFile,
         targetFile: backupFile,
       );
-      await CompactBackupBuilder.pruneOldBackupsInDirectory(
+      await CompactBackupBuilder.pruneRollingBackupsInDirectory(
         outFolder,
         keepFile: backupFile,
+        maxKeep: CompactBackupBuilder.defaultRollingKeepCount,
       );
     } else {
       final currentDb = File(p.join(Directory.current.path, 'pharma_os.sqlite'));
@@ -182,9 +183,10 @@ class CloudBackupService {
         if (await d.exists()) {
           final mirroredFile = File(p.join(d.path, fileName));
           await backupFile.copy(mirroredFile.path);
-          await CompactBackupBuilder.pruneOldBackupsInDirectory(
+          await CompactBackupBuilder.pruneRollingBackupsInDirectory(
             d,
             keepFile: mirroredFile,
+            maxKeep: CompactBackupBuilder.defaultRollingKeepCount,
           );
         }
       }

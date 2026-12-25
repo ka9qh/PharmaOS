@@ -217,9 +217,10 @@ class UpdateService {
         sourceDbFile: dbFile,
         targetFile: compactTarget,
       );
-      await CompactBackupBuilder.pruneOldBackupsInDirectory(
+      await CompactBackupBuilder.pruneRollingBackupsInDirectory(
         preUpdateDir,
         keepFile: compactTarget,
+        maxKeep: CompactBackupBuilder.defaultRollingKeepCount,
         extensions: const ['.pharmaos_backup'],
       );
 

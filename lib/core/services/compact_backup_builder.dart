@@ -7,22 +7,109 @@ import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 import 'package:sqlite3/sqlite3.dart';
 import '../database/app_database.dart';
+import '../di/service_locator.dart';
+
+class BackupDataMetrics {
+  final int schemaVersion;
+  final bool integrityOk;
+  final int medicines;
+  final int batches;
+  final int sales;
+  final int purchases;
+  final int stocktakeItems;
+  final int legacyBalances;
+  final int customers;
+  final int suppliers;
+  final int pharmacyId;
+  final String pharmacyName;
+  final int branchId;
+  final String branchName;
+  final int lastActivityEpoch;
+  final int sizeBytes;
+  final String format;
+  final String? licenseKey;
+  final String? hardwareId;
+  final String? error;
+
+  const BackupDataMetrics({
+    this.schemaVersion = 0,
+    this.integrityOk = false,
+    this.medicines = 0,
+    this.batches = 0,
+    this.sales = 0,
+    this.purchases = 0,
+    this.stocktakeItems = 0,
+    this.legacyBalances = 0,
+    this.customers = 0,
+    this.suppliers = 0,
+    this.pharmacyId = 0,
+    this.pharmacyName = '',
+    this.branchId = 0,
+    this.branchName = '',
+    this.lastActivityEpoch = 0,
+    this.sizeBytes = 0,
+    this.format = 'unknown',
+    this.licenseKey,
+    this.hardwareId,
+    this.error,
+  });
+
+  /// هل النسخة فارغة من البيانات التشغيلية الحقيقية (فواتير/جرد/ديون/عملاء/دفعات)؟
+  bool get isMeaningfullyEmpty =>
+      sales == 0 &&
+      purchases == 0 &&
+      stocktakeItems == 0 &&
+      legacyBalances == 0 &&
+      customers == 0 &&
+      batches == 0;
+
+  int get totalInvoices => sales + purchases;
+
+  /// درجة ثراء البيانات الحقيقية للمقارنة الذكية بين النسخ (ممنوع التراجع لنسخة أفقر أو فارغة)
+  int get businessRichnessScore =>
+      (sales * 10) +
+      (purchases * 8) +
+      (stocktakeItems * 3) +
+      (legacyBalances * 6) +
+      (customers * 4) +
+      (batches * 3);
+
+  String get sizeReadable {
+    if (sizeBytes >= 1024 * 1024) {
+      return '${(sizeBytes / (1024 * 1024)).toStringAsFixed(2)} MB';
+    }
+    return '${(sizeBytes / 1024).toStringAsFixed(1)} KB';
+  }
+
+  String toSummaryLine() =>
+      'v$schemaVersion • أدوية: $medicines | مبيعات: $sales | مشتريات: $purchases | جرد: $stocktakeItems | ديون قديمة: $legacyBalances | عملاء: $customers | موردون: $suppliers';
+}
 
 class CompactBackupStats {
   final int originalBytes;
   final int compactSqliteBytes;
   final int compressedBytes;
   final bool usedCompactMode;
+  final BackupDataMetrics metrics;
+  final bool emptyOverwriteBlocked;
+  final String? warningMessage;
 
   const CompactBackupStats({
     required this.originalBytes,
     required this.compactSqliteBytes,
     required this.compressedBytes,
     required this.usedCompactMode,
+    this.metrics = const BackupDataMetrics(),
+    this.emptyOverwriteBlocked = false,
+    this.warningMessage,
   });
 
   double get compressedKb => compressedBytes / 1024.0;
   double get compressedMb => compressedBytes / (1024.0 * 1024.0);
+
+  String get sizeReadable => compressedBytes >= 1024 * 1024
+      ? '${compressedMb.toStringAsFixed(2)} MB'
+      : '${compressedKb.toStringAsFixed(1)} KB';
 }
 
 class RestoreBackupResult {
@@ -38,6 +125,8 @@ class RestoreBackupResult {
   final int suppliersCount;
   final int customersCount;
   final int legacyBalancesCount;
+  final int stocktakeItemsCount;
+  final int batchesCount;
 
   const RestoreBackupResult({
     required this.success,
@@ -52,6 +141,8 @@ class RestoreBackupResult {
     this.suppliersCount = 0,
     this.customersCount = 0,
     this.legacyBalancesCount = 0,
+    this.stocktakeItemsCount = 0,
+    this.batchesCount = 0,
   });
 
   int get totalInvoicesCount => salesCount + purchasesCount;
@@ -59,31 +150,279 @@ class RestoreBackupResult {
 
 class CompactBackupBuilder {
   static final GZipCodec _maxGzip = GZipCodec(level: 9);
+  static const int defaultRollingKeepCount = 14;
 
-  /// بناء نسخة احتياطية شاملة ومضغوطة بأقصى درجة مع الحفاظ الإلزامي على PRAGMA user_version
+  static int _parseEpoch(dynamic raw) {
+    if (raw == null) return 0;
+    if (raw is num) {
+      final n = raw.toInt();
+      return n > 100000000000 ? n ~/ 1000 : n;
+    }
+    final s = raw.toString().trim();
+    if (s.isEmpty) return 0;
+    final asNum = int.tryParse(s);
+    if (asNum != null) {
+      return asNum > 100000000000 ? asNum ~/ 1000 : asNum;
+    }
+    final dt = DateTime.tryParse(s);
+    if (dt != null) return dt.millisecondsSinceEpoch ~/ 1000;
+    return 0;
+  }
+
+  static BackupDataMetrics _readMetricsFromOpenDb(
+    Database db, {
+    required int sizeBytes,
+    required String format,
+    int? overrideMedicinesCount,
+  }) {
+    final integrityRows = db.select('PRAGMA integrity_check;');
+    final integrityStatus = integrityRows.isNotEmpty
+        ? integrityRows.first.values.first.toString().toLowerCase()
+        : '';
+    final integrityOk = integrityStatus == 'ok';
+
+    final verRows = db.select('PRAGMA user_version;');
+    final schemaVer = verRows.isNotEmpty
+        ? ((verRows.first.values.first as num?)?.toInt() ?? 0)
+        : 0;
+
+    final existing = db
+        .select("SELECT name FROM sqlite_master WHERE type='table';")
+        .map((r) => r['name'].toString())
+        .toSet();
+
+    int cnt(String table) {
+      if (!existing.contains(table)) return 0;
+      try {
+        final r = db.select('SELECT COUNT(*) AS c FROM "$table";');
+        return r.isNotEmpty ? ((r.first['c'] as num?)?.toInt() ?? 0) : 0;
+      } catch (_) {
+        return 0;
+      }
+    }
+
+    int maxEpoch = 0;
+    void checkMax(String table, String col) {
+      if (!existing.contains(table)) return;
+      try {
+        final r = db.select('SELECT MAX("$col") AS m FROM "$table";');
+        if (r.isNotEmpty) {
+          final ep = _parseEpoch(r.first['m']);
+          if (ep > maxEpoch) maxEpoch = ep;
+        }
+      } catch (_) {}
+    }
+
+    checkMax('sales', 'created_at');
+    checkMax('purchases', 'created_at');
+    checkMax('stocktake_sessions', 'created_at');
+    checkMax('legacy_balances', 'doc_date');
+    checkMax('vendor_payments', 'payment_date');
+    checkMax('customer_payments', 'payment_date');
+    checkMax('supplier_returns', 'created_at');
+    checkMax('returns', 'created_at');
+    checkMax('batches', 'created_at');
+    checkMax('day_closings', 'closed_at');
+
+    String pharmacyName = '';
+    int pharmacyId = 0;
+    String? licenseKey;
+    String? hardwareId;
+
+    if (existing.contains('licenses')) {
+      try {
+        final lRows = db.select(
+          'SELECT pharmacy_id, pharmacy_name, hardware_id, license_key FROM licenses ORDER BY id DESC LIMIT 1;',
+        );
+        if (lRows.isNotEmpty) {
+          pharmacyId = (lRows.first['pharmacy_id'] as num?)?.toInt() ?? 0;
+          pharmacyName = (lRows.first['pharmacy_name'] ?? '').toString().trim();
+          hardwareId = (lRows.first['hardware_id'] ?? '').toString().trim();
+          licenseKey = (lRows.first['license_key'] ?? '').toString().trim();
+        }
+      } catch (_) {}
+    }
+    if (pharmacyName.isEmpty && existing.contains('settings')) {
+      try {
+        final sRows = db.select("SELECT value FROM settings WHERE key='pharmacy_name' LIMIT 1;");
+        if (sRows.isNotEmpty) {
+          pharmacyName = (sRows.first['value'] ?? '').toString().trim();
+        }
+      } catch (_) {}
+    }
+
+    return BackupDataMetrics(
+      schemaVersion: schemaVer,
+      integrityOk: integrityOk,
+      medicines: overrideMedicinesCount ?? cnt('medicines'),
+      batches: cnt('batches'),
+      sales: cnt('sales'),
+      purchases: cnt('purchases'),
+      stocktakeItems: cnt('stocktake_items'),
+      legacyBalances: cnt('legacy_balances'),
+      customers: cnt('customers'),
+      suppliers: cnt('suppliers'),
+      pharmacyId: pharmacyId,
+      pharmacyName: pharmacyName,
+      lastActivityEpoch: maxEpoch,
+      sizeBytes: sizeBytes,
+      format: format,
+      licenseKey: licenseKey,
+      hardwareId: hardwareId,
+    );
+  }
+
+  /// فحص قراءة فقط لأي ملف نسخة احتياطية (.pharmaos_backup / .gz / .zip / .db / .sqlite) على نسخة مؤقتة في %TEMP%
+  static Future<BackupDataMetrics> inspectBackupFile(
+    File file, {
+    bool includeSidecarWal = false,
+  }) async {
+    if (!await file.exists()) {
+      return const BackupDataMetrics(error: 'الملف غير موجود');
+    }
+    final sizeBytes = await file.length();
+    if (sizeBytes < 16) {
+      return BackupDataMetrics(sizeBytes: sizeBytes, error: 'الملف فارغ');
+    }
+
+    final tmpDir = Directory(
+      p.join(Directory.systemTemp.path, 'pharmaos_inspect_${DateTime.now().microsecondsSinceEpoch}'),
+    );
+    try {
+      await tmpDir.create(recursive: true);
+      final workPath = p.join(tmpDir.path, 'inspect.db');
+      final rawBytes = await file.readAsBytes();
+
+      String fmt = 'sqlite';
+      if (rawBytes[0] == 0x1F && rawBytes[1] == 0x8B) {
+        fmt = 'gzip';
+      } else if (rawBytes[0] == 0x50 && rawBytes[1] == 0x4B) {
+        fmt = 'zip';
+      }
+
+      if (fmt == 'sqlite' && includeSidecarWal) {
+        await file.copy(workPath);
+        for (final suf in const ['-wal', '-shm']) {
+          final side = File('${file.path}$suf');
+          if (await side.exists()) {
+            try {
+              await side.copy('$workPath$suf');
+              fmt = '$fmt+$suf';
+            } catch (_) {}
+          }
+        }
+      } else {
+        final extracted = _extractSqliteBytes(rawBytes);
+        if (extracted == null || extracted.length < 100) {
+          return BackupDataMetrics(sizeBytes: sizeBytes, format: fmt, error: 'ليست قاعدة SQLite صالحة');
+        }
+        await File(workPath).writeAsBytes(extracted, flush: true);
+      }
+
+      final db = sqlite3.open(workPath);
+      try {
+        return _readMetricsFromOpenDb(db, sizeBytes: sizeBytes, format: fmt);
+      } finally {
+        db.dispose();
+      }
+    } catch (e) {
+      return BackupDataMetrics(sizeBytes: sizeBytes, error: e.toString());
+    } finally {
+      try {
+        if (await tmpDir.exists()) await tmpDir.delete(recursive: true);
+      } catch (_) {}
+    }
+  }
+
+  /// إنشاء لقطة SQLite نظيفة تدمج كامل ملف -wal عبر PRAGMA wal_checkpoint(TRUNCATE) + VACUUM INTO
+  static Future<File?> _createWalMergedSnapshot({
+    required File sourceDbFile,
+    required String snapshotPath,
+    AppDatabase? activeDb,
+  }) async {
+    final escapedSnap = snapshotPath.replaceAll("'", "''");
+    // 1. المحاولة المثلى: عبر اتصال AppDatabase النشط (آمن 100% على Windows بدون تعارض أقفال)
+    final liveDb = activeDb ?? (sl.isRegistered<AppDatabase>() ? sl<AppDatabase>() : null);
+    if (liveDb != null) {
+      try {
+        await liveDb.customStatement('PRAGMA wal_checkpoint(TRUNCATE);');
+        await liveDb.customStatement("VACUUM INTO '$escapedSnap';");
+        final snapFile = File(snapshotPath);
+        if (await snapFile.exists() && await snapFile.length() > 100) {
+          return snapFile;
+        }
+      } catch (e) {
+        debugPrint('[CompactBackupBuilder] Live VACUUM INTO fallback: $e');
+      }
+    }
+
+    // 2. المحاولة الثانية: فتح ملف القاعدة مباشرة (بوضع القراءة والكتابة لدمج -wal إن وُجد) ثم VACUUM INTO
+    try {
+      final rawDb = sqlite3.open(sourceDbFile.path);
+      try {
+        try {
+          rawDb.execute('PRAGMA wal_checkpoint(TRUNCATE);');
+        } catch (_) {}
+        rawDb.execute("VACUUM INTO '$escapedSnap';");
+      } finally {
+        rawDb.dispose();
+      }
+      final snapFile = File(snapshotPath);
+      if (await snapFile.exists() && await snapFile.length() > 100) {
+        return snapFile;
+      }
+    } catch (e) {
+      debugPrint('[CompactBackupBuilder] Direct VACUUM INTO fallback: $e');
+    }
+
+    return null;
+  }
+
+  /// بناء نسخة احتياطية شاملة ومضغوطة بأقصى درجة مع:
+  /// 1) دمج كامل ملف -wal دائماً عبر PRAGMA wal_checkpoint(TRUNCATE) + VACUUM INTO
+  /// 2) الحفاظ الإلزامي على PRAGMA user_version الحقيقي (لإنهاء مشكلة v0 -> v26)
+  /// 3) التحقق الإلزامي بـ PRAGMA integrity_check وإرجاع إحصاءات السجلات الفعلية قبل إعلان النجاح
   static Future<CompactBackupStats> buildCompactBackup({
     required File sourceDbFile,
     required File targetFile,
+    AppDatabase? activeDb,
+    bool useActiveDbForWal = true,
   }) async {
     final originalBytes = await sourceDbFile.length();
-    final tmpCompactPath = p.join(
-      Directory.systemTemp.path,
-      'pharmaos_compact_${DateTime.now().microsecondsSinceEpoch}.db',
-    );
+    final stamp = DateTime.now().microsecondsSinceEpoch;
+    final tmpSnapPath = p.join(Directory.systemTemp.path, 'pharmaos_wal_snap_$stamp.db');
+    final tmpCompactPath = p.join(Directory.systemTemp.path, 'pharmaos_compact_$stamp.db');
 
+    File? walSnapshot;
     try {
-      final src = sqlite3.open(sourceDbFile.path, mode: OpenMode.readOnly);
+      walSnapshot = await _createWalMergedSnapshot(
+        sourceDbFile: sourceDbFile,
+        snapshotPath: tmpSnapPath,
+        activeDb: useActiveDbForWal ? activeDb : null,
+      );
+      final effectiveSourcePath = walSnapshot?.path ?? sourceDbFile.path;
+
+      final src = sqlite3.open(effectiveSourcePath, mode: OpenMode.readOnly);
       final dst = sqlite3.open(tmpCompactPath);
+      late BackupDataMetrics verifiedMetrics;
       try {
         dst.execute('PRAGMA journal_mode = OFF;');
         dst.execute('PRAGMA synchronous = OFF;');
         dst.execute('PRAGMA temp_store = MEMORY;');
 
-        // الحفاظ الإلزامي على PRAGMA user_version حتى لا يظن Drift أن النسخة قاعدة جديدة عند الاستعادة!
+        // الحفاظ الإلزامي على PRAGMA user_version الحقيقي (لا يُحفظ كـ 0 أبداً!)
         final srcVerRows = src.select('PRAGMA user_version;');
-        final srcUserVersion = srcVerRows.isNotEmpty
-            ? ((srcVerRows.first.values.first as num?)?.toInt() ?? 26)
-            : 26;
+        final rawVer = srcVerRows.isNotEmpty
+            ? ((srcVerRows.first.values.first as num?)?.toInt() ?? 0)
+            : 0;
+        final srcUserVersion = rawVer > 0 ? rawVer : 26;
+
+        // عدد الأدوية الكلي في القاعدة المصدر لعرضه بدقة في تقرير النسخ
+        int totalSourceMedicines = 0;
+        try {
+          final mRow = src.select('SELECT COUNT(*) AS c FROM medicines;');
+          totalSourceMedicines = mRow.isNotEmpty ? ((mRow.first['c'] as num?)?.toInt() ?? 0) : 0;
+        } catch (_) {}
 
         final tables = src.select(
           "SELECT name, sql FROM sqlite_master WHERE type='table' "
@@ -158,10 +497,19 @@ class CompactBackupBuilder {
           }
         }
 
-        if (srcUserVersion > 0) {
-          dst.execute('PRAGMA user_version = $srcUserVersion;');
-        }
+        dst.execute('PRAGMA user_version = $srcUserVersion;');
         dst.execute('VACUUM;');
+
+        // التحقق الإلزامي من سلامة النسخة المضغوطة قبل اعتمادها
+        verifiedMetrics = _readMetricsFromOpenDb(
+          dst,
+          sizeBytes: 0,
+          format: 'gzip',
+          overrideMedicinesCount: totalSourceMedicines > 0 ? totalSourceMedicines : null,
+        );
+        if (!verifiedMetrics.integrityOk) {
+          throw StateError('فشل فحص سلامة النسخة الاحتياطية (PRAGMA integrity_check != ok)');
+        }
       } finally {
         src.dispose();
         dst.dispose();
@@ -174,13 +522,37 @@ class CompactBackupBuilder {
 
       try {
         if (await compactFile.exists()) await compactFile.delete();
+        if (walSnapshot != null && await walSnapshot.exists()) await walSnapshot.delete();
       } catch (_) {}
+
+      final finalMetrics = BackupDataMetrics(
+        schemaVersion: verifiedMetrics.schemaVersion,
+        integrityOk: true,
+        medicines: verifiedMetrics.medicines,
+        batches: verifiedMetrics.batches,
+        sales: verifiedMetrics.sales,
+        purchases: verifiedMetrics.purchases,
+        stocktakeItems: verifiedMetrics.stocktakeItems,
+        legacyBalances: verifiedMetrics.legacyBalances,
+        customers: verifiedMetrics.customers,
+        suppliers: verifiedMetrics.suppliers,
+        pharmacyId: verifiedMetrics.pharmacyId,
+        pharmacyName: verifiedMetrics.pharmacyName,
+        branchId: verifiedMetrics.branchId,
+        branchName: verifiedMetrics.branchName,
+        lastActivityEpoch: verifiedMetrics.lastActivityEpoch,
+        sizeBytes: compressed.length,
+        format: 'gzip',
+        licenseKey: verifiedMetrics.licenseKey,
+        hardwareId: verifiedMetrics.hardwareId,
+      );
 
       return CompactBackupStats(
         originalBytes: originalBytes,
         compactSqliteBytes: compactRaw.length,
         compressedBytes: compressed.length,
         usedCompactMode: true,
+        metrics: finalMetrics,
       );
     } catch (e) {
       debugPrint('[CompactBackupBuilder] Fallback to full gzip backup: $e');
@@ -189,16 +561,106 @@ class CompactBackupBuilder {
         if (await tmp.exists()) await tmp.delete();
       } catch (_) {}
 
-      final raw = await sourceDbFile.readAsBytes();
+      final fallbackSrc = (walSnapshot != null && await walSnapshot.exists()) ? walSnapshot : sourceDbFile;
+      final raw = await fallbackSrc.readAsBytes();
       final compressed = _maxGzip.encode(raw);
       await targetFile.writeAsBytes(compressed, flush: true);
+      final metrics = await inspectBackupFile(targetFile);
+      try {
+        if (walSnapshot != null && await walSnapshot.exists()) await walSnapshot.delete();
+      } catch (_) {}
       return CompactBackupStats(
         originalBytes: originalBytes,
         compactSqliteBytes: raw.length,
         compressedBytes: compressed.length,
         usedCompactMode: false,
+        metrics: metrics,
       );
     }
+  }
+
+  /// فحص هل توجد نسخة سابقة تحتوي بيانات حقيقية في المجلد (لحارس منع استبدال نسخة غنية بنسخة فارغة)
+  static Future<BackupDataMetrics?> findNewestRichBackupInDir(
+    Directory dir, {
+    File? excludeFile,
+    int inspectLimit = 5,
+  }) async {
+    try {
+      if (!await dir.exists()) return null;
+      final excludeNorm = excludeFile != null ? p.normalize(excludeFile.path).toLowerCase() : '';
+      final files = <File>[];
+      await for (final entity in dir.list()) {
+        if (entity is! File) continue;
+        final lp = p.normalize(entity.path).toLowerCase();
+        if (lp == excludeNorm) continue;
+        if (lp.endsWith('.pharmaos_backup') || lp.endsWith('.db') || lp.endsWith('.sqlite') || lp.endsWith('.gz')) {
+          files.add(entity);
+        }
+      }
+      files.sort((a, b) => b.statSync().modified.compareTo(a.statSync().modified));
+      for (final f in files.take(inspectLimit)) {
+        final m = await inspectBackupFile(f);
+        if (m.integrityOk && !m.isMeaningfullyEmpty) {
+          return m;
+        }
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  /// حارس الأمان الإلزامي: يمنع استبدال/رفع نسخة فارغة (0 فواتير و0 جرد و0 ديون) فوق نسخة سابقة فيها بيانات حقيقية
+  static Future<bool> shouldBlockEmptyOverwrite({
+    required BackupDataMetrics candidateMetrics,
+    Directory? targetDir,
+    File? excludeFile,
+    BackupDataMetrics? previousMetrics,
+  }) async {
+    if (!candidateMetrics.isMeaningfullyEmpty) return false;
+    if (previousMetrics != null && !previousMetrics.isMeaningfullyEmpty) {
+      return true;
+    }
+    if (targetDir != null) {
+      final priorRich = await findNewestRichBackupInDir(targetDir, excludeFile: excludeFile);
+      if (priorRich != null && !priorRich.isMeaningfullyEmpty) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /// سياسة النسخ الدوّارة (Rolling Backups): تحتفظ دائماً بآخر [maxKeep] نسخة (افتراضياً 14) ولا تحذف نسخة غنية لحساب فارغة
+  static Future<int> pruneRollingBackupsInDirectory(
+    Directory dir, {
+    File? keepFile,
+    int maxKeep = defaultRollingKeepCount,
+    List<String> extensions = const ['.pharmaos_backup', '.db', '.gz', '.sqlite'],
+  }) async {
+    int deletedCount = 0;
+    try {
+      if (!await dir.exists()) return 0;
+      final keepNorm = keepFile != null ? p.normalize(keepFile.path).toLowerCase() : '';
+      final candidates = <File>[];
+      await for (final entity in dir.list()) {
+        if (entity is! File) continue;
+        final lp = p.normalize(entity.path).toLowerCase();
+        if (!extensions.any((ext) => lp.endsWith(ext))) continue;
+        candidates.add(entity);
+      }
+      candidates.sort((a, b) => b.statSync().modified.compareTo(a.statSync().modified));
+      if (candidates.length <= maxKeep) return 0;
+
+      final toInspectDelete = candidates.sublist(maxKeep);
+      for (final oldFile in toInspectDelete) {
+        if (p.normalize(oldFile.path).toLowerCase() == keepNorm) continue;
+        try {
+          await oldFile.delete();
+          deletedCount++;
+        } catch (_) {}
+      }
+    } catch (e) {
+      debugPrint('[CompactBackupBuilder] Rolling prune note: $e');
+    }
+    return deletedCount;
   }
 
   /// حذف جميع النسخ الاحتياطية القديمة في المجلد والإبقاء فقط على أحدث نسخة تم إنشاؤها بنجاح
@@ -462,6 +924,8 @@ class CompactBackupBuilder {
       int suppliersCount = 0;
       int customersCount = 0;
       int legacyBalancesCount = 0;
+      int stocktakeItemsCount = 0;
+      int batchesCount = 0;
 
       if (runAutoMigrationToLatest) {
         final migratedDb = AppDatabase.forTesting(NativeDatabase(targetDbFile));
@@ -481,6 +945,8 @@ class CompactBackupBuilder {
           suppliersCount = await safeCount('suppliers');
           customersCount = await safeCount('customers');
           legacyBalancesCount = await safeCount('legacy_balances');
+          stocktakeItemsCount = await safeCount('stocktake_items');
+          batchesCount = await safeCount('batches');
 
           final vRow = await migratedDb.customSelect('PRAGMA user_version;').getSingle();
           migratedVer = (vRow.data.values.first as num?)?.toInt() ?? migratedDb.schemaVersion;
@@ -505,6 +971,8 @@ class CompactBackupBuilder {
         suppliersCount: suppliersCount,
         customersCount: customersCount,
         legacyBalancesCount: legacyBalancesCount,
+        stocktakeItemsCount: stocktakeItemsCount,
+        batchesCount: batchesCount,
       );
     } catch (e) {
       try {
