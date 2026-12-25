@@ -18,6 +18,7 @@ import 'package:pharmaos/core/security/permissions_service.dart';
 import 'package:pharmaos/core/security/role_guard.dart';
 import 'package:pharmaos/core/services/ai_chat_history_service.dart';
 import 'package:pharmaos/core/services/app_refresh_bus.dart';
+import 'package:pharmaos/core/services/app_storage_paths.dart';
 import 'package:pharmaos/core/services/backup_offline_queue_service.dart';
 import 'package:pharmaos/core/services/backup_service.dart';
 import 'package:pharmaos/core/services/compact_backup_builder.dart';
@@ -34,7 +35,11 @@ import 'package:pharmaos/core/services/update_service.dart';
 import 'package:pharmaos/core/utils/product_catalog_profiles.dart';
 import 'package:pharmaos/core/utils/smart_pricing_engine.dart';
 import 'package:pharmaos/core/utils/unit_converter.dart';
+import 'package:pharmaos/core/widgets/searchable_entity_picker.dart';
 import 'package:pharmaos/core/widgets/section_help_button.dart';
+import 'package:pharmaos/features/companies/domain/entities/companies_entity.dart';
+import 'package:pharmaos/features/medicines/domain/entities/medicines_entity.dart';
+import 'package:pharmaos/features/suppliers/domain/entities/suppliers_entity.dart';
 import 'package:pharmaos/features/stock_alerts/data/datasources/stock_alerts_datasource.dart';
 import 'package:pharmaos/features/stock_alerts/data/repositories/stock_alerts_repository_impl.dart';
 import 'package:pharmaos/features/stock_alerts/domain/usecases/get_expiring_batches_usecase.dart';
@@ -3334,6 +3339,382 @@ void main() {
       } finally {
         if (tmpDir.existsSync()) tmpDir.deleteSync(recursive: true);
       }
+    });
+
+    test('Emergency P0 Audit #25: Rabie Activation Continuity, Stable Path Auto-Migration & Multi-Format Backup Restore -> v26', () async {
+      final tmpDir = await Directory.systemTemp.createTemp('pharmaos_p0_restore_');
+      try {
+        // 1. فحص ترحيل المسار التلقائي الآمن (من مجلد إصدار سابق إلى المسار الثابت مع نسخة أمان قبل النقل)
+        final legacyDir = Directory('${tmpDir.path}\\legacy_v1')..createSync(recursive: true);
+        final primaryDir = Directory('${tmpDir.path}\\primary_stable')..createSync(recursive: true);
+        final legacyDbFile = File('${legacyDir.path}\\pharmaos_secure.db');
+        final legacyVault = File('${legacyDir.path}\\pharmaos_license_vault.json');
+
+        // إنشاء قاعدة بيانات حقيقية في المسار القديم ببيانات «صيدلية الربيع العربي» وإصدار قديم (v18)
+        final seedDb = AppDatabase.forTesting(NativeDatabase(legacyDbFile));
+        try {
+          await seedDb.customStatement(
+            "INSERT OR REPLACE INTO settings (key, value) VALUES ('pharmacy_name', 'صيدلية الربيع العربي');",
+          );
+          final supId = await seedDb.into(seedDb.suppliers).insert(
+            SuppliersCompanion.insert(name: 'مورد الربيع الرئيسي'),
+          );
+          final custId = await seedDb.into(seedDb.customers).insert(
+            CustomersCompanion.insert(name: 'عميل الربيع الدائم'),
+          );
+          final medId = await seedDb.into(seedDb.medicines).insert(
+            MedicinesCompanion.insert(
+              sku: 'RABIE-001',
+              barcode: '6284660001',
+              nameAr: 'فوار فيتامين سي الربيع',
+              purchasePrice: 50,
+              sellingPrice: 80,
+              medicineType: const drift.Value(8),
+              qtyPerPack: const drift.Value(10),
+              unit: const drift.Value('ظرف'),
+            ),
+          );
+          await seedDb.into(seedDb.sales).insert(
+            SalesCompanion.insert(
+              invoiceNumber: 'INV-RABIE-1',
+              customerId: drift.Value(custId),
+              totalAmount: 800,
+              paymentMethod: const drift.Value('نقدي'),
+            ),
+          );
+          await seedDb.into(seedDb.purchases).insert(
+            PurchasesCompanion.insert(
+              purchaseNumber: 'PUR-RABIE-1',
+              supplierId: supId,
+              totalAmount: 5000,
+            ),
+          );
+          await seedDb.into(seedDb.licenses).insert(
+            LicensesCompanion.insert(
+              pharmacyId: const drift.Value(466),
+              hardwareId: 'POS-01', // بصمة قديمة قبل التحديث!
+              licenseKey: 'PHOS-SINGLE-RABIE-466',
+              pharmacyName: 'صيدلية الربيع العربي',
+            ),
+          );
+          // محاكاة نسخة احتياطية قديمة بإصدار user_version = 0 (نفس الخلل الحقيقي في النسخة المضغوطة السابقة!)
+          await seedDb.customStatement('PRAGMA user_version = 0;');
+          await seedDb.customStatement('PRAGMA wal_checkpoint(TRUNCATE);');
+        } finally {
+          await seedDb.close();
+        }
+        await legacyVault.writeAsString(
+          const TenantConfig(
+            pharmacyId: '466',
+            pharmacyName: 'صيدلية الربيع العربي',
+            branchId: '1',
+            branchName: 'الفرع الرئيسي',
+            deviceId: 'POS-01',
+            licenseKey: 'PHOS-SINGLE-RABIE-466',
+            isActivated: true,
+          ).toJson(),
+        );
+
+        final resolvedFile = await AppStoragePaths.resolveAndMigrateDatabaseFile(
+          primaryDirOverride: primaryDir,
+          legacyDirsOverride: [legacyDir],
+        );
+        expect(await resolvedFile.exists(), isTrue);
+        expect(resolvedFile.path, contains('primary_stable'));
+        expect(
+          legacyDir.listSync().any((e) => e.path.contains('pharmaos_pre_migrate_safety_')),
+          isTrue,
+          reason: 'يجب حفظ نسخة أمان تلقائية قبل ترحيل قاعدة البيانات',
+        );
+
+        // 2. فحص استمرارية تفعيل «صيدلية الربيع العربي» بدون مطالبة برمز تفعيل حتى لو كانت البصمة القديمة POS-01 أو اختلفت البادئة
+        LicenseService.testHardwareIdOverride = 'WMIC-NEW-MACHINE-RABIE-466';
+        LicenseService.testVaultDirOverride = primaryDir;
+        LicenseService.clearMemoryCacheForTesting();
+        SharedPreferences.setMockInitialValues({});
+        final rabieCfg = await LicenseService.getTenantConfig();
+        expect(rabieCfg.isActivated, isTrue, reason: 'يجب أن تفتح صيدلية الربيع العربي مفعّلة مباشرة بعد التحديث');
+        expect(rabieCfg.pharmacyName, contains('الربيع'));
+        expect(rabieCfg.deviceId, equals('WMIC-NEW-MACHINE-RABIE-466'));
+        LicenseService.testHardwareIdOverride = null;
+        LicenseService.testVaultDirOverride = null;
+        LicenseService.clearMemoryCacheForTesting();
+
+        // 3. اختبار استعادة نسخة مضغوطة قديمة (user_version = 0) + استعادة أرشيف .zip وترقيتها تلقائياً إلى v26 بدون فقدان سجل واحد!
+        final compactBkp = File('${tmpDir.path}\\rabie_legacy_v0.pharmaos_backup');
+        final rawOldBytes = await legacyDbFile.readAsBytes();
+        await compactBkp.writeAsBytes(gzip.encode(rawOldBytes), flush: true);
+
+        final zipArchive = Archive()..addFile(ArchiveFile('rabie_backup.db', rawOldBytes.length, rawOldBytes));
+        final zipBkp = File('${tmpDir.path}\\rabie_backup.zip');
+        await zipBkp.writeAsBytes(ZipEncoder().encode(zipArchive)!, flush: true);
+
+        for (final bkp in [compactBkp, zipBkp]) {
+          final targetDb = File('${tmpDir.path}\\target_${bkp.uri.pathSegments.last}.db');
+          // إنشاء قاعدة حالية بسيطة لاختبار أخذ Safety Snapshot قبل الاستبدال
+          await targetDb.writeAsBytes(rawOldBytes, flush: true);
+
+          final restoreRes = await CompactBackupBuilder.restoreBackupFileSafely(
+            backupFile: bkp,
+            targetDbFile: targetDb,
+            preserveMasterCatalog: false,
+            runAutoMigrationToLatest: true,
+          );
+          expect(restoreRes.success, isTrue, reason: 'Failed restoring ${bkp.path}: ${restoreRes.message}');
+          expect(restoreRes.migratedSchemaVersion, equals(26));
+          expect(restoreRes.safetySnapshotPath, isNotNull);
+          expect(restoreRes.medicinesCount, greaterThanOrEqualTo(1));
+          expect(restoreRes.salesCount, equals(1));
+          expect(restoreRes.purchasesCount, equals(1));
+          expect(restoreRes.suppliersCount, equals(1));
+          expect(restoreRes.customersCount, equals(1));
+        }
+
+        // 4. فحص النسخة الاحتياطية الحقيقية على سطح المكتب عبر نسخة مؤقتة في %TEMP% فقط (ممنوع المساس بالأصل!)
+        final desktopRealBkp = File(
+          '${Platform.environment['USERPROFILE'] ?? ''}\\Desktop\\PharmaOS_Backups\\نسخة_أمان_الربيع_2026-12-25_02-58-45.pharmaos_backup',
+        );
+        if (await desktopRealBkp.exists()) {
+          final tempCopyBkp = File('${tmpDir.path}\\temp_copy_of_real_desktop.pharmaos_backup');
+          await desktopRealBkp.copy(tempCopyBkp.path);
+          final tempRestoredTarget = File('${tmpDir.path}\\temp_restored_real_rabie.db');
+          final realRes = await CompactBackupBuilder.restoreBackupFileSafely(
+            backupFile: tempCopyBkp,
+            targetDbFile: tempRestoredTarget,
+            preserveMasterCatalog: false,
+            runAutoMigrationToLatest: true,
+          );
+          expect(realRes.success, isTrue, reason: 'Real Rabie backup restore failed: ${realRes.message}');
+          expect(realRes.migratedSchemaVersion, equals(26));
+          expect(realRes.suppliersCount, greaterThanOrEqualTo(270));
+          print('REAL_RABIE_BACKUP_TEMP_RESTORE_OK: v${realRes.previousSchemaVersion}->v${realRes.migratedSchemaVersion} | meds=${realRes.medicinesCount} | suppliers=${realRes.suppliersCount}');
+        }
+
+        print('EMERGENCY_P0_AUDIT_25_OK: migration=OK | rabieAutoActive=OK | gzipV0RestoreToV26=OK | zipRestoreToV26=OK');
+      } finally {
+        if (tmpDir.existsSync()) tmpDir.deleteSync(recursive: true);
+      }
+    });
+
+    test('Priority 3 Audit #26: Admin-Only Delete Inventory (Double Protection + Mandatory Audit Log)', () async {
+      final auditLogger = AuditLogger(db);
+      final permSvc = PermissionsService(db, auditLogger);
+      final invDs = InventoryDataSourceImpl(db, glRepo);
+      final medRepo = MedicinesRepositoryImpl(
+        dataSource: MedicinesDataSourceImpl(db),
+        categoriesRepository: CategoriesRepositoryImpl(CategoriesDataSourceImpl(db)),
+        companiesRepository: CompaniesRepositoryImpl(CompaniesDataSourceImpl(db)),
+        suppliersRepository: SuppliersRepositoryImpl(SuppliersDataSourceImpl(db, glRepo)),
+        auditLogger: auditLogger,
+      );
+
+      final adminId = await db.into(db.users).insert(
+        UsersCompanion.insert(
+          username: 'owner_del_26',
+          passwordHash: PasswordHasher.hash('OwnerDel#26'),
+          fullName: 'المدير عباد',
+          role: 'owner',
+        ),
+      );
+      final cashierId = await db.into(db.users).insert(
+        UsersCompanion.insert(
+          username: 'cashier_del_26',
+          passwordHash: PasswordHasher.hash('CashDel#26'),
+          fullName: 'كاشير الصالة',
+          role: 'cashier',
+        ),
+      );
+
+      // 1. فحص RoleGuard و PermissionsService لصلاحية deleteInventory
+      expect(RoleGuard.can(AppRole.owner, AppPermission.deleteInventory), isTrue);
+      expect(RoleGuard.can(AppRole.cashier, AppPermission.deleteInventory), isFalse);
+      expect(RoleGuard.can(AppRole.pharmacist, AppPermission.deleteInventory), isFalse);
+      await expectLater(
+        () => permSvc.setOverride(
+          userId: cashierId,
+          permission: AppPermission.deleteInventory,
+          granted: true,
+          changedByUserId: adminId,
+        ),
+        throwsA(isA<StateError>()),
+      );
+
+      final medId = await db.into(db.medicines).insert(
+        MedicinesCompanion.insert(
+          sku: 'DEL-26',
+          barcode: '6280000260',
+          nameAr: 'دواء اختبار الحذف 26',
+          purchasePrice: 100,
+          sellingPrice: 150,
+        ),
+      );
+      final batchId = await db.into(db.batches).insert(
+        BatchesCompanion.insert(
+          medicineId: medId,
+          batchNumber: const drift.Value('B-DEL-26'),
+          quantity: 40,
+          purchasePrice: 100,
+        ),
+      );
+
+      // 2. رفض حذف الدفعة / المخزون / الدواء من الكاشير برمجياً في طبقة الخدمة
+      await expectLater(
+        () => invDs.deleteSingleBatch(batchId, actingUserId: cashierId, actingRole: AppRole.cashier),
+        throwsA(isA<AppException>()),
+      );
+      await expectLater(
+        () => invDs.deleteStockRecords(medId, actingUserId: cashierId, actingRole: AppRole.cashier),
+        throwsA(isA<AppException>()),
+      );
+      await expectLater(
+        () => medRepo.archive(medId, changedByUserId: cashierId, actingRole: AppRole.cashier),
+        throwsA(isA<AppException>()),
+      );
+      expect((await (db.select(db.batches)..where((b) => b.id.equals(batchId))).getSingle()).quantity, equals(40));
+
+      // 3. نجاح الحذف من المدير مع التوثيق الإلزامي في audit_logs
+      await invDs.deleteSingleBatch(
+        batchId,
+        actingUserId: adminId,
+        actingRole: AppRole.owner,
+        reason: 'تلف خارجي للدفعة',
+      );
+      expect((await (db.select(db.batches)..where((b) => b.id.equals(batchId))).getSingle()).quantity, equals(0));
+
+      await medRepo.archive(
+        medId,
+        changedByUserId: adminId,
+        actingRole: AppRole.owner,
+        reason: 'إيقاف تداول الصنف',
+      );
+
+      final logs = await db.select(db.auditLogs).get();
+      final batchDelLog = logs.where((l) => l.actionType == 'INVENTORY_BATCH_DELETED').firstOrNull;
+      final medDelLog = logs.where((l) => l.actionType == 'MEDICINE_DELETED').firstOrNull;
+      expect(batchDelLog, isNotNull);
+      expect(medDelLog, isNotNull);
+      expect(batchDelLog!.newValue, contains('المدير عباد'));
+      expect(batchDelLog.newValue, contains('تلف خارجي للدفعة'));
+      expect(batchDelLog.oldValue, contains('B-DEL-26'));
+
+      print('DELETE_INVENTORY_ADMIN_LOCK_26_OK: cashierRejected=OK | adminSucceeded=OK | auditLogged=OK');
+    });
+
+    test('Priority 1 & 2 Audit #27: Live Supplier/Company Search + Sachets/Effervescents Template (v8) & Custom Forms', () async {
+      // 1. البحث الحي للشركات والموردين (عربي/إنجليزي/هاتف)
+      final suppliers = [
+        const SupplierEntity(id: 1, name: 'شركة سبأ فارما للأدوية', nameEn: 'Saba Pharma', contactInfo: '777111222'),
+        const SupplierEntity(id: 2, name: 'مؤسسة الرويشان الدوائية', nameEn: 'Al-Ruwishan', contactInfo: '771999888'),
+      ];
+      final companies = [
+        const CompanyEntity(id: 1, name: 'شفاكو للصناعات الدوائية', nameEn: 'Shaphaco'),
+        const CompanyEntity(id: 2, name: 'الحكمة للأدوية', nameEn: 'Hikma Pharmaceuticals'),
+      ];
+      expect(SearchableSupplierPicker.filterSuppliers(suppliers, 'سبأ').length, equals(1));
+      expect(SearchableSupplierPicker.filterSuppliers(suppliers, '771999').first.id, equals(2));
+      expect(SearchableCompanyPicker.filterCompanies(companies, 'hikma').first.id, equals(2));
+      expect(SearchableCompanyPicker.filterCompanies(companies, 'شفاكو').first.id, equals(1));
+
+      // 2. اختصار وقالب «فوارات / ظروف (Sachets / Effervescents)» (medicineType = 8)
+      expect(ProductCatalogProfiles.isCosmeticType(8), isFalse);
+      final forms = await ProductCatalogProfiles.loadAllMedicineForms();
+      final sachetPreset = forms.firstWhere((f) => f.key == 'sachets_effervescent');
+      expect(sachetPreset.medicineType, equals(8));
+      expect(sachetPreset.unitLabelAr, equals('ظرف'));
+      expect(sachetPreset.defaultQtyPerPack, equals(10));
+
+      // حساب الوحدات والتسعير للفوارات/الظروف (علبة = 10 ظرف، 23 ظرف = 2 علبة و 3 ظرف)
+      expect(
+        UnitConverter.toTotalPills(packs: 2, pills: 3, qtyPerPack: 10, qtyPerStrip: 1, medicineType: 8),
+        equals(23),
+      );
+      expect(
+        UnitConverter.formatQuantity(totalPills: 23, qtyPerPack: 10, qtyPerStrip: 1, medicineType: 8, unitName: 'ظرف'),
+        equals('2 علبة و 3 ظرف'),
+      );
+      expect(
+        UnitConverter.formatPacking(qtyPerPack: 10, medicineType: 8, fallbackUnit: 'ظرف'),
+        equals('علبة = 10 ظرف'),
+      );
+      final pricing = UnitConverter.resolvePricing(
+        medicineType: 8,
+        unit: 'ظرف',
+        purchasePrice: 80,
+        sellingPrice: 100,
+        qtyPerPack: 10,
+        packPurchasePrice: 800,
+        packSellingPrice: 1000,
+      );
+      expect(pricing.effectiveUnitName, equals('ظرف'));
+      expect(pricing.packSell, closeTo(1000.0, 0.01));
+      expect(pricing.unitSell, closeTo(100.0, 0.01));
+
+      // 3. حفظ شكل صيدلاني مخصص + تعديل دواء كامل (الاسم + الشكل + التعبئة + السعر مع audit_log)
+      await ProductCatalogProfiles.upsertCustomMedicineForm(
+        const MedicineFormPreset(
+          key: 'custom_suppositories',
+          labelAr: 'تحاميل (علبة = 6 تحميلة)',
+          medicineType: 8,
+          unitLabelAr: 'تحميلة',
+          packLabelAr: 'علبة',
+          defaultQtyPerPack: 6,
+          defaultQtyPerStrip: 1,
+          hintAr: 'علبة = 6 تحاميل',
+          isCustom: true,
+        ),
+      );
+      final formsAfter = await ProductCatalogProfiles.loadAllMedicineForms();
+      expect(formsAfter.any((f) => f.key == 'custom_suppositories'), isTrue);
+
+      final auditLogger = AuditLogger(db);
+      final medRepo = MedicinesRepositoryImpl(
+        dataSource: MedicinesDataSourceImpl(db),
+        categoriesRepository: CategoriesRepositoryImpl(CategoriesDataSourceImpl(db)),
+        companiesRepository: CompaniesRepositoryImpl(CompaniesDataSourceImpl(db)),
+        suppliersRepository: SuppliersRepositoryImpl(SuppliersDataSourceImpl(db, glRepo)),
+        auditLogger: auditLogger,
+      );
+      final created = await medRepo.create(
+        nameAr: 'فوار قديم مسجل كحبوب',
+        unit: 'حبة',
+        purchasePrice: 50,
+        sellingPrice: 70,
+        qtyPerPack: 2,
+        qtyPerStrip: 10,
+        reorderLevel: 5,
+        medicineType: 1,
+      );
+      await medRepo.update(
+        MedicineEntity(
+          id: created.id,
+          nameAr: 'فوار أوراليت أملاح إماهة',
+          nameScientific: 'Oral Rehydration Salts',
+          sku: created.sku,
+          barcode: created.barcode,
+          unit: 'ظرف',
+          purchasePrice: 80,
+          sellingPrice: 100,
+          qtyPerPack: 10,
+          qtyPerStrip: 1,
+          packPurchasePrice: 800,
+          packSellingPrice: 1000,
+          reorderLevel: 5,
+          isActive: true,
+          medicineType: 8,
+        ),
+        changedByUserId: 1,
+      );
+      final edited = await medRepo.getById(created.id);
+      expect(edited!.nameAr, equals('فوار أوراليت أملاح إماهة'));
+      expect(edited.medicineType, equals(8));
+      expect(edited.unit, equals('ظرف'));
+      expect(edited.qtyPerPack, equals(10));
+      final priceAudit = (await db.select(db.auditLogs).get())
+          .where((l) => l.actionType == 'MEDICINE_PRICE_CHANGED' && l.recordId == created.id.toString())
+          .toList();
+      expect(priceAudit.isNotEmpty, isTrue);
+
+      print('SEARCH_SACHETS_EDIT_27_OK: liveSearch=OK | sachetsFormat="2 علبة و 3 ظرف" | customForms=OK | medicineEditAndAudit=OK');
     });
   });
 }

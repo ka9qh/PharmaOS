@@ -1,5 +1,6 @@
 import '../entities/inventory_entity.dart';
 import '../repositories/inventory_repository.dart';
+import '../../../../core/security/role_guard.dart';
 
 class GetStockOverviewUseCase {
   final InventoryRepository _repo;
@@ -64,5 +65,16 @@ class WriteOffStockUseCase {
 class DeleteStockRecordsUseCase {
   final InventoryRepository _repo;
   const DeleteStockRecordsUseCase(this._repo);
-  Future<void> call(int medicineId) => _repo.deleteStockRecords(medicineId);
+  Future<void> call(
+    int medicineId, {
+    int? actingUserId,
+    AppRole? actingRole,
+    String? reason,
+  }) =>
+      _repo.deleteStockRecords(
+        medicineId,
+        actingUserId: actingUserId,
+        actingRole: actingRole,
+        reason: reason,
+      );
 }

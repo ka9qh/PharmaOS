@@ -25,6 +25,7 @@ import '../../../../core/services/gemini_online_ai_service.dart';
 import '../../../../core/services/medicine_clinical_helper.dart';
 import '../../../../core/utils/product_catalog_profiles.dart';
 import '../../../../core/utils/unit_converter.dart';
+import '../../../../core/widgets/searchable_entity_picker.dart';
 import '../widgets/medicine_clinical_details_dialog.dart';
 
 class MedicineFormScreen extends ConsumerStatefulWidget {
@@ -85,6 +86,8 @@ class _MedicineFormScreenState extends ConsumerState<MedicineFormScreen> {
   bool _isCosmeticMode = false;
   List<CosmeticProductProfile> _allCosmeticProfiles = List.of(ProductCatalogProfiles.cosmeticProfiles);
   CosmeticProductProfile _selectedCosmeticProfile = ProductCatalogProfiles.cosmeticProfiles.first;
+  List<MedicineFormPreset> _allMedicineForms = List.of(ProductCatalogProfiles.builtInMedicineForms);
+  MedicineFormPreset? _selectedCustomMedicineForm;
   bool _isGeneratingAiRx = false;
   bool _isSaving = false;
 
@@ -234,15 +237,201 @@ class _MedicineFormScreenState extends ConsumerState<MedicineFormScreen> {
 
   Future<void> _loadCustomCosmeticProfiles() async {
     final loaded = await ProductCatalogProfiles.loadAllProfiles();
+    final loadedMedForms = await ProductCatalogProfiles.loadAllMedicineForms();
     if (!mounted) return;
     setState(() {
       _allCosmeticProfiles = loaded;
+      _allMedicineForms = loadedMedForms;
       _selectedCosmeticProfile = ProductCatalogProfiles.findByKeyOrLabel(
         _isCosmeticMode && _reserve1Controller.text.trim().isNotEmpty
             ? _reserve1Controller.text
             : _selectedCosmeticProfile.key,
         pool: loaded,
       );
+    });
+  }
+
+  Future<void> _openAddOrEditMedicineFormDialog({MedicineFormPreset? existing}) async {
+    final nameCtrl = TextEditingController(text: existing?.labelAr ?? '');
+    final unitCtrl = TextEditingController(text: existing?.unitLabelAr ?? 'ظرف');
+    final packCtrl = TextEditingController(text: existing?.packLabelAr ?? 'علبة');
+    final qtyPackCtrl = TextEditingController(text: '${existing?.defaultQtyPerPack ?? 10}');
+    final qtyStripCtrl = TextEditingController(text: '${existing?.defaultQtyPerStrip ?? 1}');
+    int selType = existing?.medicineType ?? 8;
+
+    final saved = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => Directionality(
+        textDirection: TextDirection.rtl,
+        child: StatefulBuilder(
+          builder: (ctx, setS) => AlertDialog(
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+            title: Text(
+              existing == null ? 'إضافة شكل صيدلاني وتعبئة مخصصة' : 'تعديل الشكل الصيدلاني (${existing.labelAr})',
+              style: const TextStyle(fontSize: 15, fontWeight: FontWeight.bold),
+            ),
+            content: SizedBox(
+              width: 480,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  TextField(
+                    controller: nameCtrl,
+                    decoration: const InputDecoration(
+                      labelText: 'اسم الشكل الصيدلاني * (مثال: فوارات / ظروف، تحاميل، بخاخات، قطرات)',
+                      border: OutlineInputBorder(),
+                      isDense: true,
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  DropdownButtonFormField<int>(
+                    value: selType,
+                    decoration: const InputDecoration(
+                      labelText: 'نمط التعبئة والبيع',
+                      border: OutlineInputBorder(),
+                      isDense: true,
+                    ),
+                    items: const [
+                      DropdownMenuItem(value: 8, child: Text('علبة = X ظرف/وحدة (مثل الفوارات والظروف بدون شرائط)')),
+                      DropdownMenuItem(value: 1, child: Text('باكت ← شرائط ← حبات (مثل الأقراص والكبسولات)')),
+                      DropdownMenuItem(value: 3, child: Text('علبة / زجاجة كاملة فقط (مثل الشراب والمعلقات)')),
+                      DropdownMenuItem(value: 2, child: Text('باكت = X إبرة/أمبول')),
+                      DropdownMenuItem(value: 0, child: Text('وحدة مفردة مرنة (مراهم / قطرات / بخاخات)')),
+                    ],
+                    onChanged: (v) {
+                      if (v == null) return;
+                      setS(() {
+                        selType = v;
+                        if (v == 8) {
+                          unitCtrl.text = 'ظرف';
+                          packCtrl.text = 'علبة';
+                          qtyStripCtrl.text = '1';
+                        } else if (v == 1) {
+                          unitCtrl.text = 'حبة';
+                          packCtrl.text = 'باكت';
+                          if ((int.tryParse(qtyStripCtrl.text) ?? 1) <= 1) qtyStripCtrl.text = '10';
+                        } else if (v == 3 || v == 0) {
+                          unitCtrl.text = 'علبة';
+                          qtyPackCtrl.text = '1';
+                          qtyStripCtrl.text = '1';
+                        }
+                      });
+                    },
+                  ),
+                  const SizedBox(height: 10),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: TextField(
+                          controller: unitCtrl,
+                          decoration: const InputDecoration(labelText: 'اسم الوحدة الصغرى', border: OutlineInputBorder(), isDense: true),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      if (selType == 8 || selType == 1 || selType == 2)
+                        Expanded(
+                          child: TextField(
+                            controller: qtyPackCtrl,
+                            keyboardType: TextInputType.number,
+                            decoration: InputDecoration(
+                              labelText: selType == 1 ? 'شرائط/باكت' : 'العدد داخل العلبة',
+                              border: const OutlineInputBorder(),
+                              isDense: true,
+                            ),
+                          ),
+                        ),
+                      if (selType == 1) ...[
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: TextField(
+                            controller: qtyStripCtrl,
+                            keyboardType: TextInputType.number,
+                            decoration: const InputDecoration(labelText: 'حبات/شريط', border: OutlineInputBorder(), isDense: true),
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                ],
+              ),
+            ),
+            actions: [
+              if (existing != null && existing.isCustom)
+                TextButton.icon(
+                  style: TextButton.styleFrom(foregroundColor: Colors.red),
+                  icon: const Icon(Icons.delete_outline, size: 17),
+                  label: const Text('حذف'),
+                  onPressed: () async {
+                    await ProductCatalogProfiles.deleteCustomMedicineForm(existing.key);
+                    await _loadCustomCosmeticProfiles();
+                    if (ctx.mounted) Navigator.pop(ctx, false);
+                  },
+                ),
+              TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('إلغاء')),
+              FilledButton.icon(
+                icon: const Icon(Icons.save, size: 18),
+                label: const Text('حفظ الشكل وتطبيقه'),
+                onPressed: () async {
+                  final label = nameCtrl.text.trim();
+                  if (label.isEmpty) return;
+                  final preset = MedicineFormPreset(
+                    key: existing?.key ?? 'med_form_${DateTime.now().millisecondsSinceEpoch}',
+                    labelAr: label,
+                    medicineType: selType,
+                    unitLabelAr: unitCtrl.text.trim().isEmpty ? 'ظرف' : unitCtrl.text.trim(),
+                    packLabelAr: packCtrl.text.trim().isEmpty ? 'علبة' : packCtrl.text.trim(),
+                    defaultQtyPerPack: (int.tryParse(qtyPackCtrl.text.trim()) ?? 10).clamp(1, 1000),
+                    defaultQtyPerStrip: selType == 1 ? (int.tryParse(qtyStripCtrl.text.trim()) ?? 10).clamp(1, 1000) : 1,
+                    qtyPresets: selType == 8 ? const [6, 10, 12, 20, 24] : const [1, 2, 3, 5, 10],
+                    hintAr: selType == 8
+                        ? 'علبة = X ${unitCtrl.text.trim().isEmpty ? "ظرف" : unitCtrl.text.trim()} (بيع بالعلبة أو بالوحدة المفردة).'
+                        : 'شكل وتعبئة صيدلانية مخصصة.',
+                    isCustom: existing?.isCustom ?? true,
+                  );
+                  await ProductCatalogProfiles.upsertCustomMedicineForm(preset);
+                  await _loadCustomCosmeticProfiles();
+                  _applyMedicineFormPreset(preset);
+                  if (ctx.mounted) Navigator.pop(ctx, true);
+                },
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+
+    Future.delayed(const Duration(milliseconds: 300), () {
+      nameCtrl.dispose();
+      unitCtrl.dispose();
+      packCtrl.dispose();
+      qtyPackCtrl.dispose();
+      qtyStripCtrl.dispose();
+    });
+    if (saved == true && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(backgroundColor: Colors.teal, content: Text('تم حفظ الشكل الصيدلاني وتطبيقه بنجاح ✓')),
+      );
+    }
+  }
+
+  void _applyMedicineFormPreset(MedicineFormPreset preset) {
+    setState(() {
+      _selectedCustomMedicineForm = preset;
+      _medicineType = preset.medicineType;
+      _unitController.text = preset.unitLabelAr;
+      _qtyPerPackController.text = preset.defaultQtyPerPack.toString();
+      _qtyPerStripController.text = preset.defaultQtyPerStrip.toString();
+      if (_medicineType == 8) {
+        if ((double.tryParse(_packSellingPriceController.text) ?? 0) <= 0 &&
+            (double.tryParse(_unitSellingPriceController.text) ?? 0) > 0) {
+          _packSellingPriceController.text = _unitSellingPriceController.text;
+          _packPurchasePriceController.text = _unitPurchasePriceController.text;
+        }
+        _recalculateFromPack(notify: false);
+      } else {
+        _onMedicineTypeChanged(preset.medicineType);
+      }
+      _syncStockBreakdownOnPackingChange();
     });
   }
 
@@ -654,7 +843,7 @@ class _MedicineFormScreenState extends ConsumerState<MedicineFormScreen> {
   }
 
   void _recalculateFromPack({bool notify = true}) {
-    if (_medicineType == 6 || _medicineType == 7) {
+    if (_medicineType == 6 || _medicineType == 7 || _medicineType == 8) {
       final packSell = double.tryParse(_packSellingPriceController.text) ?? 0;
       final packPurch = double.tryParse(_packPurchasePriceController.text) ?? (packSell * 0.8);
       final unitsInPack = _qtyPerPack();
@@ -674,7 +863,15 @@ class _MedicineFormScreenState extends ConsumerState<MedicineFormScreen> {
       }
       _stripSellingPriceController.text = '';
       _stripPurchasePriceController.text = '';
-      _unitController.text = _medicineType == 7 ? 'مل' : _selectedCosmeticProfile.unitLabelAr;
+      if (_medicineType == 7) {
+        _unitController.text = 'مل';
+      } else if (_medicineType == 8) {
+        if (_unitController.text.trim().isEmpty || _unitController.text.trim() == 'حبة') {
+          _unitController.text = _selectedCustomMedicineForm?.unitLabelAr ?? 'ظرف';
+        }
+      } else {
+        _unitController.text = _selectedCosmeticProfile.unitLabelAr;
+      }
     } else if (_medicineType == 2) {
       final packSell = double.tryParse(_packSellingPriceController.text) ?? 0;
       final packPurch = double.tryParse(_packPurchasePriceController.text) ?? (packSell * 0.8);
@@ -780,7 +977,7 @@ class _MedicineFormScreenState extends ConsumerState<MedicineFormScreen> {
           _cartonSellingPriceController.text = UnitConverter.formatPrice(packSell * qtyCarton);
         }
       }
-    } else if (_medicineType == 6 || _medicineType == 7) {
+    } else if (_medicineType == 6 || _medicineType == 7 || _medicineType == 8) {
       final unitsInPack = _qtyPerPack();
       if (isPurchase) {
         final singlePurch = double.tryParse(_unitPurchasePriceController.text) ?? 0;
@@ -953,6 +1150,21 @@ class _MedicineFormScreenState extends ConsumerState<MedicineFormScreen> {
         } else {
           _recalculateFromCarton(updateBoth: true);
         }
+      } else if (_medicineType == 8) {
+        // فوارات / ظروف (Sachets / Effervescents): علبة = X ظرف
+        _qtyPerStripController.text = '1';
+        if ((int.tryParse(_qtyPerPackController.text) ?? 1) <= 1) {
+          _qtyPerPackController.text = '10';
+        }
+        if (_unitController.text.trim().isEmpty || _unitController.text.trim() == 'حبة') {
+          _unitController.text = 'ظرف';
+        }
+        if ((double.tryParse(_packSellingPriceController.text) ?? 0) <= 0 &&
+            (double.tryParse(_unitSellingPriceController.text) ?? 0) > 0) {
+          _packSellingPriceController.text = _unitSellingPriceController.text;
+          _packPurchasePriceController.text = _unitPurchasePriceController.text;
+        }
+        _recalculateFromPack(notify: false);
       } else {
         // نوع 0: مراهم وأخرى
         if (_unitController.text.trim().isEmpty || _unitController.text == 'حبة' || _unitController.text == 'حبة (إبرة)') {
@@ -1036,10 +1248,10 @@ class _MedicineFormScreenState extends ConsumerState<MedicineFormScreen> {
     final unitPurchase = double.parse(normalizedUnitPurchase);
     final unitSelling = double.parse(normalizedUnitSelling);
 
-    final int? qCarton = (_medicineType >= 1 && _medicineType <= 7)
+    final int? qCarton = (_medicineType >= 1 && _medicineType <= 8)
         ? _qtyPerCartonOrNull()
         : null;
-    final int qPack = (_medicineType == 1 || _medicineType == 2 || _medicineType == 6 || _medicineType == 7)
+    final int qPack = (_medicineType == 1 || _medicineType == 2 || _medicineType == 6 || _medicineType == 7 || _medicineType == 8)
         ? _qtyPerPack()
         : 1;
     final int qStrip = (_medicineType == 1) ? _qtyPerStrip() : 1;
@@ -1050,10 +1262,10 @@ class _MedicineFormScreenState extends ConsumerState<MedicineFormScreen> {
     final double? cartonSelling = (qCarton != null && qCarton > 0)
         ? double.tryParse(_normalizeDigits(_cartonSellingPriceController.text))
         : null;
-    final double? packPurchase = (_medicineType == 1 || _medicineType == 2 || _medicineType == 6 || _medicineType == 7)
+    final double? packPurchase = (_medicineType == 1 || _medicineType == 2 || _medicineType == 6 || _medicineType == 7 || _medicineType == 8)
         ? double.tryParse(_normalizeDigits(_packPurchasePriceController.text))
         : null;
-    final double? packSelling = (_medicineType == 1 || _medicineType == 2 || _medicineType == 6 || _medicineType == 7)
+    final double? packSelling = (_medicineType == 1 || _medicineType == 2 || _medicineType == 6 || _medicineType == 7 || _medicineType == 8)
         ? double.tryParse(_normalizeDigits(_packSellingPriceController.text))
         : null;
     final double? stripPurchase = (_medicineType == 1)
@@ -1471,20 +1683,64 @@ class _MedicineFormScreenState extends ConsumerState<MedicineFormScreen> {
                         ),
                         const SizedBox(width: 12),
                         Expanded(
-                          child: DropdownButtonFormField<int>(
-                            value: companiesState.items.any((c) => c.id == _companyId) ? _companyId : null,
-                            decoration: const InputDecoration(labelText: 'الشركة المصنعة (اختياري)', border: OutlineInputBorder(), isDense: true),
-                            items: companiesState.items.map((c) => DropdownMenuItem(value: c.id, child: Text(c.name))).toList(),
-                            onChanged: (value) => setState(() => _companyId = value),
+                          child: SearchableEntityField(
+                            label: 'الشركة المصنّعة (بحث فوري)',
+                            selectedText: companiesState.items.where((c) => c.id == _companyId).firstOrNull?.name,
+                            placeholder: 'اضغط للبحث عن شركة أو إضافتها...',
+                            icon: Icons.business_rounded,
+                            onClear: _companyId != null ? () => setState(() => _companyId = null) : null,
+                            onTap: () async {
+                              final picked = await SearchableCompanyPicker.show(
+                                context,
+                                allCompanies: companiesState.items,
+                                currentSelectedId: _companyId,
+                                onAddNewCompany: (name) async {
+                                  final ok = await ref.read(companiesNotifierProvider.notifier).add(name);
+                                  if (ok) {
+                                    await ref.read(companiesNotifierProvider.notifier).loadAll();
+                                    final updated = ref.read(companiesNotifierProvider).items;
+                                    final created = updated.where((c) => c.name.trim() == name.trim()).firstOrNull;
+                                    if (created != null && mounted) {
+                                      setState(() => _companyId = created.id);
+                                    }
+                                  }
+                                },
+                              );
+                              if (picked != null && mounted) {
+                                setState(() => _companyId = picked.id);
+                              }
+                            },
                           ),
                         ),
                         const SizedBox(width: 12),
                         Expanded(
-                          child: DropdownButtonFormField<int>(
-                            value: suppliersState.items.any((s) => s.id == _supplierId) ? _supplierId : null,
-                            decoration: const InputDecoration(labelText: 'المورّد (اختياري)', border: OutlineInputBorder(), isDense: true),
-                            items: suppliersState.items.map((s) => DropdownMenuItem(value: s.id, child: Text(s.name))).toList(),
-                            onChanged: (value) => setState(() => _supplierId = value),
+                          child: SearchableEntityField(
+                            label: 'المورّد / الوكيل (بحث فوري)',
+                            selectedText: suppliersState.items.where((s) => s.id == _supplierId).firstOrNull?.name,
+                            placeholder: 'اضغط للبحث عن مورد أو إضافته...',
+                            icon: Icons.local_shipping_outlined,
+                            onClear: _supplierId != null ? () => setState(() => _supplierId = null) : null,
+                            onTap: () async {
+                              final picked = await SearchableSupplierPicker.show(
+                                context,
+                                allSuppliers: suppliersState.items,
+                                currentSelectedId: _supplierId,
+                                onAddNewSupplier: (name, phone) async {
+                                  final ok = await ref.read(suppliersNotifierProvider.notifier).add(name: name, contactInfo: phone);
+                                  if (ok) {
+                                    await ref.read(suppliersNotifierProvider.notifier).loadAll();
+                                    final updated = ref.read(suppliersNotifierProvider).items;
+                                    final created = updated.where((s) => s.name.trim() == name.trim()).firstOrNull;
+                                    if (created != null && mounted) {
+                                      setState(() => _supplierId = created.id);
+                                    }
+                                  }
+                                },
+                              );
+                              if (picked != null && mounted) {
+                                setState(() => _supplierId = picked.id);
+                              }
+                            },
                           ),
                         ),
                       ],
@@ -1562,18 +1818,60 @@ class _MedicineFormScreenState extends ConsumerState<MedicineFormScreen> {
                   ),
                 ),
               ] else ...[
-                const Text('2. تصنيف وشكل الدواء:', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
-                const SizedBox(height: 12),
-                SegmentedButton<int>(
-                  segments: const [
-                    ButtonSegment(value: 1, label: Text('حبوب وأقراص'), icon: Icon(Icons.circle_outlined)),
-                    ButtonSegment(value: 2, label: Text('إبر وحقن'), icon: Icon(Icons.colorize_outlined)),
-                    ButtonSegment(value: 3, label: Text('علب وزجاج ومغذيات'), icon: Icon(Icons.water_drop_outlined)),
-                    ButtonSegment(value: 4, label: Text('فراشات وشرنجات'), icon: Icon(Icons.medical_services_outlined)),
-                    ButtonSegment(value: 0, label: Text('مراهم وأخرى'), icon: Icon(Icons.more_horiz)),
+                Row(
+                  children: [
+                    const Text('2. تصنيف وشكل الدواء (مع اختصار الفوارات / الظروف والأشكال المخصصة):',
+                        style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
+                    const Spacer(),
+                    if (_selectedCustomMedicineForm != null && _selectedCustomMedicineForm!.isCustom)
+                      TextButton.icon(
+                        onPressed: () => _openAddOrEditMedicineFormDialog(existing: _selectedCustomMedicineForm),
+                        icon: const Icon(Icons.edit_outlined, size: 16),
+                        label: const Text('تعديل الشكل المحدد', style: TextStyle(fontSize: 12)),
+                      ),
+                    FilledButton.tonalIcon(
+                      onPressed: () => _openAddOrEditMedicineFormDialog(),
+                      icon: const Icon(Icons.add, size: 16),
+                      label: const Text('+ إضافة شكل / تعبئة مخصصة', style: TextStyle(fontSize: 12)),
+                    ),
                   ],
-                  selected: {_medicineType > 4 ? 0 : _medicineType},
-                  onSelectionChanged: (newSet) => _onMedicineTypeChanged(newSet.first),
+                ),
+                const SizedBox(height: 10),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: _allMedicineForms.map((form) {
+                    final isSelected = (_selectedCustomMedicineForm != null)
+                        ? _selectedCustomMedicineForm!.key == form.key
+                        : _medicineType == form.medicineType;
+                    return ChoiceChip(
+                      avatar: Icon(
+                        form.medicineType == 8
+                            ? Icons.bubble_chart_rounded
+                            : (form.medicineType == 1
+                                ? Icons.medication_rounded
+                                : (form.medicineType == 2
+                                    ? Icons.colorize_outlined
+                                    : (form.medicineType == 3
+                                        ? Icons.water_drop_outlined
+                                        : Icons.medical_services_outlined))),
+                        size: 17,
+                        color: isSelected ? Colors.white : const Color(0xFF0F766E),
+                      ),
+                      label: Text(
+                        form.labelAr,
+                        style: TextStyle(
+                          fontWeight: isSelected ? FontWeight.bold : FontWeight.w500,
+                          color: isSelected ? Colors.white : const Color(0xFF0F172A),
+                        ),
+                      ),
+                      selected: isSelected,
+                      selectedColor: const Color(0xFF0F766E),
+                      backgroundColor: Colors.white,
+                      side: BorderSide(color: isSelected ? const Color(0xFF0F766E) : Colors.grey.shade300),
+                      onSelected: (_) => _applyMedicineFormPreset(form),
+                    );
+                  }).toList(),
                 ),
               ],
 
@@ -1740,6 +2038,137 @@ class _MedicineFormScreenState extends ConsumerState<MedicineFormScreen> {
                           ],
                         ),
                       ],
+                    ],
+
+                    // 8. واجهة الفوارات والظروف (Sachets / Effervescents): علبة = X ظرف (بدون شرائط)
+                    if (_medicineType == 8) ...[
+                      Container(
+                        width: double.infinity,
+                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                        margin: const EdgeInsets.only(bottom: 12),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFF0FDFA),
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(color: const Color(0xFF99F6E4)),
+                        ),
+                        child: Row(
+                          children: [
+                            const Icon(Icons.bubble_chart_rounded, color: Color(0xFF0F766E), size: 18),
+                            const SizedBox(width: 8),
+                            const Expanded(
+                              child: Text(
+                                'قالب الفوارات / الظروف: علبة = X ظرف (يُباع بالعلبة الكاملة أو بالظرف المفرد بدون شرائط).',
+                                style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Color(0xFF115E59)),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      Align(
+                        alignment: Alignment.centerRight,
+                        child: Wrap(
+                          spacing: 6,
+                          runSpacing: 6,
+                          children: const [6, 10, 12, 20, 24].map((cnt) {
+                            return ActionChip(
+                              label: Text('علبة = $cnt ظرف', style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.bold)),
+                              onPressed: () {
+                                _qtyPerPackController.text = '$cnt';
+                                _recalculateFromPack();
+                              },
+                            );
+                          }).toList(),
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: TextField(
+                              controller: _qtyPerPackController,
+                              keyboardType: TextInputType.number,
+                              decoration: const InputDecoration(labelText: 'كم ظرف داخل العلبة؟ *', border: OutlineInputBorder(), isDense: true),
+                              onChanged: (_) => _recalculateFromPack(),
+                            ),
+                          ),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: TextField(
+                              controller: _unitController,
+                              decoration: const InputDecoration(labelText: 'اسم الوحدة الصغرى (ظرف / كيس / قرص فوار)', border: OutlineInputBorder(), isDense: true),
+                            ),
+                          ),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: TextField(
+                              controller: _qtyPerCartonController,
+                              keyboardType: TextInputType.number,
+                              decoration: const InputDecoration(labelText: 'كم علبة داخل الكرتون؟ (اختياري)', border: OutlineInputBorder(), isDense: true),
+                              onChanged: (_) => _recalculateFromPack(),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 14),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: TextField(
+                              controller: _packPurchasePriceController,
+                              enabled: canEditPrice,
+                              keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                              decoration: const InputDecoration(labelText: 'سعر شراء العلبة', border: OutlineInputBorder(), isDense: true, suffixText: 'ر.ي'),
+                              onChanged: (_) => _recalculateFromPack(),
+                            ),
+                          ),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: TextField(
+                              controller: _packSellingPriceController,
+                              enabled: canEditPrice,
+                              keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                              decoration: const InputDecoration(labelText: 'سعر بيع العلبة', border: OutlineInputBorder(), isDense: true, suffixText: 'ر.ي'),
+                              onChanged: (_) => _recalculateFromPack(),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 12),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: TextField(
+                              controller: _unitPurchasePriceController,
+                              enabled: canEditPrice,
+                              keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                              decoration: InputDecoration(
+                                labelText: 'سعر شراء الظرف الواحد (تلقائي)',
+                                errorText: _purchaseError,
+                                border: const OutlineInputBorder(),
+                                isDense: true,
+                                suffixText: 'ر.ي',
+                              ),
+                              onChanged: (_) => _recalculateFromUnit(isPurchase: true),
+                            ),
+                          ),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: TextField(
+                              controller: _unitSellingPriceController,
+                              enabled: canEditPrice,
+                              keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                              decoration: InputDecoration(
+                                labelText: 'سعر بيع الظرف الواحد (تلقائي)',
+                                errorText: _sellingError,
+                                border: const OutlineInputBorder(),
+                                isDense: true,
+                                suffixText: 'ر.ي',
+                              ),
+                              onChanged: (_) => _recalculateFromUnit(isPurchase: false),
+                            ),
+                          ),
+                        ],
+                      ),
                     ],
 
                     // 2. واجهة الإبر والحقن (2): كرتون + باكت + حبة إبرة

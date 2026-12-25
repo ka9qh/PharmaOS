@@ -15,6 +15,7 @@ import '../../../../core/utils/product_catalog_profiles.dart';
 import '../../../../core/utils/unit_converter.dart';
 import '../../../inventory/presentation/widgets/receive_stock_dialog.dart';
 import '../../../settings/presentation/screens/medicine_import_screen.dart';
+import '../../../auth/presentation/providers/auth_provider.dart';
 import '../../../../core/security/role_guard.dart';
 
 import '../../../../core/widgets/section_help_button.dart';
@@ -367,30 +368,58 @@ class _MedicinesScreenState extends ConsumerState<MedicinesScreen> {
                     medicine: medicine,
                   ),
                 ),
-                IconButton(
-                  icon: const Icon(Icons.delete_outline, color: Colors.redAccent, size: 20),
-                  tooltip: 'حذف / أرشفة',
-                  onPressed: () async {
-                    final confirm = await showDialog<bool>(
-                      context: context,
-                      builder: (c) => AlertDialog(
-                        title: const Text('تأكيد الأرشفة'),
-                        content: Text('هل أنت متأكد من أرشفة ${medicine.nameAr}؟'),
-                        actions: [
-                          TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('إلغاء')),
-                          FilledButton(
-                            style: FilledButton.styleFrom(backgroundColor: Colors.red),
-                            onPressed: () => Navigator.pop(c, true),
-                            child: const Text('أرشفة'),
-                          ),
-                        ],
-                      ),
-                    );
-                    if (confirm == true) {
-                      ref.read(medicinesNotifierProvider.notifier).deleteMedicine(medicine.id);
-                    }
-                  },
-                ),
+                if (ref.watch(authNotifierProvider).user?.can(AppPermission.deleteInventory) ?? false)
+                  IconButton(
+                    icon: const Icon(Icons.delete_outline, color: Colors.redAccent, size: 20),
+                    tooltip: 'حذف / أرشفة (للمدير فقط)',
+                    onPressed: () {
+                      RoleGuard.checkPermission(
+                        context: context,
+                        ref: ref,
+                        permission: AppPermission.deleteInventory,
+                        onGranted: () async {
+                          final reasonCtrl = TextEditingController(text: 'أرشفة الصنف بواسطة المدير');
+                          final confirm = await showDialog<bool>(
+                            context: context,
+                            builder: (c) => Directionality(
+                              textDirection: TextDirection.rtl,
+                              child: AlertDialog(
+                                title: const Text('تأكيد الحذف / الأرشفة (للمدير فقط)'),
+                                content: Column(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Text('هل أنت متأكد من حذف/أرشفة "${medicine.nameAr}"؟ سيتم توثيق العملية في سجل الرقابة.'),
+                                    const SizedBox(height: 10),
+                                    TextField(
+                                      controller: reasonCtrl,
+                                      decoration: const InputDecoration(
+                                        labelText: 'سبب الحذف',
+                                        border: OutlineInputBorder(),
+                                        isDense: true,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                                actions: [
+                                  TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('إلغاء')),
+                                  FilledButton(
+                                    style: FilledButton.styleFrom(backgroundColor: Colors.red),
+                                    onPressed: () => Navigator.pop(c, true),
+                                    child: const Text('تأكيد الحذف'),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          );
+                          final reason = reasonCtrl.text.trim();
+                          Future.delayed(const Duration(milliseconds: 300), () => reasonCtrl.dispose());
+                          if (confirm == true) {
+                            await ref.read(medicinesNotifierProvider.notifier).deleteMedicine(medicine.id, reason: reason);
+                          }
+                        },
+                      );
+                    },
+                  ),
               ],
             ),
           ),

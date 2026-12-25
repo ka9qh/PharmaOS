@@ -138,14 +138,19 @@ class MedicinesNotifier extends AutoDisposeNotifier<MedicinesState> {
     }
   }
 
-  Future<bool> deleteMedicine(int id) async {
+  Future<bool> deleteMedicine(int id, {String? reason}) async {
     try {
-      final currentUserId = ref.read(authNotifierProvider).user?.id;
-      await sl<MedicinesRepository>().archive(id, changedByUserId: currentUserId);
+      final currentUser = ref.read(authNotifierProvider).user;
+      await sl<MedicinesRepository>().archive(
+        id,
+        changedByUserId: currentUser?.id,
+        actingRole: currentUser?.role,
+        reason: reason,
+      );
       await loadAll();
       return true;
     } catch (e) {
-      state = state.copyWith(errorMessage: 'تعذر حذف الدواء');
+      state = state.copyWith(errorMessage: e.toString().replaceAll('Exception: ', ''));
       return false;
     }
   }

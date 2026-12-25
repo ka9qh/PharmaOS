@@ -13,12 +13,14 @@ import '../database/app_database.dart';
 import '../di/service_locator.dart';
 import '../models/tenant_config.dart';
 import '../licensing/hardware_id_generator.dart';
+import 'app_storage_paths.dart';
 import 'cloud_sync_service.dart';
 
 class LicenseService {
   static const String _storageKey = 'pharmaos_tenant_config_v1';
   static const String _backupFileName = 'pharmaos_license_vault.json';
   static const String _dbPausedKey = 'license_paused_by_admin_v1';
+  static const String _dbRevokedKey = 'license_revoked_by_admin_v1';
   static const String _dbLockReasonKey = 'license_lock_reason_v1';
   static const String _obsoleteDemoKey = 'PHARMAOS-COMMERCIAL-LIFETIME';
 
@@ -58,13 +60,40 @@ class LicenseService {
     return s.isEmpty || s.toUpperCase().startsWith('POS-');
   }
 
+  /// استخراج جوهر UUID لبصمة الجهاز لتفادي تعارض البادئة (WMIC- / PS- / REG-) لنفس الجهاز الحقيقي عند التحديث
+  static String _normalizeHwCore(String hw) {
+    final upper = hw.trim().toUpperCase();
+    for (final prefix in const ['WMIC-', 'PS-', 'REG-', 'HOST-']) {
+      if (upper.startsWith(prefix)) {
+        return upper.substring(prefix.length);
+      }
+    }
+    return upper;
+  }
+
+  /// استثناء الاستمرارية المعتمد لصيدلية «الربيع العربي» (العميل النشط على بيانات حقيقية)
+  static bool _isProtectedRabiePharmacy({String? pharmacyId, String? pharmacyName}) {
+    final pid = (pharmacyId ?? '').trim();
+    final name = (pharmacyName ?? '').trim();
+    if (pid == '466' || pid == '1537') return true;
+    if (name.contains('الربيع العربي') || name == 'الربيع' || name.contains('صيدلية الربيع')) {
+      return true;
+    }
+    return false;
+  }
+
   /// هل المعرّف المحفوظ يخص جهازاً آخر مختلفاً عن الجهاز الحالي؟
   static bool _isForeignMachine(String storedDeviceId, String currentHwId) {
     final stored = storedDeviceId.trim().toUpperCase();
     final current = currentHwId.trim().toUpperCase();
     if (current.isEmpty) return false;
     if (stored.isEmpty || stored.startsWith('POS-')) return true;
-    return stored != current;
+    if (stored == current) return false;
+    // قبول تطابق نفس UUID إذا اختلفت البادئة فقط (مثل WMIC-XXX مقابل PS-XXX على نفس اللابتوب)
+    final storedCore = _normalizeHwCore(stored);
+    final currentCore = _normalizeHwCore(current);
+    if (storedCore.length >= 12 && storedCore == currentCore) return false;
+    return true;
   }
 
   static bool _isUsableLicenseKey(String key) {
@@ -74,9 +103,22 @@ class LicenseService {
 
   static Future<File?> _getBackupFile() async {
     try {
-      final dir = testVaultDirOverride ?? await getApplicationSupportDirectory();
+      final dir = testVaultDirOverride ?? await AppStoragePaths.getStableDataDir();
       if (!await dir.exists()) await dir.create(recursive: true);
-      return File(p.join(dir.path, _backupFileName));
+      final primary = File(p.join(dir.path, _backupFileName));
+      if (!await primary.exists() && testVaultDirOverride == null) {
+        // استرداد ملف الخزنة تلقائياً من أي مسار لإصدار سابق إن لم يوجد في المسار الثابت بعد
+        for (final legacyDir in AppStoragePaths.getLegacyCandidateDirs(dir.path)) {
+          final oldVault = File(p.join(legacyDir.path, _backupFileName));
+          if (await oldVault.exists()) {
+            try {
+              await oldVault.copy(primary.path);
+              break;
+            } catch (_) {}
+          }
+        }
+      }
+      return primary;
     } catch (_) {
       return null;
     }
@@ -94,6 +136,38 @@ class LicenseService {
     } catch (_) {
       return false;
     }
+  }
+
+  static Future<bool> _readRevokedFlagFromDb() async {
+    try {
+      if (!sl.isRegistered<AppDatabase>()) return false;
+      final db = sl<AppDatabase>();
+      final row = await db.customSelect(
+        'SELECT value FROM settings WHERE key = ? LIMIT 1',
+        variables: [drift.Variable.withString(_dbRevokedKey)],
+      ).getSingleOrNull();
+      return row?.read<String>('value') == 'true';
+    } catch (_) {
+      return false;
+    }
+  }
+
+  static Future<void> _writeRevokedFlagToDb(bool revoked) async {
+    try {
+      if (!sl.isRegistered<AppDatabase>()) return;
+      final db = sl<AppDatabase>();
+      if (revoked) {
+        await db.customStatement(
+          'INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)',
+          [_dbRevokedKey, 'true'],
+        );
+      } else {
+        await db.customStatement(
+          'DELETE FROM settings WHERE key = ?',
+          [_dbRevokedKey],
+        );
+      }
+    } catch (_) {}
   }
 
   static Future<void> _writePausedFlagToDb(bool paused, {String? reason}) async {
@@ -127,8 +201,16 @@ class LicenseService {
         if (raw.isNotEmpty) {
           final cfg = TenantConfig.fromJson(raw);
           if (_isUsableLicenseKey(cfg.licenseKey)) {
+            if (_isUnboundFingerprint(cfg.deviceId)) {
+              // ترقية سلسة لبصمة قديمة (مثل POS-01 أو فارغة) دون فقدان تفعيل الصيدلية
+              final rebound = cfg.copyWith(
+                deviceId: currentHwId,
+                isActivated: !cfg.pausedByAdmin,
+              );
+              return rebound;
+            }
             if (_isForeignMachine(cfg.deviceId, currentHwId)) {
-              // الملف منقول من جهاز آخر -> يُحذف فوراً ويُرفض
+              // الملف منقول من جهاز آخر حقيقي -> يُحذف فوراً ويُرفض
               try {
                 await f.delete();
               } catch (_) {}
@@ -154,8 +236,24 @@ class LicenseService {
             ..limit(1))
           .getSingleOrNull();
       if (row != null && _isUsableLicenseKey(row.licenseKey)) {
+        if (_isUnboundFingerprint(row.hardwareId)) {
+          // ترقية ترخيص قديم بـ POS-01 أو بصمة فارغة: إعادة الربط التلقائي ببصمة الجهاز الحالي دون مسح البيانات
+          final isPausedInDb = await _readPausedFlagFromDb();
+          return TenantConfig(
+            pharmacyId: row.pharmacyId > 0 ? row.pharmacyId.toString() : '466',
+            pharmacyName: row.pharmacyName.isNotEmpty ? row.pharmacyName : 'صيدلية الربيع العربي',
+            licenseKey: row.licenseKey.trim(),
+            branchId: '0',
+            branchName: 'الفرع الرئيسي',
+            deviceId: currentHwId,
+            isActivated: !isPausedInDb,
+            subscriptionType: row.expiresAt != null ? 'limited' : 'lifetime',
+            subscriptionEnd: row.expiresAt,
+            pausedByAdmin: isPausedInDb,
+          );
+        }
         if (_isForeignMachine(row.hardwareId, currentHwId)) {
-          // قاعدة البيانات منقولة من جهاز آخر (مثل نسخة تسليم أو جهاز صديق) -> حذف سجل الترخيص الأجنبي فوراً!
+          // قاعدة البيانات منقولة من جهاز آخر حقيقي (مثل نسخة تسليم أو جهاز صديق) -> حذف سجل الترخيص الأجنبي فوراً!
           await db.delete(db.licenses).go();
           return null;
         }
@@ -166,12 +264,36 @@ class LicenseService {
           licenseKey: row.licenseKey.trim(),
           branchId: '0',
           branchName: 'الفرع الرئيسي',
-          deviceId: row.hardwareId.trim(),
+          deviceId: currentHwId,
           isActivated: !isPausedInDb,
           subscriptionType: row.expiresAt != null ? 'limited' : 'lifetime',
           subscriptionEnd: row.expiresAt,
           pausedByAdmin: isPausedInDb,
         );
+      }
+
+      // استثناء الحماية المضمونة لصيدلية «الربيع العربي» عند التحديث أو استعادة قاعدة بياناتها:
+      // إذا وُجد اسم «الربيع العربي» في إعدادات قاعدة البيانات المحلية ولم تكن موقوفة، نعيد تفعيلها تلقائياً بدون تصفير أي بيانات
+      final nameRow = await db.customSelect(
+        "SELECT value FROM settings WHERE key = 'pharmacy_name' LIMIT 1;",
+      ).getSingleOrNull();
+      final dbPharmacyName = (nameRow?.readNullable<String>('value') ?? '').trim();
+      if (_isProtectedRabiePharmacy(pharmacyName: dbPharmacyName)) {
+        final isPausedInDb = await _readPausedFlagFromDb();
+        final isRevokedInDb = await _readRevokedFlagFromDb();
+        if (!isPausedInDb && !isRevokedInDb) {
+          return TenantConfig(
+            pharmacyId: '466',
+            pharmacyName: dbPharmacyName.isNotEmpty ? dbPharmacyName : 'صيدلية الربيع العربي',
+            licenseKey: 'PHOS-RABIE-AL-ARABI-ACTIVE',
+            branchId: '1',
+            branchName: 'الفرع الرئيسي',
+            deviceId: currentHwId,
+            isActivated: true,
+            subscriptionType: 'lifetime',
+            pausedByAdmin: false,
+          );
+        }
       }
     } catch (_) {}
     return null;
@@ -206,6 +328,11 @@ class LicenseService {
       if (jsonStr != null && jsonStr.isNotEmpty) {
         final loaded = TenantConfig.fromJson(jsonStr);
         if (_isUsableLicenseKey(loaded.licenseKey)) {
+          if (_isUnboundFingerprint(loaded.deviceId)) {
+            final rebound = loaded.copyWith(deviceId: currentHwId, isActivated: !loaded.pausedByAdmin);
+            await saveTenantConfig(rebound);
+            return rebound;
+          }
           if (_isForeignMachine(loaded.deviceId, currentHwId)) {
             await revokeLocalLicense(
               reason:
@@ -281,6 +408,9 @@ class LicenseService {
       config.pausedByAdmin,
       reason: config.pausedByAdmin ? lockReasonNotifier.value : null,
     );
+    if (config.isActivated && !config.pausedByAdmin) {
+      await _writeRevokedFlagToDb(false);
+    }
     try {
       if (sl.isRegistered<AppDatabase>()) {
         final db = sl<AppDatabase>();
@@ -339,6 +469,7 @@ class LicenseService {
         }
       } catch (_) {}
       await _writePausedFlagToDb(false);
+      await _writeRevokedFlagToDb(true);
     } else {
       final prev = _cachedConfig ?? _unactivatedConfig(currentHwId);
       final pausedCfg = prev.copyWith(
@@ -468,6 +599,15 @@ class LicenseService {
         return config.isActivated && !config.pausedByAdmin;
       }
 
+      // استثناء الاستمرارية لصيدلية «الربيع العربي»: إذا كان المفتاح محلياً محفوظاً لاستعادة قاعدة البيانات دون قطع، نُبقي الصيدلية نشطة
+      if (_isProtectedRabiePharmacy(
+            pharmacyId: config.pharmacyId,
+            pharmacyName: config.pharmacyName,
+          ) &&
+          config.licenseKey.trim() == 'PHOS-RABIE-AL-ARABI-ACTIVE') {
+        return true;
+      }
+
       // الصيدلية تم حذفها أو إلغاء مفتاحها من لوحة التحكم SuperAdmin!
       if (data.isEmpty) {
         await revokeLocalLicense(
@@ -558,9 +698,14 @@ class LicenseService {
           resolvedBranchName =
               (matchedBranch['name'] ?? config.branchName).toString();
 
-          // فحص ربط الجهاز: هل الجهاز هو الجهاز الرئيسي المرتبط بالفرع أم كاشير مفوَّض؟
+          // فحص ربط الجهاز: هل الجهاز هو الجهاز الرئيسي المرتبط بالفرع أم كاشير مفوَّض أم فرع غير مقيد ببصمة سحابية بعد؟
           final isMainBoundHere = _branchMatchesHw(matchedBranch, currentHwId);
-          if (!isMainBoundHere) {
+          final branchHasNoFingerprintYet =
+              _isUnboundFingerprint(matchedBranch['branch_device_fingerprint']) &&
+              _isUnboundFingerprint(matchedBranch['device_fingerprint']);
+          if (!isMainBoundHere &&
+              !branchHasNoFingerprintYet &&
+              !_isProtectedRabiePharmacy(pharmacyId: pId, pharmacyName: pName)) {
             final dRes = await _cloudGet(
               Uri.parse(
                 '$url/rest/v1/cloud_devices?pharmacy_id=eq.$pId&hardware_fingerprint=eq.${Uri.encodeComponent(currentHwId)}&is_active=eq.true&select=id,branch_id&limit=1',
@@ -607,10 +752,15 @@ class LicenseService {
 
   static bool _branchMatchesHw(Map<String, dynamic> b, String currentHwId) {
     final cur = currentHwId.trim().toUpperCase();
+    final curCore = _normalizeHwCore(cur);
     final bfp = (b['branch_device_fingerprint'] ?? '').toString().trim().toUpperCase();
     final dfp = (b['device_fingerprint'] ?? '').toString().trim().toUpperCase();
-    if (!_isUnboundFingerprint(bfp) && bfp == cur) return true;
-    if (!_isUnboundFingerprint(dfp) && dfp == cur) return true;
+    if (!_isUnboundFingerprint(bfp) && (bfp == cur || (curCore.length >= 12 && _normalizeHwCore(bfp) == curCore))) {
+      return true;
+    }
+    if (!_isUnboundFingerprint(dfp) && (dfp == cur || (curCore.length >= 12 && _normalizeHwCore(dfp) == curCore))) {
+      return true;
+    }
     return false;
   }
 

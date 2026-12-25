@@ -3,6 +3,7 @@ import '../../domain/repositories/inventory_repository.dart';
 import '../datasources/inventory_datasource.dart';
 
 import '../../../../core/security/audit_logger.dart';
+import '../../../../core/security/role_guard.dart';
 
 class InventoryRepositoryImpl implements InventoryRepository {
   final InventoryDataSource dataSource;
@@ -170,28 +171,32 @@ class InventoryRepositoryImpl implements InventoryRepository {
   }
 
   @override
-  Future<void> deleteStockRecords(int medicineId) {
-    return dataSource.deleteStockRecords(medicineId).then((_) {
-      auditLogger.log(
-        actionType: 'DELETE_STOCK',
-        tableName: 'batches',
-        recordId: medicineId.toString(),
-        userId: null,
-        newValue: 'Deleted all batches for medicine $medicineId',
-      );
-    });
+  Future<void> deleteStockRecords(
+    int medicineId, {
+    int? actingUserId,
+    AppRole? actingRole,
+    String? reason,
+  }) {
+    return dataSource.deleteStockRecords(
+      medicineId,
+      actingUserId: actingUserId,
+      actingRole: actingRole,
+      reason: reason,
+    );
   }
 
   @override
-  Future<void> deleteSingleBatch(int batchId) {
-    return dataSource.deleteSingleBatch(batchId).then((_) {
-      auditLogger.log(
-        actionType: 'DELETE_BATCH',
-        tableName: 'batches',
-        recordId: batchId.toString(),
-        userId: null,
-        newValue: 'Zeroed/Deleted batch $batchId',
-      );
-    });
+  Future<void> deleteSingleBatch(
+    int batchId, {
+    int? actingUserId,
+    AppRole? actingRole,
+    String? reason,
+  }) {
+    return dataSource.deleteSingleBatch(
+      batchId,
+      actingUserId: actingUserId,
+      actingRole: actingRole,
+      reason: reason,
+    );
   }
 }

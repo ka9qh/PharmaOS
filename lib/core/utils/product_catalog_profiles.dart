@@ -422,4 +422,212 @@ class ProductCatalogProfiles {
     }
     return source.last;
   }
+
+  // ==================== أشكال وتعبئات الأدوية القياسية والمخصصة (شامل اختصار الفوارات / الظروف) ====================
+
+  static const String _customMedicineFormsKey = 'custom_medicine_forms_v1';
+
+  static const List<MedicineFormPreset> builtInMedicineForms = [
+    MedicineFormPreset(
+      key: 'tablets',
+      labelAr: 'حبوب وأقراص وكبسولات',
+      medicineType: 1,
+      unitLabelAr: 'حبة',
+      packLabelAr: 'باكت',
+      defaultQtyPerPack: 2,
+      defaultQtyPerStrip: 10,
+      qtyPresets: [1, 2, 3, 5, 10],
+      hintAr: 'باكت ← شرائط ← حبات (يدعم البيع بالباكت أو الشريط أو الحبة).',
+    ),
+    MedicineFormPreset(
+      key: 'sachets_effervescent',
+      labelAr: 'فوارات / ظروف (Sachets)',
+      medicineType: 8,
+      unitLabelAr: 'ظرف',
+      packLabelAr: 'علبة',
+      defaultQtyPerPack: 10,
+      defaultQtyPerStrip: 1,
+      qtyPresets: [6, 10, 12, 20, 24],
+      hintAr: 'علبة = X ظرف (مثلاً 6 أو 10 أو 12 ظرف) — يُباع بالعلبة الكاملة أو بالظرف المفرد بدون شرائط.',
+    ),
+    MedicineFormPreset(
+      key: 'syrup_bottles',
+      labelAr: 'شراب / معلق / علب وزجاج',
+      medicineType: 3,
+      unitLabelAr: 'علبة',
+      packLabelAr: 'علبة',
+      defaultQtyPerPack: 1,
+      defaultQtyPerStrip: 1,
+      qtyPresets: [1, 12, 24],
+      hintAr: 'يُباع بالزجاجة/العلبة الكاملة مع دعم الكرتون للتوريد.',
+    ),
+    MedicineFormPreset(
+      key: 'injections',
+      labelAr: 'إبر وحقن وأمبولات',
+      medicineType: 2,
+      unitLabelAr: 'حبة (إبرة)',
+      packLabelAr: 'باكت',
+      defaultQtyPerPack: 5,
+      defaultQtyPerStrip: 1,
+      qtyPresets: [3, 5, 6, 10, 50],
+      hintAr: 'باكت = X إبرة/أمبول — يُباع بالباكت أو بالإبرة المفردة.',
+    ),
+    MedicineFormPreset(
+      key: 'syringes',
+      labelAr: 'فراشات وشرنجات ومستلزمات',
+      medicineType: 4,
+      unitLabelAr: 'حبة',
+      packLabelAr: 'كرتون',
+      defaultQtyPerPack: 1,
+      defaultQtyPerStrip: 1,
+      qtyPresets: [50, 100],
+      hintAr: 'كرتون = X حبة/قطعة — يُباع بالحبة أو الكرتون.',
+    ),
+    MedicineFormPreset(
+      key: 'ointments_other',
+      labelAr: 'مراهم وكريمات وقطرات وأخرى',
+      medicineType: 0,
+      unitLabelAr: 'علبة',
+      packLabelAr: 'علبة',
+      defaultQtyPerPack: 1,
+      defaultQtyPerStrip: 1,
+      qtyPresets: [1],
+      hintAr: 'وحدة مفردة مرنة (علبة / أنبوب / قطرة / بخاخ).',
+    ),
+  ];
+
+  static Future<List<MedicineFormPreset>> loadAllMedicineForms() async {
+    final result = List<MedicineFormPreset>.from(builtInMedicineForms);
+    try {
+      if (sl.isRegistered<AppDatabase>()) {
+        final db = sl<AppDatabase>();
+        final rows = await db.customSelect(
+          'SELECT value FROM settings WHERE key = ? LIMIT 1;',
+          variables: [Variable.withString(_customMedicineFormsKey)],
+        ).get();
+        if (rows.isNotEmpty) {
+          final decoded = jsonDecode(rows.first.read<String>('value')) as List;
+          for (final item in decoded) {
+            if (item is Map) {
+              final form = MedicineFormPreset.fromJson(Map<String, dynamic>.from(item));
+              final idx = result.indexWhere((f) => f.key == form.key);
+              if (idx >= 0) {
+                result[idx] = form;
+              } else {
+                result.add(form);
+              }
+            }
+          }
+        }
+      }
+    } catch (_) {}
+    return result;
+  }
+
+  static Future<void> upsertCustomMedicineForm(MedicineFormPreset form) async {
+    if (!sl.isRegistered<AppDatabase>()) return;
+    final db = sl<AppDatabase>();
+    final list = <MedicineFormPreset>[];
+    try {
+      final rows = await db.customSelect(
+        'SELECT value FROM settings WHERE key = ? LIMIT 1;',
+        variables: [Variable.withString(_customMedicineFormsKey)],
+      ).get();
+      if (rows.isNotEmpty) {
+        final decoded = jsonDecode(rows.first.read<String>('value')) as List;
+        for (final item in decoded) {
+          if (item is Map) list.add(MedicineFormPreset.fromJson(Map<String, dynamic>.from(item)));
+        }
+      }
+    } catch (_) {}
+    final idx = list.indexWhere((f) => f.key == form.key);
+    if (idx >= 0) {
+      list[idx] = form;
+    } else {
+      list.add(form);
+    }
+    await db.customStatement(
+      'INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value;',
+      [_customMedicineFormsKey, jsonEncode(list.map((e) => e.toJson()).toList())],
+    );
+  }
+
+  static Future<void> deleteCustomMedicineForm(String key) async {
+    if (!sl.isRegistered<AppDatabase>()) return;
+    final db = sl<AppDatabase>();
+    final list = <MedicineFormPreset>[];
+    try {
+      final rows = await db.customSelect(
+        'SELECT value FROM settings WHERE key = ? LIMIT 1;',
+        variables: [Variable.withString(_customMedicineFormsKey)],
+      ).get();
+      if (rows.isNotEmpty) {
+        final decoded = jsonDecode(rows.first.read<String>('value')) as List;
+        for (final item in decoded) {
+          if (item is Map) {
+            final f = MedicineFormPreset.fromJson(Map<String, dynamic>.from(item));
+            if (f.key != key) list.add(f);
+          }
+        }
+      }
+    } catch (_) {}
+    await db.customStatement(
+      'INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value;',
+      [_customMedicineFormsKey, jsonEncode(list.map((e) => e.toJson()).toList())],
+    );
+  }
+}
+
+class MedicineFormPreset {
+  final String key;
+  final String labelAr;
+  final int medicineType; // 1=حبوب، 8=فوارات/ظروف، 3=شراب/علب، 2=إبر، 4=شرنجات، 0=مراهم/أخرى
+  final String unitLabelAr;
+  final String packLabelAr;
+  final int defaultQtyPerPack;
+  final int defaultQtyPerStrip;
+  final List<int> qtyPresets;
+  final String hintAr;
+  final bool isCustom;
+
+  const MedicineFormPreset({
+    required this.key,
+    required this.labelAr,
+    required this.medicineType,
+    required this.unitLabelAr,
+    required this.packLabelAr,
+    required this.defaultQtyPerPack,
+    required this.defaultQtyPerStrip,
+    this.qtyPresets = const [10],
+    required this.hintAr,
+    this.isCustom = false,
+  });
+
+  Map<String, dynamic> toJson() => {
+        'key': key,
+        'labelAr': labelAr,
+        'medicineType': medicineType,
+        'unitLabelAr': unitLabelAr,
+        'packLabelAr': packLabelAr,
+        'defaultQtyPerPack': defaultQtyPerPack,
+        'defaultQtyPerStrip': defaultQtyPerStrip,
+        'qtyPresets': qtyPresets,
+        'hintAr': hintAr,
+        'isCustom': isCustom,
+      };
+
+  factory MedicineFormPreset.fromJson(Map<String, dynamic> j) {
+    return MedicineFormPreset(
+      key: j['key']?.toString() ?? 'med_form_${DateTime.now().millisecondsSinceEpoch}',
+      labelAr: j['labelAr']?.toString() ?? 'شكل مخصص',
+      medicineType: (j['medicineType'] as num?)?.toInt() ?? 8,
+      unitLabelAr: j['unitLabelAr']?.toString() ?? 'ظرف',
+      packLabelAr: j['packLabelAr']?.toString() ?? 'علبة',
+      defaultQtyPerPack: (j['defaultQtyPerPack'] as num?)?.toInt() ?? 10,
+      defaultQtyPerStrip: (j['defaultQtyPerStrip'] as num?)?.toInt() ?? 1,
+      qtyPresets: (j['qtyPresets'] as List? ?? [10]).map((e) => (e as num).toInt()).toList(),
+      hintAr: j['hintAr']?.toString() ?? 'شكل وتعبئة دوائية مخصصة.',
+      isCustom: j['isCustom'] != false,
+    );
+  }
 }

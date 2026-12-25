@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../providers/companies_provider.dart';
 import '../../../../core/services/medicine_translation_service.dart';
+import '../../../../core/widgets/searchable_entity_picker.dart';
 
 class CompaniesScreen extends ConsumerStatefulWidget {
   const CompaniesScreen({super.key});
@@ -219,44 +220,89 @@ class _CompaniesScreenState extends ConsumerState<CompaniesScreen> {
 
   void _showAddDialog(BuildContext context, WidgetRef ref) {
     final controller = TextEditingController();
+    final allCompanies = ref.read(companiesNotifierProvider).items;
     showDialog(
       context: context,
-      builder: (context) => Directionality(
-        textDirection: TextDirection.rtl,
-        child: AlertDialog(
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-          title: const Row(
-            children: [
-              Icon(Icons.add_business, color: Colors.blue),
-              SizedBox(width: 8),
-              Text('إضافة شركة جديدة'),
-            ],
-          ),
-          content: TextField(
-            controller: controller,
-            decoration: const InputDecoration(
-              labelText: 'اسم الشركة (عربي أو إنجليزي)',
-              border: OutlineInputBorder(),
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) {
+          final q = controller.text.trim();
+          final matches = q.isEmpty
+              ? const []
+              : SearchableCompanyPicker.filterCompanies(allCompanies, q).take(5).toList();
+          final exactDuplicate = q.isNotEmpty &&
+              allCompanies.any((c) => c.name.trim().toLowerCase() == q.toLowerCase());
+          return Directionality(
+            textDirection: TextDirection.rtl,
+            child: AlertDialog(
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+              title: const Row(
+                children: [
+                  Icon(Icons.add_business, color: Colors.blue),
+                  SizedBox(width: 8),
+                  Expanded(child: Text('إضافة شركة جديدة (مع البحث الفوري لمنع التكرار)')),
+                ],
+              ),
+              content: SizedBox(
+                width: 460,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    TextField(
+                      controller: controller,
+                      decoration: InputDecoration(
+                        labelText: 'اسم الشركة (عربي أو إنجليزي) *',
+                        prefixIcon: const Icon(Icons.search, size: 18),
+                        border: const OutlineInputBorder(),
+                        errorText: exactDuplicate ? 'هذه الشركة مسجّلة بالفعل في الدليل!' : null,
+                      ),
+                      autofocus: true,
+                      onChanged: (_) => setDialogState(() {}),
+                    ),
+                    if (matches.isNotEmpty) ...[
+                      const SizedBox(height: 8),
+                      Container(
+                        width: double.infinity,
+                        padding: const EdgeInsets.all(8),
+                        decoration: BoxDecoration(
+                          color: Colors.amber.shade50,
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(color: Colors.amber.shade300),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            const Text('⚠️ شركات مطابقة موجودة مسبقاً في النظام:',
+                                style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.bold, color: Color(0xFF92400E))),
+                            ...matches.map((m) => Text('• ${m.name}', style: const TextStyle(fontSize: 11.5))),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(ctx),
+                  child: const Text('إلغاء'),
+                ),
+                FilledButton(
+                  onPressed: exactDuplicate
+                      ? null
+                      : () async {
+                          if (controller.text.trim().isEmpty) return;
+                          final success = await ref.read(companiesNotifierProvider.notifier).add(controller.text.trim());
+                          if (success && ctx.mounted) Navigator.pop(ctx);
+                        },
+                  child: const Text('حفظ الشركة'),
+                ),
+              ],
             ),
-            autofocus: true,
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(context),
-              child: const Text('إلغاء'),
-            ),
-            FilledButton(
-              onPressed: () async {
-                if (controller.text.trim().isEmpty) return;
-                final success = await ref.read(companiesNotifierProvider.notifier).add(controller.text.trim());
-                if (success && context.mounted) Navigator.pop(context);
-              },
-              child: const Text('حفظ الشركة'),
-            ),
-          ],
-        ),
+          );
+        },
       ),
-    );
+    ).whenComplete(() => Future.delayed(const Duration(milliseconds: 300), () => controller.dispose()));
   }
 
   void _showEditDialog(BuildContext context, WidgetRef ref, int id, String currentName) {

@@ -1,5 +1,8 @@
+import 'dart:convert';
 import 'package:drift/drift.dart';
 import '../../../../core/database/app_database.dart';
+import '../../../../core/errors/app_exceptions.dart';
+import '../../../../core/security/role_guard.dart';
 import '../../../accounting/domain/repositories/general_ledger_repository.dart';
 import '../../../accounting/domain/entities/accounting_entities.dart';
 import '../../../../core/services/app_refresh_bus.dart';
@@ -113,8 +116,18 @@ abstract class InventoryDataSource {
     int? userId,
   });
 
-  Future<void> deleteStockRecords(int medicineId);
-  Future<void> deleteSingleBatch(int batchId);
+  Future<void> deleteStockRecords(
+    int medicineId, {
+    int? actingUserId,
+    AppRole? actingRole,
+    String? reason,
+  });
+  Future<void> deleteSingleBatch(
+    int batchId, {
+    int? actingUserId,
+    AppRole? actingRole,
+    String? reason,
+  });
 }
 
 class InventoryDataSourceImpl implements InventoryDataSource {
@@ -696,19 +709,111 @@ class InventoryDataSourceImpl implements InventoryDataSource {
     AppRefreshBus.notify('inventory_batch_$batchId');
   }
 
+  Future<UserRow> _assertAdminDelete({
+    int? actingUserId,
+    AppRole? actingRole,
+  }) async {
+    if (actingRole != null && !RoleGuard.isAdminRole(actingRole)) {
+      throw const AppException(
+        'مرفوض أمنياً: حذف المخزون أو الدفعات محصور بالمدير العام فقط (Owner/Admin Only).',
+      );
+    }
+    if (actingUserId == null || actingUserId <= 0) {
+      throw const AppException(
+        'مرفوض أمنياً: يجب تمرير هوية المدير المصادَق عليه لحذف أي سجل مخزون.',
+      );
+    }
+    final user = await (_db.select(_db.users)..where((u) => u.id.equals(actingUserId))).getSingleOrNull();
+    if (user == null || !user.isActive || !RoleGuard.isAdminRoleName(user.role)) {
+      throw const AppException(
+        'مرفوض أمنياً: الحساب الحالي لا يملك صلاحية المدير العام لحذف المخزون أو الدفعات.',
+      );
+    }
+    return user;
+  }
+
   @override
-  Future<void> deleteStockRecords(int medicineId) async {
-    await (_db.update(_db.batches)..where((b) => b.medicineId.equals(medicineId)))
-        .write(const BatchesCompanion(quantity: Value(0)));
+  Future<void> deleteStockRecords(
+    int medicineId, {
+    int? actingUserId,
+    AppRole? actingRole,
+    String? reason,
+  }) async {
+    final admin = await _assertAdminDelete(actingUserId: actingUserId, actingRole: actingRole);
+    await _db.transaction(() async {
+      final med = await (_db.select(_db.medicines)..where((m) => m.id.equals(medicineId))).getSingleOrNull();
+      final batches = await (_db.select(_db.batches)..where((b) => b.medicineId.equals(medicineId))).get();
+      final totalQty = batches.fold<int>(0, (s, b) => s + b.quantity);
+
+      await (_db.update(_db.batches)..where((b) => b.medicineId.equals(medicineId)))
+          .write(const BatchesCompanion(quantity: Value(0)));
+
+      await _db.into(_db.auditLogs).insert(
+        AuditLogsCompanion.insert(
+          userId: Value(admin.id),
+          actionType: 'INVENTORY_STOCK_DELETED',
+          targetTable: 'batches',
+          recordId: Value('medicine_$medicineId'),
+          oldValue: Value(jsonEncode({
+            'medicineId': medicineId,
+            'medicineName': med?.nameAr ?? '',
+            'batchesCount': batches.length,
+            'previousQuantity': totalQty,
+          })),
+          newValue: Value(jsonEncode({
+            'newQuantity': 0,
+            'reason': (reason ?? '').trim().isEmpty ? 'حذف مخزون الصنف بواسطة المدير' : reason!.trim(),
+            'deletedByAdminId': admin.id,
+            'deletedByAdminName': admin.fullName,
+            'timestamp': DateTime.now().toIso8601String(),
+          })),
+        ),
+      );
+    });
     CloudSyncService.scheduleSync(reason: 'inventory_clear_$medicineId');
     AppRefreshBus.notify('inventory_clear_$medicineId');
   }
 
   @override
-  Future<void> deleteSingleBatch(int batchId) async {
-    // تصفير كمية الدفعة المحددة فقط (تاريخ وصنف محدد) دون المساس بباقي دفعات وتواريخ الصنف
-    await (_db.update(_db.batches)..where((b) => b.id.equals(batchId)))
-        .write(const BatchesCompanion(quantity: Value(0)));
+  Future<void> deleteSingleBatch(
+    int batchId, {
+    int? actingUserId,
+    AppRole? actingRole,
+    String? reason,
+  }) async {
+    final admin = await _assertAdminDelete(actingUserId: actingUserId, actingRole: actingRole);
+    await _db.transaction(() async {
+      final batch = await (_db.select(_db.batches)..where((b) => b.id.equals(batchId))).getSingleOrNull();
+      final med = batch != null
+          ? await (_db.select(_db.medicines)..where((m) => m.id.equals(batch.medicineId))).getSingleOrNull()
+          : null;
+
+      await (_db.update(_db.batches)..where((b) => b.id.equals(batchId)))
+          .write(const BatchesCompanion(quantity: Value(0)));
+
+      await _db.into(_db.auditLogs).insert(
+        AuditLogsCompanion.insert(
+          userId: Value(admin.id),
+          actionType: 'INVENTORY_BATCH_DELETED',
+          targetTable: 'batches',
+          recordId: Value('batch_$batchId'),
+          oldValue: Value(jsonEncode({
+            'batchId': batchId,
+            'medicineId': batch?.medicineId,
+            'medicineName': med?.nameAr ?? '',
+            'batchNumber': batch?.batchNumber ?? '',
+            'previousQuantity': batch?.quantity ?? 0,
+          })),
+          newValue: Value(jsonEncode({
+            'newQuantity': 0,
+            'reason': (reason ?? '').trim().isEmpty ? 'حذف الدفعة بواسطة المدير' : reason!.trim(),
+            'deletedByAdminId': admin.id,
+            'deletedByAdminName': admin.fullName,
+            'timestamp': DateTime.now().toIso8601String(),
+          })),
+        ),
+      );
+    });
     CloudSyncService.scheduleSync(reason: 'inventory_del_batch_$batchId');
     AppRefreshBus.notify('inventory_del_batch_$batchId');
   }

@@ -10,8 +10,12 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../di/service_locator.dart';
 import '../database/app_database.dart';
 import '../constants/db_constants.dart';
+import '../security/database_encryption.dart';
 import '../../features/settings/domain/repositories/settings_repository.dart';
+import 'app_refresh_bus.dart';
+import 'app_storage_paths.dart';
 import 'compact_backup_builder.dart';
+import 'license_service.dart';
 import 'multi_destination_backup_service.dart';
 
 class CloudBackupResult {
@@ -256,32 +260,79 @@ class CloudBackupService {
     }
   }
 
-  // استعادة كاملة وآمنة من أي ملف نسخة احتياطية (مع فحص سلامة integrity_check وحفظ دليل الأدوية العام 33,558+)
-  static Future<bool> restoreDatabase(String filePath) async {
+  // استعادة كاملة وآمنة من أي ملف نسخة احتياطية مع الترقية التلقائية إلى v26 وإرجاع التفاصيل والإحصاءات الحقيقية
+  static Future<RestoreBackupResult> restoreDatabaseDetailed(String rawFilePath) async {
     try {
-      final srcFile = File(filePath);
-      if (!await srcFile.exists()) return false;
-
-      final supportDir = await getApplicationSupportDirectory();
-      final dbFile = File(p.join(supportDir.path, DbConstants.databaseFileName));
-
-      if (sl.isRegistered<AppDatabase>()) {
-        await sl<AppDatabase>().close();
+      // تنظيف المسار من علامات التنصيص (عند استخدام Copy as path في Windows)
+      final cleanPath = rawFilePath.trim().replaceAll('"', '').replaceAll("'", '').trim();
+      if (cleanPath.isEmpty) {
+        return const RestoreBackupResult(
+          success: false,
+          message: 'يرجى تحديد أو اختيار ملف النسخة الاحتياطية أولاً.',
+        );
       }
 
+      final srcFile = File(cleanPath);
+      if (!await srcFile.exists()) {
+        return RestoreBackupResult(
+          success: false,
+          message: 'الملف غير موجود في المسار المحدد:\n$cleanPath',
+        );
+      }
+
+      final supportDir = await AppStoragePaths.getStableDataDir();
+      final dbFile = File(p.join(supportDir.path, DbConstants.databaseFileName));
+
+      // 1. إغلاق اتصال قاعدة البيانات الحالي بالكامل وتحرير أقفال الملفات على Windows
+      if (sl.isRegistered<AppDatabase>()) {
+        try {
+          await sl<AppDatabase>().customStatement('PRAGMA wal_checkpoint(TRUNCATE);');
+        } catch (_) {}
+        await sl<AppDatabase>().close();
+        await sl.unregister<AppDatabase>();
+        // مهلة قصيرة لضمان تحرير مقبض الملف من نظام التشغيل Windows قبل الاستبدال
+        await Future.delayed(const Duration(milliseconds: 250));
+      }
+
+      // 2. تنفيذ الاستعادة الذرّية + فحص السلامة + حذف WAL/SHM + الترقية التلقائية إلى schemaVersion = 26
       final result = await CompactBackupBuilder.restoreBackupFileSafely(
         backupFile: srcFile,
         targetDbFile: dbFile,
         preserveMasterCatalog: true,
+        runAutoMigrationToLatest: true,
       );
-      if (!result.success) {
+
+      // 3. إعادة فتح قاعدة البيانات وتسجيلها فوراً في GetIt حتى يستمر النظام بالعمل بدون تعطل
+      try {
+        final key = DatabaseEncryption.getEncryptionKey();
+        final freshDb = AppDatabase(key);
+        sl.registerSingleton<AppDatabase>(freshDb);
+        // تنفيذ قراءة خفيفة لضمان تفعيل الترقية واستعادة الترخيص فوراً
+        await freshDb.customSelect('SELECT 1;').get();
+      } catch (reopenErr) {
+        debugPrint('Database reopen warning after restore: $reopenErr');
+      }
+
+      if (result.success) {
+        LicenseService.clearMemoryCacheForTesting();
+        await LicenseService.getTenantConfig();
+        AppRefreshBus.notify('database_restored');
+      } else {
         debugPrint('Restore rejected: ${result.message}');
       }
-      return result.success;
+      return result;
     } catch (e) {
       debugPrint('Restore error: $e');
-      return false;
+      return RestoreBackupResult(
+        success: false,
+        message: 'حدث خطأ غير متوقع أثناء استعادة النسخة الاحتياطية: $e',
+      );
     }
+  }
+
+  static Future<bool> restoreDatabase(String filePath) async {
+    final res = await restoreDatabaseDetailed(filePath);
+    return res.success;
   }
 
   // المزامنة التلقائية الصامتة مع تطبيق شرط الحماية الصارم (كل 24 ساعة فقط أو عند إغلاق اليومية)

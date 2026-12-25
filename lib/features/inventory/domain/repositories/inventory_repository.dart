@@ -1,4 +1,5 @@
 import '../entities/inventory_entity.dart';
+import '../../../../core/security/role_guard.dart';
 
 abstract class InventoryRepository {
   Future<List<StockSummary>> getStockOverview();
@@ -42,6 +43,16 @@ abstract class InventoryRepository {
     int? userId,
   });
 
-  Future<void> deleteStockRecords(int medicineId);
-  Future<void> deleteSingleBatch(int batchId);
+  Future<void> deleteStockRecords(
+    int medicineId, {
+    int? actingUserId,
+    AppRole? actingRole,
+    String? reason,
+  });
+  Future<void> deleteSingleBatch(
+    int batchId, {
+    int? actingUserId,
+    AppRole? actingRole,
+    String? reason,
+  });
 }

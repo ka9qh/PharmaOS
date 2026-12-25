@@ -38,6 +38,7 @@ enum AppPermission {
   restoreBackup, // استعادة نسخة احتياطية (عملية حساسة - تستبدل البيانات الحالية)
   zeroCashDrawer, // تصفير الدرج وتوريد للخزنة — للمدير فقط
   closeFiscalYear, // إقفال وترحيل السنة المالية — للمدير فقط
+  deleteInventory, // حذف المخزون / الدفعات / الأدوية — للمدير فقط
 }
 
 class RoleGuard {
@@ -62,6 +63,7 @@ class RoleGuard {
       AppPermission.restoreBackup,
       AppPermission.zeroCashDrawer,
       AppPermission.closeFiscalYear,
+      AppPermission.deleteInventory,
     },
     AppRole.manager: {
       AppPermission.viewProfits,
@@ -106,7 +108,8 @@ class RoleGuard {
   static bool can(AppRole role, AppPermission permission) {
     if (permission == AppPermission.editInvoice ||
         permission == AppPermission.zeroCashDrawer ||
-        permission == AppPermission.closeFiscalYear) {
+        permission == AppPermission.closeFiscalYear ||
+        permission == AppPermission.deleteInventory) {
       return isAdminRole(role);
     }
     return _matrix[role]?.contains(permission) ?? false;
@@ -197,6 +200,8 @@ class RoleGuard {
         return 'تصفير الدرج وتوريد للخزنة (للمدير فقط)';
       case AppPermission.closeFiscalYear:
         return 'إقفال وترحيل السنة المالية (للمدير فقط)';
+      case AppPermission.deleteInventory:
+        return 'حذف المخزون والدفعات والأدوية (للمدير فقط)';
     }
   }
 }

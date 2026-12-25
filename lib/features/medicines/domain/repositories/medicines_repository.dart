@@ -1,4 +1,5 @@
 import '../entities/medicines_entity.dart';
+import '../../../../core/security/role_guard.dart';
 
 abstract class MedicinesRepository {
   Future<List<MedicineEntity>> getAll({String? searchQuery, int? limit});
@@ -37,7 +38,12 @@ abstract class MedicinesRepository {
 
   Future<void> update(MedicineEntity medicine, {int? changedByUserId});
   Future<bool> updateBarcode(int medicineId, String newBarcode, {bool forceOverride = false});
-  Future<void> archive(int id, {int? changedByUserId});
+  Future<void> archive(
+    int id, {
+    int? changedByUserId,
+    AppRole? actingRole,
+    String? reason,
+  });
   Future<void> writeOff(int id, double quantity, String reason, String? notes);
   Future<int> autoCleanDuplicates();
 }

@@ -1,6 +1,9 @@
 // مستودع الجرد المستقل (الجرد الافتتاحي والجرد السنوي) مع الحفظ التلقائي Auto-Save - PharmaOS
+import 'dart:convert';
 import 'package:drift/drift.dart' as drift;
 import '../../../core/database/app_database.dart';
+import '../../../core/errors/app_exceptions.dart';
+import '../../../core/security/role_guard.dart';
 import '../../../core/services/app_refresh_bus.dart';
 import '../../../core/services/cloud_sync_service.dart';
 import '../../../core/utils/unit_converter.dart';
@@ -278,25 +281,81 @@ class StocktakeRepository {
     await _recomputeSessionTotal(sessionId);
   }
 
-  /// تعديل تعبئة الدواء (عدد الشرائط/الباكت وعدد الحبات/الشريط) مباشرة من شاشة الجرد وحفظها فوراً
+  /// تعديل تعبئة وشكل الدواء (بما فيها اختصار الفوارات/الظروف) مباشرة من شاشة الجرد وحفظها فوراً
   Future<void> updateMedicinePackaging({
     required int medicineId,
     required int qtyPerPack,
     required int qtyPerStrip,
+    int? medicineType,
+    String? unit,
   }) async {
     final safePack = qtyPerPack > 0 ? qtyPerPack : 1;
     final safeStrip = qtyPerStrip > 0 ? qtyPerStrip : 1;
-    await _db.customStatement(
-      'UPDATE medicines SET qty_per_pack = ?, qty_per_strip = ? WHERE id = ?;',
-      [safePack, safeStrip, medicineId],
-    );
+    if (medicineType != null && unit != null && unit.trim().isNotEmpty) {
+      await _db.customStatement(
+        'UPDATE medicines SET qty_per_pack = ?, qty_per_strip = ?, medicine_type = ?, unit = ? WHERE id = ?;',
+        [safePack, safeStrip, medicineType, unit.trim(), medicineId],
+      );
+    } else if (medicineType != null) {
+      await _db.customStatement(
+        'UPDATE medicines SET qty_per_pack = ?, qty_per_strip = ?, medicine_type = ? WHERE id = ?;',
+        [safePack, safeStrip, medicineType, medicineId],
+      );
+    } else {
+      await _db.customStatement(
+        'UPDATE medicines SET qty_per_pack = ?, qty_per_strip = ? WHERE id = ?;',
+        [safePack, safeStrip, medicineId],
+      );
+    }
     CloudSyncService.scheduleSync(reason: 'medicine_packaging_$medicineId');
     AppRefreshBus.notify('medicine_packaging_$medicineId');
   }
 
-  Future<void> deleteStocktakeItem(int itemId, int sessionId) async {
+  /// حذف سطر من مسودة الجرد — محصور بالمدير عند تمرير الدور/المستخدم مع توثيق في audit_logs
+  Future<void> deleteStocktakeItem(
+    int itemId,
+    int sessionId, {
+    int? actingUserId,
+    AppRole? actingRole,
+    String? reason,
+  }) async {
+    if (actingRole != null && !RoleGuard.isAdminRole(actingRole)) {
+      throw const AppException(
+        'مرفوض أمنياً: حذف أصناف من المخزون أو الجرد محصور بالمدير فقط (Admin/Owner Only).',
+      );
+    }
+    UserRow? admin;
+    if (actingUserId != null && actingUserId > 0) {
+      admin = await (_db.select(_db.users)..where((u) => u.id.equals(actingUserId))).getSingleOrNull();
+      if (admin == null || !admin.isActive || !RoleGuard.isAdminRoleName(admin.role)) {
+        throw const AppException(
+          'مرفوض أمنياً: الحساب الحالي لا يملك صلاحية المدير لحذف سطر الجرد.',
+        );
+      }
+    }
+    final oldRow = await _db.customSelect(
+      'SELECT * FROM stocktake_items WHERE id = ? LIMIT 1;',
+      variables: [drift.Variable.withInt(itemId)],
+    ).getSingleOrNull();
     await _db.customStatement('DELETE FROM stocktake_items WHERE id = ?;', [itemId]);
     await _recomputeSessionTotal(sessionId);
+    if (admin != null) {
+      await _db.into(_db.auditLogs).insert(
+        AuditLogsCompanion.insert(
+          userId: drift.Value(admin.id),
+          actionType: 'STOCKTAKE_ITEM_DELETED',
+          targetTable: 'stocktake_items',
+          recordId: drift.Value(itemId.toString()),
+          oldValue: drift.Value(jsonEncode(oldRow?.data ?? {})),
+          newValue: drift.Value(jsonEncode({
+            'sessionId': sessionId,
+            'reason': (reason ?? '').trim().isEmpty ? 'حذف سطر جرد بواسطة المدير' : reason!.trim(),
+            'deletedByAdminName': admin.fullName,
+            'timestamp': DateTime.now().toIso8601String(),
+          })),
+        ),
+      );
+    }
   }
 
   Future<void> _recomputeSessionTotal(int sessionId) async {

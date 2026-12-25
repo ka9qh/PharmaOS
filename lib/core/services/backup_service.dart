@@ -91,7 +91,11 @@ class BackupService {
         .list()
         .where((entity) =>
             entity is File &&
-            (entity.path.endsWith('.pharmaos_backup') || entity.path.endsWith('.db')))
+            (entity.path.endsWith('.pharmaos_backup') ||
+                entity.path.endsWith('.db') ||
+                entity.path.endsWith('.sqlite') ||
+                entity.path.endsWith('.zip') ||
+                entity.path.endsWith('.gz')))
         .cast<File>()
         .toList();
 

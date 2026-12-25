@@ -3,7 +3,13 @@ import '../../domain/entities/backup_entity.dart';
 
 class BackupFileTile extends StatelessWidget {
   final BackupFileInfo backup;
-  const BackupFileTile({super.key, required this.backup});
+  final VoidCallback? onRestore;
+
+  const BackupFileTile({
+    super.key,
+    required this.backup,
+    this.onRestore,
+  });
 
   String _formatDateTime(DateTime dt) {
     final two = (int v) => v.toString().padLeft(2, '0');
@@ -12,10 +18,22 @@ class BackupFileTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return ListTile(
-      leading: const Icon(Icons.save_outlined),
-      title: Text(backup.fileName, style: const TextStyle(fontSize: 13)),
-      subtitle: Text('${_formatDateTime(backup.createdAt)} • ${backup.sizeReadable}'),
+    return Card(
+      margin: const EdgeInsets.only(bottom: 6),
+      child: ListTile(
+        leading: const Icon(Icons.save_outlined, color: Colors.teal),
+        title: Text(backup.fileName, style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
+        subtitle: Text('${_formatDateTime(backup.createdAt)} • ${backup.sizeReadable}\n${backup.filePath}',
+            style: const TextStyle(fontSize: 11)),
+        isThreeLine: true,
+        trailing: onRestore != null
+            ? FilledButton.tonalIcon(
+                icon: const Icon(Icons.restore_rounded, size: 16),
+                label: const Text('استعادة'),
+                onPressed: onRestore,
+              )
+            : null,
+      ),
     );
   }
 }

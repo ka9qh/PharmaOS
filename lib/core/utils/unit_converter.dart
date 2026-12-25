@@ -15,6 +15,7 @@ class UnitConverter {
       if (medicineType == 5) return '0 ${cleanUnit.isNotEmpty ? cleanUnit : 'علبة'}';
       if (medicineType == 6) return '0 حبة';
       if (medicineType == 7) return '0 مل';
+      if (medicineType == 8) return '0 ${cleanUnit.isNotEmpty ? cleanUnit : 'ظرف'}';
       return '0 حبة';
     }
 
@@ -69,6 +70,26 @@ class UnitConverter {
       }
       if (remaining > 0 || parts.isEmpty) {
         parts.add('$remaining مل');
+      }
+    } else if (medicineType == 8) {
+      // فوارات وظروف (Sachets / Effervescents): كرتون + علبة (X ظرف) + ظرف
+      final cartonBase = qCarton * qPack;
+      if (qtyPerCarton != null && qtyPerCarton > 1 && cartonBase > 0) {
+        int cartons = remaining ~/ cartonBase;
+        if (cartons > 0) {
+          parts.add('$cartons كرتون');
+          remaining %= cartonBase;
+        }
+      }
+      if (qtyPerPack != null && qtyPerPack > 1) {
+        int boxes = remaining ~/ qPack;
+        if (boxes > 0) {
+          parts.add('$boxes علبة');
+          remaining %= qPack;
+        }
+      }
+      if (remaining > 0 || parts.isEmpty) {
+        parts.add('$remaining ${cleanUnit.isNotEmpty ? cleanUnit : 'ظرف'}');
       }
     } else if (medicineType == 2) {
       // إبر وحقن: كرتون + باكت + حبة (إبرة)
@@ -167,8 +188,8 @@ class UnitConverter {
     final qPack = (qtyPerPack != null && qtyPerPack > 0) ? qtyPerPack : 1;
     final qStrip = (qtyPerStrip != null && qtyPerStrip > 0) ? qtyPerStrip : 1;
 
-    if (medicineType == 6 || medicineType == 7) {
-      // حفاضات (باكت + حبة) أو عطور تعبئة (زجاجة + مل) — بدون شرائط
+    if (medicineType == 6 || medicineType == 7 || medicineType == 8) {
+      // حفاضات (باكت + حبة) أو عطور تعبئة (زجاجة + مل) أو فوارات/ظروف (علبة + ظرف) — بدون شرائط
       if (qtyPerPack != null && qtyPerPack > 0) {
         total += packs * qPack;
       } else {
@@ -244,7 +265,7 @@ class UnitConverter {
     final qPack = (qtyPerPack != null && qtyPerPack > 0) ? qtyPerPack : 1;
     final qStrip = (qtyPerStrip != null && qtyPerStrip > 0) ? qtyPerStrip : 1;
 
-    if (medicineType == 6 || medicineType == 7) {
+    if (medicineType == 6 || medicineType == 7 || medicineType == 8) {
       final cartonBase = qCarton * qPack;
       if (qtyPerCarton != null && qtyPerCarton > 1 && cartonBase > 0) {
         cartons = remaining ~/ cartonBase;
@@ -322,6 +343,12 @@ class UnitConverter {
       return parts.isNotEmpty ? parts.join(' • ') : 'باكت / حبة';
     } else if (medicineType == 7) {
       return qPack > 1 ? 'زجاجة ($qPack مل) • يباع بالزجاجة أو بالملي' : 'مل';
+    } else if (medicineType == 8) {
+      final u = fallbackUnit.trim().isNotEmpty ? fallbackUnit.trim() : 'ظرف';
+      final parts = <String>[];
+      if (qPack > 1) parts.add('علبة = $qPack $u');
+      if (qCarton > 1) parts.add('$qCarton علبة/كرتون');
+      return parts.isNotEmpty ? parts.join(' • ') : 'علبة / $u';
     } else if (medicineType == 1) {
       final parts = <String>[];
       if (qPack > 0) parts.add('$qPack شريط/باكت');
@@ -409,12 +436,19 @@ class UnitConverter {
       );
     }
 
-    // نوع 6 (حفاضات / باكت + حبة بدون شرائط) ونوع 7 (عطور تعبئة: زجاجة + مل)
-    if (normalizedType == 6 || normalizedType == 7) {
+    // نوع 6 (حفاضات / باكت + حبة بدون شرائط)، نوع 7 (عطور تعبئة: زجاجة + مل)، ونوع 8 (فوارات / ظروف: علبة = X ظرف)
+    if (normalizedType == 6 || normalizedType == 7 || normalizedType == 8) {
       final isPerfumeMl = normalizedType == 7;
-      final qPack = (qtyPerPack != null && qtyPerPack > 0) ? qtyPerPack : (isPerfumeMl ? 100 : 44);
+      final isSachet = normalizedType == 8;
+      final qPack = (qtyPerPack != null && qtyPerPack > 0)
+          ? qtyPerPack
+          : (isPerfumeMl ? 100 : (isSachet ? 10 : 44));
       final qCarton = (qtyPerCarton != null && qtyPerCarton > 1) ? qtyPerCarton : 0;
-      final effUnit = isPerfumeMl ? 'مل' : (unit.trim().isNotEmpty ? unit.trim() : 'حبة');
+      final effUnit = isPerfumeMl
+          ? 'مل'
+          : (isSachet
+              ? (unit.trim().isNotEmpty && unit.trim() != 'حبة' ? unit.trim() : 'ظرف')
+              : (unit.trim().isNotEmpty ? unit.trim() : 'حبة'));
 
       final double packSell = (packSellingPrice != null && packSellingPrice > 0)
           ? packSellingPrice

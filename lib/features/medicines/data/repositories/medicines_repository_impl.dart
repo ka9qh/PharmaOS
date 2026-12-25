@@ -1,11 +1,15 @@
+import 'dart:convert';
 import 'package:drift/drift.dart' show Value;
 
 import '../../domain/entities/medicines_entity.dart';
 import '../../domain/repositories/medicines_repository.dart';
 import '../datasources/medicines_datasource.dart';
 import '../../../../core/database/app_database.dart';
+import '../../../../core/di/service_locator.dart';
+import '../../../../core/errors/app_exceptions.dart';
 import '../../../../core/utils/barcode_generator.dart';
 import '../../../../core/security/audit_logger.dart';
+import '../../../../core/security/role_guard.dart';
 import '../../../categories/domain/repositories/categories_repository.dart';
 import '../../../companies/domain/repositories/companies_repository.dart';
 import '../../../suppliers/domain/repositories/suppliers_repository.dart';
@@ -283,8 +287,48 @@ class MedicinesRepositoryImpl implements MedicinesRepository {
   }
 
   @override
-  Future<void> archive(int id, {int? changedByUserId}) async {
+  Future<void> archive(
+    int id, {
+    int? changedByUserId,
+    AppRole? actingRole,
+    String? reason,
+  }) async {
+    if (actingRole != null && !RoleGuard.isAdminRole(actingRole)) {
+      throw const AppException(
+        'مرفوض أمنياً: حذف أو أرشفة الأصناف من المخزون محصور بالمدير العام فقط (Owner/Admin Only).',
+      );
+    }
+    String adminName = 'المدير';
+    if (changedByUserId == null || changedByUserId <= 0) {
+      throw const AppException(
+        'مرفوض أمنياً: يجب التحقق من هوية المدير العام لحذف أو أرشفة أي دواء.',
+      );
+    }
+    if (sl.isRegistered<AppDatabase>()) {
+      final db = sl<AppDatabase>();
+      final user = await (db.select(db.users)..where((u) => u.id.equals(changedByUserId))).getSingleOrNull();
+      if (user == null || !user.isActive || !RoleGuard.isAdminRoleName(user.role)) {
+        throw const AppException(
+          'مرفوض أمنياً: الحساب الحالي لا يملك صلاحية المدير العام لحذف أو أرشفة الأدوية.',
+        );
+      }
+      adminName = user.fullName;
+    }
+    final oldRow = await dataSource.getById(id);
     await dataSource.archive(id);
+    await auditLogger.log(
+      actionType: 'MEDICINE_DELETED',
+      tableName: 'medicines',
+      recordId: id.toString(),
+      userId: changedByUserId,
+      oldValue: oldRow != null ? jsonEncode({'id': oldRow.id, 'nameAr': oldRow.nameAr, 'barcode': oldRow.barcode}) : null,
+      newValue: jsonEncode({
+        'isActive': false,
+        'reason': (reason ?? '').trim().isEmpty ? 'حذف/أرشفة الصنف بواسطة المدير' : reason!.trim(),
+        'deletedByAdminName': adminName,
+        'timestamp': DateTime.now().toIso8601String(),
+      }),
+    );
   }
 
   @override

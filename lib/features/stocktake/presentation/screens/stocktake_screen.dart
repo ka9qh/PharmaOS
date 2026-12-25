@@ -7,11 +7,13 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:intl/intl.dart' hide TextDirection;
 
 import '../../../../core/di/service_locator.dart';
+import '../../../../core/security/role_guard.dart';
 import '../../../../core/utils/smart_pricing_engine.dart';
 import '../../../../core/utils/unit_converter.dart';
 import '../../../auth/presentation/providers/auth_provider.dart';
 import '../../../medicines/domain/entities/medicines_entity.dart';
 import '../../../medicines/domain/repositories/medicines_repository.dart';
+import '../../../medicines/presentation/screens/medicine_form_screen.dart';
 import '../../../opening_balances/presentation/screens/capital_reconciliation_screen.dart';
 import '../../data/stocktake_repository.dart';
 
@@ -355,58 +357,118 @@ class _StocktakeScreenState extends ConsumerState<StocktakeScreen> with SingleTi
     if (med == null) return;
     final packCtrl = TextEditingController(text: '$_activeQtyPerPack');
     final stripCtrl = TextEditingController(text: '$_activeQtyPerStrip');
+    int selType = med.medicineType;
+    String selUnit = med.unit;
 
     final ok = await showDialog<bool>(
       context: context,
-      builder: (ctx) => Directionality(
-        textDirection: TextDirection.rtl,
-        child: AlertDialog(
-          title: Text('تعديل التعبئة — ${med.nameAr}'),
-          content: SizedBox(
-            width: 380,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                TextField(
-                  controller: packCtrl,
-                  keyboardType: TextInputType.number,
-                  decoration: InputDecoration(
-                    labelText: med.medicineType == 1 ? 'عدد الشرائط في الباكت' : 'عدد الوحدات في الباكت',
-                    border: const OutlineInputBorder(),
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setS) => Directionality(
+          textDirection: TextDirection.rtl,
+          child: AlertDialog(
+            title: Text('تعديل الشكل والتعبئة — ${med.nameAr}'),
+            content: SizedBox(
+              width: 440,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text('اختصار سريع للشكل الصيدلاني والتعبئة:', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
+                  const SizedBox(height: 6),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: [
+                      ChoiceChip(
+                        label: const Text('فوارات / ظروف (علبة = 10 ظرف)'),
+                        selected: selType == 8,
+                        onSelected: (_) => setS(() {
+                          selType = 8;
+                          selUnit = 'ظرف';
+                          if ((int.tryParse(packCtrl.text) ?? 1) <= 1) packCtrl.text = '10';
+                          stripCtrl.text = '1';
+                        }),
+                      ),
+                      ChoiceChip(
+                        label: const Text('حبوب وأقراص'),
+                        selected: selType == 1,
+                        onSelected: (_) => setS(() {
+                          selType = 1;
+                          selUnit = 'حبة';
+                        }),
+                      ),
+                      ChoiceChip(
+                        label: const Text('شراب / علبة كاملة'),
+                        selected: selType == 3,
+                        onSelected: (_) => setS(() {
+                          selType = 3;
+                          selUnit = 'علبة';
+                          packCtrl.text = '1';
+                          stripCtrl.text = '1';
+                        }),
+                      ),
+                    ],
                   ),
-                ),
-                if (med.medicineType == 1) ...[
+                  if (selType == 8) ...[
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 6,
+                      children: const [6, 10, 12, 20, 24]
+                          .map((c) => ActionChip(
+                                label: Text('$c ظرف'),
+                                onPressed: () => setS(() => packCtrl.text = '$c'),
+                              ))
+                          .toList(),
+                    ),
+                  ],
                   const SizedBox(height: 12),
                   TextField(
-                    controller: stripCtrl,
+                    controller: packCtrl,
                     keyboardType: TextInputType.number,
-                    decoration: const InputDecoration(
-                      labelText: 'عدد الحبات في الشريط الواحد',
-                      border: OutlineInputBorder(),
+                    decoration: InputDecoration(
+                      labelText: selType == 1
+                          ? 'عدد الشرائط في الباكت'
+                          : (selType == 8 ? 'عدد الظروف في العلبة' : 'عدد الوحدات في الباكت'),
+                      border: const OutlineInputBorder(),
                     ),
                   ),
+                  if (selType == 1) ...[
+                    const SizedBox(height: 12),
+                    TextField(
+                      controller: stripCtrl,
+                      keyboardType: TextInputType.number,
+                      decoration: const InputDecoration(
+                        labelText: 'عدد الحبات في الشريط الواحد',
+                        border: OutlineInputBorder(),
+                      ),
+                    ),
+                  ],
                 ],
-              ],
+              ),
             ),
+            actions: [
+              TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('إلغاء')),
+              FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('حفظ التعبئة وإعادة الحساب')),
+            ],
           ),
-          actions: [
-            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('إلغاء')),
-            FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('حفظ التعبئة وإعادة الحساب')),
-          ],
         ),
       ),
     );
 
     if (ok == true) {
       final newPack = (int.tryParse(packCtrl.text.trim()) ?? 1).clamp(1, 1000);
-      final newStrip = med.medicineType == 1 ? (int.tryParse(stripCtrl.text.trim()) ?? 1).clamp(1, 1000) : 1;
+      final newStrip = selType == 1 ? (int.tryParse(stripCtrl.text.trim()) ?? 1).clamp(1, 1000) : 1;
       await sl<StocktakeRepository>().updateMedicinePackaging(
         medicineId: med.id,
         qtyPerPack: newPack,
         qtyPerStrip: newStrip,
+        medicineType: selType,
+        unit: selUnit,
       );
+      final reloaded = await sl<MedicinesRepository>().getById(med.id);
       if (!mounted) return;
       setState(() {
+        if (reloaded != null) _selectedMed = reloaded;
         _activeQtyPerPack = newPack;
         _activeQtyPerStrip = newStrip;
       });
@@ -419,13 +481,37 @@ class _StocktakeScreenState extends ConsumerState<StocktakeScreen> with SingleTi
       }
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text('تم تحديث التعبئة إلى: الباكت = $newPack شرائط | الشريط = $newStrip حبات ✓'),
+          content: Text(
+            selType == 8
+                ? 'تم تحديث التعبئة إلى: فوارات/ظروف (علبة = $newPack ظرف) ✓'
+                : 'تم تحديث التعبئة إلى: الباكت = $newPack | الشريط = $newStrip ✓',
+          ),
           backgroundColor: Colors.teal,
         ),
       );
     }
-    packCtrl.dispose();
-    stripCtrl.dispose();
+    Future.delayed(const Duration(milliseconds: 300), () {
+      packCtrl.dispose();
+      stripCtrl.dispose();
+    });
+  }
+
+  Future<void> _openFullMedicineEditFromStocktake() async {
+    final med = _selectedMed;
+    if (med == null) return;
+    await Navigator.push(
+      context,
+      MaterialPageRoute(builder: (_) => MedicineFormScreen(existing: med)),
+    );
+    final updated = await sl<MedicinesRepository>().getById(med.id);
+    if (updated != null && mounted) {
+      setState(() {
+        _selectedMed = updated;
+        _activeQtyPerPack = updated.qtyPerPack ?? 1;
+        _activeQtyPerStrip = updated.qtyPerStrip ?? 1;
+        _searchCtrl.text = updated.nameAr;
+      });
+    }
   }
 
   Future<void> _pickExpiryDate() async {
@@ -1168,13 +1254,23 @@ class _StocktakeScreenState extends ConsumerState<StocktakeScreen> with SingleTi
                         ),
                         FilledButton.tonalIcon(
                           icon: const Icon(Icons.tune_rounded, size: 16),
-                          label: const Text('تعديل التعبئة', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
+                          label: const Text('تعديل الشكل والتعبئة (فوارات/حبوب)', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
                           style: FilledButton.styleFrom(
                             visualDensity: VisualDensity.compact,
                             backgroundColor: Colors.white,
                             foregroundColor: Colors.teal.shade800,
                           ),
                           onPressed: _editPackagingInline,
+                        ),
+                        FilledButton.tonalIcon(
+                          icon: const Icon(Icons.edit_note_rounded, size: 16),
+                          label: const Text('تعديل بيانات الدواء (الاسم/الشركة/المورد)', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
+                          style: FilledButton.styleFrom(
+                            visualDensity: VisualDensity.compact,
+                            backgroundColor: Colors.white,
+                            foregroundColor: Colors.blue.shade800,
+                          ),
+                          onPressed: _openFullMedicineEditFromStocktake,
                         ),
                         FilledButton.tonalIcon(
                           icon: const Icon(Icons.qr_code_2_rounded, size: 16),
@@ -1424,14 +1520,21 @@ class _StocktakeScreenState extends ConsumerState<StocktakeScreen> with SingleTi
                                           onPressed: () => _duplicateExistingRow(item),
                                         ),
                                       ),
-                                      IconButton(
-                                        tooltip: 'حذف السطر',
-                                        icon: const Icon(Icons.delete_outline, color: Colors.red, size: 18),
-                                        onPressed: () async {
-                                          await sl<StocktakeRepository>().deleteStocktakeItem(item.id, session.id);
-                                          await _loadData();
-                                        },
-                                      ),
+                                      if (ref.watch(authNotifierProvider).user?.can(AppPermission.deleteInventory) ?? false)
+                                        IconButton(
+                                          tooltip: 'حذف السطر (للمدير فقط)',
+                                          icon: const Icon(Icons.delete_outline, color: Colors.red, size: 18),
+                                          onPressed: () async {
+                                            final u = ref.read(authNotifierProvider).user;
+                                            await sl<StocktakeRepository>().deleteStocktakeItem(
+                                              item.id,
+                                              session.id,
+                                              actingUserId: u?.id,
+                                              actingRole: u?.role,
+                                            );
+                                            await _loadData();
+                                          },
+                                        ),
                                     ],
                                   )
                                 : const Icon(Icons.lock_outline, size: 16, color: Colors.grey),

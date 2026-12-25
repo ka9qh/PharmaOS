@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../providers/suppliers_provider.dart';
 import 'supplier_profile_screen.dart';
 import '../../../../core/services/medicine_translation_service.dart';
+import '../../../../core/widgets/searchable_entity_picker.dart';
 
 import '../../../../core/widgets/section_help_button.dart';
 class SuppliersScreen extends ConsumerStatefulWidget {
@@ -247,55 +248,102 @@ class _SuppliersScreenState extends ConsumerState<SuppliersScreen> {
   void _showAddDialog(BuildContext context, WidgetRef ref) {
     final nameController = TextEditingController();
     final phoneController = TextEditingController();
+    final allSuppliers = ref.read(suppliersNotifierProvider).items;
     showDialog(
       context: context,
-      builder: (context) => Directionality(
-        textDirection: TextDirection.rtl,
-        child: AlertDialog(
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-          title: const Row(
-            children: [
-              Icon(Icons.person_add_alt_1, color: Colors.blue),
-              SizedBox(width: 8),
-              Text('إضافة مورد / وكيل جديد'),
-            ],
-          ),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              TextField(
-                controller: nameController,
-                decoration: const InputDecoration(labelText: 'اسم المورد (عربي أو إنجليزي)', border: OutlineInputBorder()),
-                autofocus: true,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) {
+          final q = nameController.text.trim();
+          final matches = q.isEmpty
+              ? const []
+              : SearchableSupplierPicker.filterSuppliers(allSuppliers, q).take(5).toList();
+          final exactDuplicate = q.isNotEmpty &&
+              allSuppliers.any((s) => s.name.trim().toLowerCase() == q.toLowerCase());
+          return Directionality(
+            textDirection: TextDirection.rtl,
+            child: AlertDialog(
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+              title: const Row(
+                children: [
+                  Icon(Icons.person_add_alt_1, color: Colors.blue),
+                  SizedBox(width: 8),
+                  Expanded(child: Text('إضافة مورد / وكيل جديد (مع البحث الفوري لمنع التكرار)')),
+                ],
               ),
-              const SizedBox(height: 12),
-              TextField(
-                controller: phoneController,
-                keyboardType: TextInputType.phone,
-                decoration: const InputDecoration(labelText: 'رقم الهاتف / وسيلة التواصل', border: OutlineInputBorder()),
+              content: SizedBox(
+                width: 460,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    TextField(
+                      controller: nameController,
+                      decoration: InputDecoration(
+                        labelText: 'اسم المورد (عربي أو إنجليزي) *',
+                        prefixIcon: const Icon(Icons.search, size: 18),
+                        border: const OutlineInputBorder(),
+                        errorText: exactDuplicate ? 'هذا المورد مسجّل بالفعل في الدليل!' : null,
+                      ),
+                      autofocus: true,
+                      onChanged: (_) => setDialogState(() {}),
+                    ),
+                    if (matches.isNotEmpty) ...[
+                      const SizedBox(height: 8),
+                      Container(
+                        width: double.infinity,
+                        padding: const EdgeInsets.all(8),
+                        decoration: BoxDecoration(
+                          color: Colors.amber.shade50,
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(color: Colors.amber.shade300),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            const Text('⚠️ موردون مطابقون موجودون مسبقاً في النظام:',
+                                style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.bold, color: Color(0xFF92400E))),
+                            ...matches.map((m) => Text('• ${m.name} (${m.contactInfo ?? "بدون هاتف"})',
+                                style: const TextStyle(fontSize: 11.5))),
+                          ],
+                        ),
+                      ),
+                    ],
+                    const SizedBox(height: 12),
+                    TextField(
+                      controller: phoneController,
+                      keyboardType: TextInputType.phone,
+                      decoration: const InputDecoration(labelText: 'رقم الهاتف / وسيلة التواصل', border: OutlineInputBorder()),
+                    ),
+                  ],
+                ),
               ),
-            ],
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(context),
-              child: const Text('إلغاء'),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(ctx),
+                  child: const Text('إلغاء'),
+                ),
+                FilledButton(
+                  onPressed: exactDuplicate
+                      ? null
+                      : () async {
+                          if (nameController.text.trim().isEmpty) return;
+                          final success = await ref.read(suppliersNotifierProvider.notifier).add(
+                                name: nameController.text.trim(),
+                                contactInfo: phoneController.text.trim().isEmpty ? null : phoneController.text.trim(),
+                              );
+                          if (success && ctx.mounted) Navigator.pop(ctx);
+                        },
+                  child: const Text('حفظ المورد'),
+                ),
+              ],
             ),
-            FilledButton(
-              onPressed: () async {
-                if (nameController.text.trim().isEmpty) return;
-                final success = await ref.read(suppliersNotifierProvider.notifier).add(
-                      name: nameController.text.trim(),
-                      contactInfo: phoneController.text.trim().isEmpty ? null : phoneController.text.trim(),
-                    );
-                if (success && context.mounted) Navigator.pop(context);
-              },
-              child: const Text('حفظ المورد'),
-            ),
-          ],
-        ),
+          );
+        },
       ),
-    );
+    ).whenComplete(() => Future.delayed(const Duration(milliseconds: 300), () {
+          nameController.dispose();
+          phoneController.dispose();
+        }));
   }
 
   void _showEditDialog(BuildContext context, WidgetRef ref, int id, String currentName, String? currentPhone) {

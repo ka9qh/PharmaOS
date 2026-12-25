@@ -29,11 +29,9 @@
 // تحديث (schemaVersion 3): جدول user_permissions لنظام الصلاحيات المتقدم -
 // راجع core/security/permissions_service.dart و core/security/role_guard.dart.
 
-import 'dart:io';
 import 'package:drift/drift.dart';
 import 'package:drift/native.dart';
-import 'package:path/path.dart' as p;
-import 'package:path_provider/path_provider.dart';
+import '../services/app_storage_paths.dart';
 
 import 'tables/users_table.dart';
 import 'tables/audit_log_table.dart';
@@ -137,7 +135,6 @@ class AppDatabase extends _$AppDatabase {
   @override
   int get schemaVersion => 26;
 
-  @override
   Future<void> _safeAddColumn(Migrator m, TableInfo table, GeneratedColumn col) async {
     try {
       await m.addColumn(table, col);
@@ -219,16 +216,16 @@ class AppDatabase extends _$AppDatabase {
             await _safeCreateTable(m, heldInvoices);
           }
           if (from < 12) {
-            await m.createTable(doctors);
-            await m.createTable(prescriptions);
+            await _safeCreateTable(m, doctors);
+            await _safeCreateTable(m, prescriptions);
             await _safeAddColumn(m, sales, sales.doctorId);
             await _safeAddColumn(m, sales, sales.prescriptionId);
           }
           if (from < 13) {
-            await m.createTable(inventoryReconciliations);
+            await _safeCreateTable(m, inventoryReconciliations);
           }
           if (from < 14) {
-            await m.createTable(userPermissions);
+            await _safeCreateTable(m, userPermissions);
           }
           if (from < 15) {
             await _safeAddColumn(m, medicines, medicines.isTaxable);
@@ -855,27 +852,8 @@ class AppDatabase extends _$AppDatabase {
 
 LazyDatabase _openConnection(String encryptionKey) {
   return LazyDatabase(() async {
-    final dbFolder = await getApplicationSupportDirectory();
-    if (!await dbFolder.exists()) {
-      await dbFolder.create(recursive: true);
-    }
-    final file = File(p.join(dbFolder.path, 'pharmaos_secure.db'));
-
-    // إذا لم تكن قاعدة البيانات موجودة بعد في مجلد التطبيق، نتحقق من وجود نسخة جاهزة مرفقة
-    if (!await file.exists()) {
-      try {
-        final currentDirDb = File(p.join(Directory.current.path, 'pharmaos_secure.db'));
-        if (await currentDirDb.exists()) {
-          await currentDirDb.copy(file.path);
-        } else {
-          final exeDir = File(Platform.resolvedExecutable).parent.path;
-          final bundledDb = File(p.join(exeDir, 'pharmaos_secure.db'));
-          if (await bundledDb.exists()) {
-            await bundledDb.copy(file.path);
-          }
-        }
-      } catch (_) {}
-    }
+    // المسار الثابت والدائم لقاعدة البيانات مع ترحيل تلقائي آمن من أي مسار لإصدار سابق دون استبدال بيانات العميل
+    final file = await AppStoragePaths.resolveAndMigrateDatabaseFile();
 
     return NativeDatabase.createInBackground(
       file,

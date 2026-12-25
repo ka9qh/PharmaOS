@@ -3,12 +3,14 @@
 // مع إمكانية فتح جوجل درايف بالمتصفح بضغطة زر وتحميل النسخة واستعادتها في أي وقت.
 
 import 'dart:io';
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../providers/backup_provider.dart';
 import '../widgets/backup_widget.dart';
 import '../widgets/google_drive_oauth_dialog.dart';
 import '../../../../core/services/cloud_backup_service.dart';
+import '../../../../core/services/compact_backup_builder.dart';
 import '../../../../core/services/google_drive_service.dart';
 import '../../../../core/services/multi_destination_backup_service.dart';
 import '../../../../core/services/supabase_cloud_backup_service.dart';
@@ -281,17 +283,126 @@ class _BackupScreenState extends ConsumerState<BackupScreen> {
     }
   }
 
-  void _requestRestoreWithPermission() {
+  void _requestRestoreWithPermission({String? initialFilePath}) {
     RoleGuard.checkPermission(
       context: context,
       ref: ref,
       permission: AppPermission.restoreBackup,
-      onGranted: _showRestoreDialog,
+      onGranted: () => _showRestoreDialog(initialFilePath: initialFilePath),
     );
   }
 
-  void _showRestoreDialog() {
-    final pathCtrl = TextEditingController();
+  Future<void> _executeRestoreFlow(String rawPath) async {
+    setState(() => _isRestoring = true);
+    final RestoreBackupResult res = await CloudBackupService.restoreDatabaseDetailed(rawPath);
+    if (!mounted) return;
+    setState(() => _isRestoring = false);
+
+    if (res.success) {
+      await showDialog(
+        context: context,
+        barrierDismissible: false,
+        builder: (alertCtx) => Directionality(
+          textDirection: TextDirection.rtl,
+          child: AlertDialog(
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+            title: const Row(
+              children: [
+                Icon(Icons.verified_rounded, color: Colors.green, size: 28),
+                SizedBox(width: 8),
+                Expanded(child: Text('تمت استعادة البيانات بنجاح 100%')),
+              ],
+            ),
+            content: SizedBox(
+              width: 480,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(res.message, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13.5)),
+                  const SizedBox(height: 12),
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: Colors.green.shade50,
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: Colors.green.shade200),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text('• عدد الأدوية المستعادة: ${res.medicinesCount} صنف', style: const TextStyle(fontSize: 13)),
+                        Text('• عدد الفواتير المستعادة: ${res.totalInvoicesCount} (مبيعات: ${res.salesCount} | مشتريات: ${res.purchasesCount})', style: const TextStyle(fontSize: 13)),
+                        Text('• عدد الموردين: ${res.suppliersCount} | العملاء: ${res.customersCount} | الديون القديمة: ${res.legacyBalancesCount}', style: const TextStyle(fontSize: 13)),
+                        Text('• الترقية التلقائية لقاعدة البيانات: v${res.previousSchemaVersion} ← v${res.migratedSchemaVersion}', style: const TextStyle(fontSize: 12, color: Colors.teal)),
+                      ],
+                    ),
+                  ),
+                  if (res.safetySnapshotPath != null) ...[
+                    const SizedBox(height: 8),
+                    Text('تم حفظ نسخة أمان تلقائية للحالة السابقة في:\n${res.safetySnapshotPath}',
+                        style: TextStyle(fontSize: 11, color: Colors.grey.shade700)),
+                  ],
+                  const SizedBox(height: 10),
+                  const Text(
+                    'لضمان تحديث جميع الشاشات والذاكرة بالكامل، يُنصح بإعادة تشغيل البرنامج الآن.',
+                    style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+                  ),
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(alertCtx),
+                child: const Text('متابعة العمل الآن'),
+              ),
+              FilledButton.icon(
+                icon: const Icon(Icons.restart_alt_rounded),
+                label: const Text('إغلاق وإعادة التشغيل الآن'),
+                onPressed: () async {
+                  Navigator.pop(alertCtx);
+                  try {
+                    if (Platform.isWindows) {
+                      await Process.start(Platform.resolvedExecutable, [], mode: ProcessStartMode.detached);
+                    }
+                  } catch (_) {}
+                  exit(0);
+                },
+              ),
+            ],
+          ),
+        ),
+      );
+    } else {
+      await showDialog(
+        context: context,
+        builder: (errCtx) => Directionality(
+          textDirection: TextDirection.rtl,
+          child: AlertDialog(
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+            title: const Row(
+              children: [
+                Icon(Icons.error_outline_rounded, color: Colors.red, size: 26),
+                SizedBox(width: 8),
+                Text('تعذر استعادة النسخة الاحتياطية'),
+              ],
+            ),
+            content: SelectableText(
+              res.message,
+              style: const TextStyle(fontSize: 13, height: 1.5, color: Color(0xFF991B1B)),
+            ),
+            actions: [
+              FilledButton(onPressed: () => Navigator.pop(errCtx), child: const Text('حسناً')),
+            ],
+          ),
+        ),
+      );
+    }
+  }
+
+  void _showRestoreDialog({String? initialFilePath}) {
+    final pathCtrl = TextEditingController(text: initialFilePath ?? '');
     showDialog(
       context: context,
       builder: (ctx) => Directionality(
@@ -302,27 +413,50 @@ class _BackupScreenState extends ConsumerState<BackupScreen> {
             children: [
               Icon(Icons.restore, color: Colors.orange),
               SizedBox(width: 8),
-              Text('استعادة بيانات الصيدلية من ملف نسخة سابقة'),
+              Expanded(child: Text('استعادة بيانات الصيدلية من ملف نسخة احتياطية')),
             ],
           ),
           content: SizedBox(
-            width: 500,
+            width: 540,
             child: Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 const Text(
-                  '⚠️ تنبيه: استعادة النسخة الاحتياطية ستقوم بتحديث واسترجاع كافة الأدوية والفواتير والديون من ملف النسخة وتطبيقها فوراً.',
-                  style: TextStyle(color: Colors.red, fontWeight: FontWeight.bold, fontSize: 13),
+                  '⚠️ سيتم فحص سلامة الملف أولاً (integrity_check) وأخذ نسخة أمان تلقائية للحالة الحالية قبل الاستبدال والترقية التلقائية إلى v26.',
+                  style: TextStyle(color: Colors.red, fontWeight: FontWeight.bold, fontSize: 12.5),
                 ),
                 const SizedBox(height: 14),
-                TextField(
-                  controller: pathCtrl,
-                  decoration: const InputDecoration(
-                    labelText: 'مسار ملف النسخة الاحتياطية (.pharmaos_backup أو .sqlite)',
-                    hintText: 'C:\\Users\\...\\نسخة_أمان_صيدليتي.pharmaos_backup',
-                    border: OutlineInputBorder(),
-                  ),
+                Row(
+                  children: [
+                    Expanded(
+                      child: TextField(
+                        controller: pathCtrl,
+                        decoration: const InputDecoration(
+                          labelText: 'مسار ملف النسخة (.pharmaos_backup / .db / .sqlite / .zip)',
+                          hintText: 'اختر الملف بالزر المجاور أو الصق المسار...',
+                          border: OutlineInputBorder(),
+                          isDense: true,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    FilledButton.tonalIcon(
+                      icon: const Icon(Icons.folder_open_rounded),
+                      label: const Text('استعراض...'),
+                      onPressed: () async {
+                        final picked = await FilePicker.platform.pickFiles(
+                          dialogTitle: 'اختر ملف النسخة الاحتياطية لنظام PharmaOS',
+                          type: FileType.custom,
+                          allowedExtensions: ['pharmaos_backup', 'db', 'sqlite', 'zip', 'gz'],
+                        );
+                        final chosenPath = picked?.files.single.path;
+                        if (chosenPath != null && chosenPath.isNotEmpty) {
+                          pathCtrl.text = chosenPath;
+                        }
+                      },
+                    ),
+                  ],
                 ),
               ],
             ),
@@ -334,63 +468,24 @@ class _BackupScreenState extends ConsumerState<BackupScreen> {
               label: const Text('تأكيد الاستعادة الفورية'),
               style: FilledButton.styleFrom(backgroundColor: Colors.red),
               onPressed: () async {
-                final path = pathCtrl.text.trim();
-                if (path.isEmpty || !File(path).existsSync()) {
+                final cleanPath = pathCtrl.text.trim().replaceAll('"', '').replaceAll("'", '').trim();
+                if (cleanPath.isEmpty || !File(cleanPath).existsSync()) {
                   ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(content: Text('مسار الملف غير صحيح أو الملف غير موجود'), backgroundColor: Colors.red),
+                    const SnackBar(
+                      content: Text('مسار الملف غير صحيح أو الملف غير موجود — استخدم زر «استعراض...» لاختياره.'),
+                      backgroundColor: Colors.red,
+                    ),
                   );
                   return;
                 }
-
                 Navigator.pop(ctx);
-                setState(() => _isRestoring = true);
-                final ok = await CloudBackupService.restoreDatabase(path);
-                setState(() => _isRestoring = false);
-
-                if (mounted) {
-                  if (ok) {
-                    showDialog(
-                      context: context,
-                      barrierDismissible: false,
-                      builder: (alertCtx) => Directionality(
-                        textDirection: TextDirection.rtl,
-                        child: AlertDialog(
-                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-                          title: const Row(
-                            children: [
-                              Icon(Icons.verified, color: Colors.green),
-                              SizedBox(width: 8),
-                              Text('تمت الاستعادة بنجاح 100%'),
-                            ],
-                          ),
-                          content: const Text(
-                            'تمت استعادة كافة بيانات الصيدلية، الأدوية، الفواتير، والديون بنجاح تام.\n'
-                            'يرجى إعادة تشغيل النظام لتطبيق قاعدة البيانات المستعادة بالكامل.',
-                          ),
-                          actions: [
-                            FilledButton(
-                              onPressed: () {
-                                Navigator.pop(alertCtx);
-                                exit(0);
-                              },
-                              child: const Text('إغلاق وإعادة التشغيل الآن'),
-                            ),
-                          ],
-                        ),
-                      ),
-                    );
-                  } else {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(content: Text('حدث خطأ أثناء الاستعادة'), backgroundColor: Colors.red),
-                    );
-                  }
-                }
+                await _executeRestoreFlow(cleanPath);
               },
             ),
           ],
         ),
       ),
-    );
+    ).whenComplete(() => Future.delayed(const Duration(milliseconds: 300), () => pathCtrl.dispose()));
   }
 
   @override
@@ -484,7 +579,14 @@ class _BackupScreenState extends ConsumerState<BackupScreen> {
                           shrinkWrap: true,
                           physics: const NeverScrollableScrollPhysics(),
                           itemCount: state.backups.length,
-                          itemBuilder: (context, index) => BackupFileTile(backup: state.backups[index]),
+                          itemBuilder: (context, index) => BackupFileTile(
+                            backup: state.backups[index],
+                            onRestore: _isRestoring
+                                ? null
+                                : () => _requestRestoreWithPermission(
+                                      initialFilePath: state.backups[index].filePath,
+                                    ),
+                          ),
                         ),
             ],
           ),

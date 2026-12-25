@@ -17,6 +17,7 @@ import '../../../../core/utils/unit_converter.dart';
 import '../../../medicines/domain/repositories/medicines_repository.dart';
 import '../../../medicines/presentation/providers/medicines_provider.dart';
 import '../../../medicines/presentation/screens/medicine_form_screen.dart';
+import '../../../auth/presentation/providers/auth_provider.dart';
 
 import '../../../../core/widgets/section_help_button.dart';
 class InventoryScreen extends ConsumerStatefulWidget {
@@ -60,10 +61,11 @@ class _InventoryScreenState extends ConsumerState<InventoryScreen> {
     RoleGuard.checkPermission(
       context: context,
       ref: ref,
-      permission: AppPermission.editInventory,
+      permission: AppPermission.deleteInventory,
       onGranted: () {
         final expiryStr = stock.expiryDate != null ? DateFormat('yyyy-MM-dd').format(stock.expiryDate!) : 'بدون تاريخ';
         final batchStr = stock.batchNumber != null && stock.batchNumber!.isNotEmpty ? ' (تشغيلة: ${stock.batchNumber})' : '';
+        final reasonCtrl = TextEditingController(text: 'حذف دفعة مخزون بواسطة المدير');
 
         showDialog(
           context: context,
@@ -75,37 +77,56 @@ class _InventoryScreenState extends ConsumerState<InventoryScreen> {
                 children: [
                   Icon(Icons.delete_forever, color: Colors.red),
                   SizedBox(width: 8),
-                  Expanded(child: Text('إزالة الدفعة المحددة من المخزون')),
+                  Expanded(child: Text('إزالة الدفعة المحددة من المخزون (للمدير فقط)')),
                 ],
               ),
-              content: Text(
-                'هل أنت متأكد من إزالة هذه الدفعة المحددة فقط للصنف "${stock.medicineName}"؟\n\n'
-                '• تاريخ الانتهاء: $expiryStr$batchStr\n'
-                '• الكمية في هذا السطر: ${stock.totalQuantity}\n\n'
-                'ملاحظة: هذا الإجراء سيقوم بحذف/تصفير هذه الدفعة فقط دون المساس بأي دفعات أو تواريخ أخرى لنفس الدواء.',
+              content: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'هل أنت متأكد من إزالة هذه الدفعة المحددة فقط للصنف "${stock.medicineName}"؟\n\n'
+                    '• تاريخ الانتهاء: $expiryStr$batchStr\n'
+                    '• الكمية في هذا السطر: ${stock.totalQuantity}\n\n'
+                    'ملاحظة: سيتم توثيق الحذف إلزامياً في سجل الرقابة (Audit Log).',
+                  ),
+                  const SizedBox(height: 12),
+                  TextField(
+                    controller: reasonCtrl,
+                    decoration: const InputDecoration(
+                      labelText: 'سبب الحذف (يُسجّل في سجل الرقابة)',
+                      border: OutlineInputBorder(),
+                      isDense: true,
+                    ),
+                  ),
+                ],
               ),
               actions: [
                 TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('إلغاء')),
                 FilledButton.icon(
                   style: FilledButton.styleFrom(backgroundColor: Colors.red),
                   icon: const Icon(Icons.delete),
-                  label: const Text('نعم، قم بإزالة هذه الدفعة'),
+                  label: const Text('نعم، حذف هذه الدفعة'),
                   onPressed: () async {
+                    final reason = reasonCtrl.text.trim();
                     Navigator.pop(ctx);
                     final bool success;
                     if (stock.batchId != null) {
-                      success = await ref.read(inventoryNotifierProvider.notifier).deleteSingleBatch(stock.batchId!);
+                      success = await ref.read(inventoryNotifierProvider.notifier).deleteSingleBatch(stock.batchId!, reason: reason);
                     } else {
-                      success = await ref.read(inventoryNotifierProvider.notifier).deleteStockRecords(stock.medicineId);
+                      success = await ref.read(inventoryNotifierProvider.notifier).deleteStockRecords(stock.medicineId, reason: reason);
                     }
                     if (context.mounted) {
                       if (success) {
                         ScaffoldMessenger.of(context).showSnackBar(
-                          const SnackBar(backgroundColor: Colors.green, content: Text('تم إزالة الدفعة المحددة من المخزون بنجاح')),
+                          const SnackBar(backgroundColor: Colors.green, content: Text('تم حذف الدفعة المحددة وتوثيقها في سجل الرقابة بنجاح ✓')),
                         );
                       } else {
                         ScaffoldMessenger.of(context).showSnackBar(
-                          const SnackBar(backgroundColor: Colors.red, content: Text('حدث خطأ أثناء الإزالة')),
+                          SnackBar(
+                            backgroundColor: Colors.red,
+                            content: Text(ref.read(inventoryNotifierProvider).errorMessage ?? 'حدث خطأ أثناء الإزالة'),
+                          ),
                         );
                       }
                     }
@@ -114,7 +135,7 @@ class _InventoryScreenState extends ConsumerState<InventoryScreen> {
               ],
             ),
           ),
-        );
+        ).whenComplete(() => Future.delayed(const Duration(milliseconds: 300), () => reasonCtrl.dispose()));
       },
     );
   }
@@ -607,14 +628,16 @@ class _InventoryScreenState extends ConsumerState<InventoryScreen> {
                                     padding: EdgeInsets.zero,
                                     constraints: const BoxConstraints(),
                                   ),
-                                  const SizedBox(width: 8),
-                                  IconButton(
-                                    icon: const Icon(Icons.delete_forever, size: 20, color: Colors.red),
-                                    tooltip: 'إزالة الدفعة من المخزون',
-                                    onPressed: () => _confirmRemoveFromInventory(context, stock),
-                                    padding: EdgeInsets.zero,
-                                    constraints: const BoxConstraints(),
-                                  ),
+                                  if (ref.watch(authNotifierProvider).user?.can(AppPermission.deleteInventory) ?? false) ...[
+                                    const SizedBox(width: 8),
+                                    IconButton(
+                                      icon: const Icon(Icons.delete_forever, size: 20, color: Colors.red),
+                                      tooltip: 'إزالة الدفعة من المخزون (للمدير فقط)',
+                                      onPressed: () => _confirmRemoveFromInventory(context, stock),
+                                      padding: EdgeInsets.zero,
+                                      constraints: const BoxConstraints(),
+                                    ),
+                                  ],
                                 ],
                               ),
                             ),

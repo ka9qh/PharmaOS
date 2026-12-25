@@ -63,6 +63,7 @@ class PermissionsService {
       effective.remove(AppPermission.editInvoice);
       effective.remove(AppPermission.zeroCashDrawer);
       effective.remove(AppPermission.closeFiscalYear);
+      effective.remove(AppPermission.deleteInventory);
     }
     return effective;
   }
@@ -75,7 +76,8 @@ class PermissionsService {
   }) async {
     if ((permission == AppPermission.editInvoice ||
             permission == AppPermission.zeroCashDrawer ||
-            permission == AppPermission.closeFiscalYear) &&
+            permission == AppPermission.closeFiscalYear ||
+            permission == AppPermission.deleteInventory) &&
         granted) {
       final targetUser = await (_db.select(_db.users)..where((u) => u.id.equals(userId))).getSingleOrNull();
       if (targetUser == null || !RoleGuard.isAdminRoleName(targetUser.role)) {

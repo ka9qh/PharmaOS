@@ -1,6 +1,8 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../../core/di/service_locator.dart';
+import '../../../../core/security/role_guard.dart';
+import '../../../auth/presentation/providers/auth_provider.dart';
 import '../../domain/entities/inventory_entity.dart';
 import '../../domain/repositories/inventory_repository.dart';
 import '../../domain/usecases/inventory_usecase.dart';
@@ -179,9 +181,15 @@ class InventoryNotifier extends AutoDisposeNotifier<InventoryState> {
     }
   }
 
-  Future<bool> deleteStockRecords(int medicineId) async {
+  Future<bool> deleteStockRecords(int medicineId, {String? reason}) async {
     try {
-      await DeleteStockRecordsUseCase(sl<InventoryRepository>()).call(medicineId);
+      final user = ref.read(authNotifierProvider).user;
+      await DeleteStockRecordsUseCase(sl<InventoryRepository>()).call(
+        medicineId,
+        actingUserId: user?.id,
+        actingRole: user?.role,
+        reason: reason,
+      );
       await loadAll();
       return true;
     } catch (e) {
@@ -190,9 +198,15 @@ class InventoryNotifier extends AutoDisposeNotifier<InventoryState> {
     }
   }
 
-  Future<bool> deleteSingleBatch(int batchId) async {
+  Future<bool> deleteSingleBatch(int batchId, {String? reason}) async {
     try {
-      await sl<InventoryRepository>().deleteSingleBatch(batchId);
+      final user = ref.read(authNotifierProvider).user;
+      await sl<InventoryRepository>().deleteSingleBatch(
+        batchId,
+        actingUserId: user?.id,
+        actingRole: user?.role,
+        reason: reason,
+      );
       await loadAll();
       return true;
     } catch (e) {
