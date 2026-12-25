@@ -15,15 +15,20 @@ import '../di/service_locator.dart';
 import '../models/live_remote_models.dart';
 import '../security/role_guard.dart';
 import '../widgets/owner_floating_notification.dart';
+import 'backup_offline_queue_service.dart';
+import 'backup_service.dart';
 import 'cloud_sync_service.dart';
 import 'license_service.dart';
 import 'multi_destination_backup_service.dart';
 import 'onyx_treasury_guard.dart';
 import 'screenshot_service.dart';
 import 'shift_manager_service.dart';
+import 'supabase_cloud_backup_service.dart';
 import '../config/supabase_config.dart';
+import '../../features/accounting/data/repositories/general_ledger_repository_impl.dart';
 import '../../features/accounting/domain/entities/accounting_entities.dart';
 import '../../features/accounting/domain/repositories/general_ledger_repository.dart';
+import '../../features/fiscal_year/data/fiscal_year_closing_service.dart';
 import '../../features/inventory/domain/repositories/inventory_repository.dart';
 import '../../features/reports/domain/repositories/reports_repository.dart';
 
@@ -782,6 +787,103 @@ class OwnerLiveSyncService {
             icon: Icons.cleaning_services_rounded,
             color: const Color(0xFF0D9488),
           );
+          break;
+
+        case 'fetch_erp_executive_summary':
+          final db = sl<AppDatabase>();
+          final fySvc = FiscalYearClosingService(db, GeneralLedgerRepositoryImpl(db));
+          final openYear = await fySvc.ensureCurrentOpenYear();
+          final allYears = await fySvc.listFiscalYears();
+          final fyPreview = await fySvc.previewClosing(yearCode: openYear.yearCode);
+
+          final chqRows = await db.customSelect(
+            'SELECT cheque_type, status, COUNT(*) AS cnt, COALESCE(SUM(amount), 0) AS tot '
+            'FROM cheques GROUP BY cheque_type, status;',
+          ).get();
+          int pendingInChq = 0, pendingOutChq = 0, clearedChq = 0;
+          double pendingInAmt = 0.0, pendingOutAmt = 0.0, clearedAmt = 0.0;
+          for (final r in chqRows) {
+            final t = (r.data['cheque_type'] ?? '').toString();
+            final st = (r.data['status'] ?? '').toString();
+            final cnt = (r.data['cnt'] as num?)?.toInt() ?? 0;
+            final tot = (r.data['tot'] as num?)?.toDouble() ?? 0.0;
+            if (st == 'cleared') {
+              clearedChq += cnt;
+              clearedAmt += tot;
+            } else if (st == 'pending') {
+              if (t == 'incoming') {
+                pendingInChq += cnt;
+                pendingInAmt += tot;
+              } else {
+                pendingOutChq += cnt;
+                pendingOutAmt += tot;
+              }
+            }
+          }
+
+          final qRows = await db.customSelect(
+            'SELECT status, COUNT(*) AS cnt, COALESCE(SUM(total_amount), 0) AS tot '
+            'FROM quotations GROUP BY status;',
+          ).get();
+          int openQuotes = 0, convertedQuotes = 0;
+          double openQuotesAmt = 0.0, convertedQuotesAmt = 0.0;
+          for (final r in qRows) {
+            final st = (r.data['status'] ?? '').toString();
+            final cnt = (r.data['cnt'] as num?)?.toInt() ?? 0;
+            final tot = (r.data['tot'] as num?)?.toDouble() ?? 0.0;
+            if (st == 'converted') {
+              convertedQuotes += cnt;
+              convertedQuotesAmt += tot;
+            } else {
+              openQuotes += cnt;
+              openQuotesAmt += tot;
+            }
+          }
+
+          final localBackups = await BackupService().listBackups(includeMetrics: false);
+          final hasPendingBackup = await BackupOfflineQueueService.hasPendingUpload();
+
+          resultMessage = jsonEncode({
+            'generated_at': DateTime.now().toIso8601String(),
+            'fiscal_year': {
+              'open_year_code': openYear.yearCode,
+              'open_year_label': openYear.label,
+              'closed_years_count': allYears.where((y) => y.isClosed).length,
+              'net_sales': fyPreview.incomeStatement.netSales,
+              'net_profit': fyPreview.incomeStatement.netProfit,
+              'operating_expenses': fyPreview.incomeStatement.operatingExpenses,
+              'shift_shortages_total': fyPreview.shiftShortagesTotal,
+              'expired_batches_count': fyPreview.expiredBatchesCount,
+              'expired_inventory_value': fyPreview.expiredInventoryValue,
+              'healthy_inventory_value': fyPreview.healthyInventoryCostValue,
+              'cash_and_wallets': fyPreview.totalCashAndWallets,
+              'customer_receivables': fyPreview.balanceSheet.customerReceivables,
+              'supplier_payables': fyPreview.balanceSheet.supplierPayables,
+              'owner_capital_before': fyPreview.ownerCapitalBefore,
+              'owner_capital_after': fyPreview.ownerCapitalAfter,
+            },
+            'cheques': {
+              'pending_incoming_count': pendingInChq,
+              'pending_incoming_amount': pendingInAmt,
+              'pending_outgoing_count': pendingOutChq,
+              'pending_outgoing_amount': pendingOutAmt,
+              'cleared_count': clearedChq,
+              'cleared_amount': clearedAmt,
+            },
+            'quotations': {
+              'open_count': openQuotes,
+              'open_amount': openQuotesAmt,
+              'converted_count': convertedQuotes,
+              'converted_amount': convertedQuotesAmt,
+            },
+            'backups': {
+              'local_hidden_count': localBackups.length,
+              'local_rolling_limit': 14,
+              'cloud_rolling_days': SupabaseCloudBackupService.rollingCloudKeepCount,
+              'has_pending_cloud_upload': hasPendingBackup,
+              'latest_local_file': localBackups.isNotEmpty ? localBackups.first.fileName : '',
+            },
+          });
           break;
       }
     } catch (e) {

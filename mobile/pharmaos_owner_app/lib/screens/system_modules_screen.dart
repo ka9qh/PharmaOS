@@ -1,4 +1,5 @@
-// شاشة أقسام النظام المصغر (الشركات 856، الموردين 275، العملاء، الموظفين، الوصفات، الورديات، النسخ، الإعدادات)
+// شاشة أقسام النظام المصغر (الشركات 856، الموردين 275، العملاء، الموظفين، الوصفات، الورديات، النسخ، الإعدادات، والسنوات المالية والشيكات)
+import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart' hide TextDirection;
 import '../models/models.dart';
@@ -37,6 +38,13 @@ class _SystemModulesScreenState extends State<SystemModulesScreen> {
   Widget build(BuildContext context) {
     final s = _stats;
     final items = [
+      (
+        'السنوات المالية والشيكات والعروض',
+        'متابعة ترحيل السنة والعجز والشيكات وعروض الأسعار',
+        Icons.account_balance_outlined,
+        const Color(0xFF4338CA),
+        () => Navigator.push(context, MaterialPageRoute(builder: (_) => _ErpExecutiveSummaryPage(config: widget.config))),
+      ),
       (
         'المساعد الذكي (Gemini AI)',
         'تحليل مبيعاتك والديون والبدائل الدوائية فوراً',
@@ -650,22 +658,73 @@ class _ShiftsWalletsPageState extends State<_ShiftsWalletsPage> {
   CloudShift? _shift;
   List<CloudWallet> _wallets = [];
   bool _loading = true;
+  bool _zeroing = false;
 
   @override
   void initState() {
     super.initState();
-    Future.wait([
+    _loadData();
+  }
+
+  Future<void> _loadData() async {
+    setState(() => _loading = true);
+    final res = await Future.wait([
       OwnerApiService.fetchActiveShift(widget.config),
       OwnerApiService.fetchWallets(widget.config),
-    ]).then((res) {
-      if (mounted) {
-        setState(() {
-          _shift = res[0] as CloudShift?;
-          _wallets = res[1] as List<CloudWallet>;
-          _loading = false;
-        });
-      }
-    });
+    ]);
+    if (mounted) {
+      setState(() {
+        _shift = res[0] as CloudShift?;
+        _wallets = res[1] as List<CloudWallet>;
+        _loading = false;
+      });
+    }
+  }
+
+  Future<void> _confirmAndRemoteZeroDrawer() async {
+    if (_zeroing) return;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => Directionality(
+        textDirection: TextDirection.rtl,
+        child: AlertDialog(
+          title: const Text('تأكيد تصفير الدرج عن بُعد 🔐'),
+          content: Text(
+            'سيتم تصفير درج الصيدلية وتوريد الرصيد الحالي '
+            '(${_fmt.format(_shift?.expectedCashInDrawer ?? 0)} ر.ي) للخزنة الرئيسية '
+            'بصلاحية المدير دون التأثير على الأرباح مع توثيق إلزامي في سجل الرقابة.',
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('إلغاء')),
+            FilledButton(
+              style: FilledButton.styleFrom(backgroundColor: OwnerTheme.dangerRed),
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('تأكيد تصفير الدرج الآن'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+
+    setState(() => _zeroing = true);
+    final res = await OwnerApiService.sendRemoteCommandAndAwaitResult(
+      cfg: widget.config,
+      commandType: 'zero_cash_drawer',
+      payload: {'reason': 'تصفير الدرج وتوريد النقدية للخزنة (بأمر المدير من الهاتف)'},
+    );
+    if (!mounted) return;
+    setState(() => _zeroing = false);
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(res.message),
+        backgroundColor: res.ok ? OwnerTheme.successGreen : OwnerTheme.dangerRed,
+      ),
+    );
+    if (res.ok) {
+      await Future.delayed(const Duration(seconds: 1));
+      if (mounted) await _loadData();
+    }
   }
 
   @override
@@ -675,7 +734,12 @@ class _ShiftsWalletsPageState extends State<_ShiftsWalletsPage> {
       textDirection: TextDirection.rtl,
       child: Scaffold(
         backgroundColor: OwnerTheme.lightBg,
-        appBar: AppBar(title: const Text('الوردية والصندوق والمحافظ')),
+        appBar: AppBar(
+          title: const Text('الوردية والصندوق والمحافظ'),
+          actions: [
+            IconButton(onPressed: _loadData, icon: const Icon(Icons.refresh_rounded)),
+          ],
+        ),
         body: _loading
             ? const Center(child: CircularProgressIndicator())
             : ListView(
@@ -706,6 +770,25 @@ class _ShiftsWalletsPageState extends State<_ShiftsWalletsPage> {
                                 'الرصيد المتوقع بالدرج',
                                 '${_fmt.format(s.expectedCashInDrawer)} ر.ي',
                                 bold: true,
+                              ),
+                              const SizedBox(height: 12),
+                              SizedBox(
+                                width: double.infinity,
+                                child: OutlinedButton.icon(
+                                  style: OutlinedButton.styleFrom(
+                                    foregroundColor: OwnerTheme.dangerRed,
+                                    side: const BorderSide(color: OwnerTheme.dangerRed),
+                                  ),
+                                  onPressed: _zeroing ? null : _confirmAndRemoteZeroDrawer,
+                                  icon: _zeroing
+                                      ? const SizedBox(
+                                          width: 15,
+                                          height: 15,
+                                          child: CircularProgressIndicator(strokeWidth: 2),
+                                        )
+                                      : const Icon(Icons.cleaning_services_rounded, size: 18),
+                                  label: Text(_zeroing ? 'جاري تصفير الدرج...' : 'تصفير الدرج عن بُعد (توريد للخزنة) 🔐'),
+                                ),
                               ),
                             ],
                           ),
@@ -933,6 +1016,210 @@ class _BranchesDevicesTablePageState extends State<_BranchesDevicesTablePage> {
                   ),
                 ],
               ),
+      ),
+    );
+  }
+}
+
+/// شاشة ملخص ERP التنفيذي الحي من جهاز الصيدلية (السنة المالية، العجز، الشيكات، عروض الأسعار، وسياسة النسخ)
+class _ErpExecutiveSummaryPage extends StatefulWidget {
+  final OwnerConfig config;
+  const _ErpExecutiveSummaryPage({required this.config});
+
+  @override
+  State<_ErpExecutiveSummaryPage> createState() => _ErpExecutiveSummaryPageState();
+}
+
+class _ErpExecutiveSummaryPageState extends State<_ErpExecutiveSummaryPage> {
+  final _fmt = NumberFormat('#,##0.##', 'en');
+  bool _loading = true;
+  String? _error;
+  Map<String, dynamic>? _summary;
+
+  @override
+  void initState() {
+    super.initState();
+    _fetchLiveSummary();
+  }
+
+  Future<void> _fetchLiveSummary() async {
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
+    final res = await OwnerApiService.sendRemoteCommandAndAwaitResult(
+      cfg: widget.config,
+      commandType: 'fetch_erp_executive_summary',
+      payload: {'requested_at': DateTime.now().toIso8601String()},
+      timeout: const Duration(seconds: 15),
+    );
+    if (!mounted) return;
+    if (!res.ok) {
+      setState(() {
+        _error = res.message;
+        _loading = false;
+      });
+      return;
+    }
+    try {
+      final decoded = jsonDecode(res.message);
+      if (decoded is Map<String, dynamic>) {
+        setState(() {
+          _summary = decoded;
+          _loading = false;
+        });
+      } else {
+        setState(() {
+          _error = res.message;
+          _loading = false;
+        });
+      }
+    } catch (_) {
+      setState(() {
+        _error = res.message;
+        _loading = false;
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final fy = (_summary?['fiscal_year'] as Map?)?.cast<String, dynamic>() ?? {};
+    final chq = (_summary?['cheques'] as Map?)?.cast<String, dynamic>() ?? {};
+    final qt = (_summary?['quotations'] as Map?)?.cast<String, dynamic>() ?? {};
+    final bak = (_summary?['backups'] as Map?)?.cast<String, dynamic>() ?? {};
+
+    double d(Map<String, dynamic> m, String k) => (m[k] as num?)?.toDouble() ?? 0.0;
+    int i(Map<String, dynamic> m, String k) => (m[k] as num?)?.toInt() ?? 0;
+
+    return Directionality(
+      textDirection: TextDirection.rtl,
+      child: Scaffold(
+        backgroundColor: OwnerTheme.lightBg,
+        appBar: AppBar(
+          title: const Text('السنة المالية والشيكات والعروض'),
+          actions: [
+            IconButton(onPressed: _fetchLiveSummary, icon: const Icon(Icons.refresh_rounded)),
+          ],
+        ),
+        body: _loading
+            ? const Center(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    CircularProgressIndicator(),
+                    SizedBox(height: 12),
+                    Text('جاري جلب الملخص المالي الحي من جهاز الصيدلية...'),
+                  ],
+                ),
+              )
+            : _error != null
+                ? Center(
+                    child: Padding(
+                      padding: const EdgeInsets.all(20),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const Icon(Icons.cloud_off_rounded, size: 46, color: OwnerTheme.accentAmber),
+                          const SizedBox(height: 10),
+                          Text(_error!, textAlign: TextAlign.center),
+                          const SizedBox(height: 12),
+                          ElevatedButton.icon(
+                            onPressed: _fetchLiveSummary,
+                            icon: const Icon(Icons.refresh_rounded),
+                            label: const Text('إعادة المحاولة'),
+                          ),
+                        ],
+                      ),
+                    ),
+                  )
+                : ListView(
+                    padding: const EdgeInsets.all(14),
+                    children: [
+                      _card(
+                        title: 'السنة المالية المفتوحة (${fy['open_year_label'] ?? fy['open_year_code'] ?? '-'})',
+                        icon: Icons.event_repeat_rounded,
+                        rows: [
+                          ('السنوات المقفلة بالأرشيف', '${i(fy, 'closed_years_count')} سنة'),
+                          ('صافي مبيعات السنة', '${_fmt.format(d(fy, 'net_sales'))} ر.ي'),
+                          ('المصروفات التشغيلية', '${_fmt.format(d(fy, 'operating_expenses'))} ر.ي'),
+                          ('عجز وفروقات الورديات', '${_fmt.format(d(fy, 'shift_shortages_total'))} ر.ي'),
+                          ('المخزون المنتهي الصلاحية', '${_fmt.format(d(fy, 'expired_inventory_value'))} ر.ي (${i(fy, 'expired_batches_count')} دفعة)'),
+                          ('المخزون الصالح المرحّل', '${_fmt.format(d(fy, 'healthy_inventory_value'))} ر.ي'),
+                          ('السيولة (الدرج + المحافظ)', '${_fmt.format(d(fy, 'cash_and_wallets'))} ر.ي'),
+                          ('صافي ربح السنة القابل للترحيل', '${_fmt.format(d(fy, 'net_profit'))} ر.ي'),
+                          ('ضمار المحل قبل ← بعد الترحيل', '${_fmt.format(d(fy, 'owner_capital_before'))} ← ${_fmt.format(d(fy, 'owner_capital_after'))} ر.ي'),
+                        ],
+                      ),
+                      const SizedBox(height: 12),
+                      _card(
+                        title: 'الشيكات (الواردة والصادرة والمحصّلة)',
+                        icon: Icons.receipt_long_rounded,
+                        rows: [
+                          ('شيكات واردة معلقة (${i(chq, 'pending_incoming_count')})', '${_fmt.format(d(chq, 'pending_incoming_amount'))} ر.ي'),
+                          ('شيكات صادرة معلقة (${i(chq, 'pending_outgoing_count')})', '${_fmt.format(d(chq, 'pending_outgoing_amount'))} ر.ي'),
+                          ('شيكات محصّلة/مصروفة (${i(chq, 'cleared_count')})', '${_fmt.format(d(chq, 'cleared_amount'))} ر.ي'),
+                        ],
+                      ),
+                      const SizedBox(height: 12),
+                      _card(
+                        title: 'عروض الأسعار والتحويل للمبيعات',
+                        icon: Icons.request_quote_rounded,
+                        rows: [
+                          ('عروض أسعار مفتوحة (${i(qt, 'open_count')})', '${_fmt.format(d(qt, 'open_amount'))} ر.ي'),
+                          ('عروض محوّلة لفواتير POS (${i(qt, 'converted_count')})', '${_fmt.format(d(qt, 'converted_amount'))} ر.ي'),
+                        ],
+                      ),
+                      const SizedBox(height: 12),
+                      _card(
+                        title: 'حالة النسخ الاحتياطي المخفي والسحابي',
+                        icon: Icons.shield_outlined,
+                        rows: [
+                          ('النسخ المحلية المخفية (AppData)', '${i(bak, 'local_hidden_count')} / ${i(bak, 'local_rolling_limit')} يوم'),
+                          ('الاحتفاظ السحابي (Supabase)', 'آخر ${i(bak, 'cloud_rolling_days')} أيام دوّارة'),
+                          ('حالة المزامنة السحابية', bak['has_pending_cloud_upload'] == true ? 'بانتظار الإنترنت لاستكمال الرفع ⏳' : 'مكتملة ومتزامنة ✅'),
+                          ('آخر ملف محلي محفوظ', (bak['latest_local_file'] ?? '-').toString()),
+                        ],
+                      ),
+                    ],
+                  ),
+      ),
+    );
+  }
+
+  Widget _card({
+    required String title,
+    required IconData icon,
+    required List<(String, String)> rows,
+  }) {
+    return Container(
+      padding: const EdgeInsets.all(14),
+      decoration: OwnerTheme.cardDecoration(),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(icon, color: OwnerTheme.primaryTeal, size: 20),
+              const SizedBox(width: 8),
+              Expanded(child: Text(title, style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 14))),
+            ],
+          ),
+          const Divider(height: 16),
+          ...rows.map(
+            (r) => Padding(
+              padding: const EdgeInsets.symmetric(vertical: 4),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Expanded(child: Text(r.$1, style: const TextStyle(fontSize: 12.5, color: OwnerTheme.textSecondary))),
+                  const SizedBox(width: 8),
+                  Text(r.$2, style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700)),
+                ],
+              ),
+            ),
+          ),
+        ],
       ),
     );
   }

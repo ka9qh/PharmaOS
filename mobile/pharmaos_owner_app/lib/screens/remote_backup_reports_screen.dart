@@ -67,6 +67,36 @@ class _RemoteBackupReportsScreenState extends State<RemoteBackupReportsScreen> {
         appBar: AppBar(
           title: const Text('النسخ الاحتياطي السحابي'),
           actions: [
+            ValueListenableBuilder<bool>(
+              valueListenable: OwnerApiService.isCloudOnline,
+              builder: (_, online, __) => Container(
+                margin: const EdgeInsets.symmetric(vertical: 10, horizontal: 4),
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                decoration: BoxDecoration(
+                  color: online ? const Color(0xFFECFDF5) : const Color(0xFFFFF7ED),
+                  borderRadius: BorderRadius.circular(14),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      online ? Icons.wifi_rounded : Icons.wifi_off_rounded,
+                      size: 14,
+                      color: online ? OwnerTheme.successGreen : OwnerTheme.accentAmber,
+                    ),
+                    const SizedBox(width: 4),
+                    Text(
+                      online ? 'متصل' : 'أوفلاين',
+                      style: TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w700,
+                        color: online ? OwnerTheme.successGreen : OwnerTheme.accentAmber,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
             IconButton(onPressed: _load, icon: const Icon(Icons.refresh_rounded)),
           ],
         ),
@@ -87,7 +117,7 @@ class _RemoteBackupReportsScreenState extends State<RemoteBackupReportsScreen> {
                     ),
                     const SizedBox(height: 6),
                     const Text(
-                      'يرسل هذا الزر أمراً مباشراً لنظام الكمبيوتر لإنشاء نسخة خفيفة مضغوطة ورفعها فوراً إلى تليجرام والسحابة.',
+                      'سياسة الأمان المفعّلة: آخر 14 نسخة محلية مضغوطة في مسار مخفي باللابتوب + آخر 3 أيام دوّارة على Supabase + تسليم إلزامي لبوت تليجرام عند إغلاق اليومية.',
                       style: TextStyle(fontSize: 12, color: OwnerTheme.textSecondary),
                     ),
                     const SizedBox(height: 12),

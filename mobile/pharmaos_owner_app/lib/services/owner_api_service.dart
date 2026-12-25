@@ -872,6 +872,92 @@ class OwnerApiService {
     }
   }
 
+  /// إرسال أمر عن بُعد إلى جهاز الصيدلية وانتظار رد التنفيذ الفعلي (لتصفير الدرج أو جلب ملخص ERP التنفيذي)
+  static Future<({bool ok, String message})> sendRemoteCommandAndAwaitResult({
+    required OwnerConfig cfg,
+    required String commandType,
+    required Map<String, dynamic> payload,
+    Duration timeout = const Duration(seconds: 16),
+  }) async {
+    try {
+      final hdrs = {
+        ..._headers(cfg),
+        'Prefer': 'return=representation',
+      };
+      final res = await http
+          .post(
+            Uri.parse('${_baseUrl(cfg)}/rest/v1/remote_commands'),
+            headers: hdrs,
+            body: jsonEncode({
+              'pharmacy_id': cfg.pharmacyId,
+              'branch_id': effectiveBranchId(cfg),
+              if (activeScope.value.deviceId != null)
+                'device_id': activeScope.value.deviceId,
+              'type': commandType,
+              'command_type': commandType,
+              'payload': payload,
+              'command_payload': payload,
+              'status': 'pending',
+            }),
+          )
+          .timeout(SupabaseConfig.requestTimeout);
+
+      if (res.statusCode < 200 || res.statusCode >= 300) {
+        return (ok: false, message: 'تعذر إرسال الأمر للسحابة (HTTP ${res.statusCode})');
+      }
+
+      String? cmdId;
+      try {
+        final decoded = jsonDecode(res.body);
+        if (decoded is List && decoded.isNotEmpty && decoded.first is Map) {
+          cmdId = (decoded.first as Map)['id']?.toString();
+        } else if (decoded is Map) {
+          cmdId = decoded['id']?.toString();
+        }
+      } catch (_) {}
+
+      if (cmdId == null || cmdId.isEmpty) {
+        return (ok: true, message: 'تم إرسال الأمر إلى جهاز الصيدلية بنجاح');
+      }
+
+      final deadline = DateTime.now().add(timeout);
+      while (DateTime.now().isBefore(deadline)) {
+        await Future.delayed(const Duration(milliseconds: 1100));
+        try {
+          final checkRes = await http
+              .get(
+                Uri.parse(
+                  '${_baseUrl(cfg)}/rest/v1/remote_commands?id=eq.$cmdId&select=status,result_message,error_message&limit=1',
+                ),
+                headers: _headers(cfg),
+              )
+              .timeout(const Duration(seconds: 6));
+          if (checkRes.statusCode == 200) {
+            final rows = jsonDecode(checkRes.body);
+            if (rows is List && rows.isNotEmpty && rows.first is Map) {
+              final row = rows.first as Map;
+              final st = (row['status'] ?? '').toString().toLowerCase();
+              if (st == 'executed' || st == 'completed') {
+                final msg = (row['result_message'] ?? 'تم التنفيذ بنجاح').toString();
+                return (ok: true, message: msg);
+              }
+              if (st == 'failed') {
+                final err = (row['error_message'] ?? row['result_message'] ?? 'فشل التنفيذ').toString();
+                return (ok: false, message: err);
+              }
+            }
+          }
+        } catch (_) {}
+      }
+      return (
+        ok: false,
+        message: 'تم إرسال الأمر لكن جهاز الصيدلية غير متصل حالياً — سيُنفّذ تلقائياً فور اتصال النظام.',
+      );
+    } catch (e) {
+      return (ok: false, message: 'خطأ في الاتصال: $e');
+    }
+  }
+
   static Future<bool> updateMedicinePrice({
     required OwnerConfig cfg,
     required int localMedicineId,

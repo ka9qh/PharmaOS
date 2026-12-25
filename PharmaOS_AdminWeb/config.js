@@ -1,13 +1,38 @@
-// This file is served to browsers.  A service-role key must never be placed
-// here: it bypasses every Row Level Security policy.  The host injects only
-// the publishable key at deploy time; privileged operations belong in an
-// authenticated Edge Function.
-const config = window.PHARMAOS_CONFIG ?? {};
-const SUPABASE_URL = config.supabaseUrl;
-const SUPABASE_PUBLISHABLE_KEY = config.supabasePublishableKey;
+// إعداد اتصال لوحة تحكم الويب PharmaOS_AdminWeb (آمن 100% — بدون أي service_role key في المتصفح)
+// يقرأ الإعداد من window.PHARMAOS_CONFIG المحقون من الاستضافة، أو من localStorage عند التشغيل المحلي.
+(function initPharmaOSConfig() {
+  const STORAGE_URL_KEY = 'pharmaos_adminweb_supabase_url';
+  const STORAGE_ANON_KEY = 'pharmaos_adminweb_supabase_anon_key';
 
-if (!SUPABASE_URL || !SUPABASE_PUBLISHABLE_KEY) {
-  throw new Error('Missing PHARMAOS_CONFIG. Configure Supabase URL and publishable key in the hosting environment.');
-}
+  function resolveConfig() {
+    const envCfg = window.PHARMAOS_CONFIG || {};
+    const url = (envCfg.supabaseUrl || localStorage.getItem(STORAGE_URL_KEY) || '').trim();
+    const key = (envCfg.supabasePublishableKey || localStorage.getItem(STORAGE_ANON_KEY) || '').trim();
+    return { url, key };
+  }
 
-window.supabaseClient = supabase.createClient(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY);
+  window.PharmaOSAdminConfig = {
+    get: resolveConfig,
+    save(url, key) {
+      localStorage.setItem(STORAGE_URL_KEY, (url || '').trim());
+      localStorage.setItem(STORAGE_ANON_KEY, (key || '').trim());
+      return this.connect();
+    },
+    clear() {
+      localStorage.removeItem(STORAGE_URL_KEY);
+      localStorage.removeItem(STORAGE_ANON_KEY);
+      window.supabaseClient = null;
+    },
+    connect() {
+      const { url, key } = resolveConfig();
+      if (!url || !key || typeof window.supabase === 'undefined') {
+        window.supabaseClient = null;
+        return null;
+      }
+      window.supabaseClient = window.supabase.createClient(url, key);
+      return window.supabaseClient;
+    },
+  };
+
+  window.PharmaOSAdminConfig.connect();
+})();
