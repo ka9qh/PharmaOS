@@ -20,6 +20,7 @@ import 'core/services/owner_live_sync_service.dart';
 import 'core/widgets/owner_floating_notification.dart';
 import 'core/services/license_service.dart';
 import 'core/services/backup_offline_queue_service.dart';
+import 'core/services/connectivity_monitor_service.dart';
 import 'core/services/supabase_cloud_backup_service.dart';
 import 'core/services/rabie_auto_recovery_service.dart';
 import 'features/closing/presentation/widgets/pre_exit_shift_closing_dialog.dart';
@@ -94,12 +95,18 @@ Future<void> main() async {
       if (await LicenseService.isLicenseValid()) {
         OwnerLiveSyncService.start();
         await SupabaseCloudBackupService.ensureWindowsBackgroundUploaderInstalled();
-        await BackupOfflineQueueService.syncOfflineQueue();
         CloudSyncService().initDesktopLiveSync();
-        // فحص دوري خفيف كل 3 دقائق لرفع أي نسخة أوفلاين معلّقة فور عودة الإنترنت أثناء التشغيل
-        Timer.periodic(const Duration(minutes: 3), (_) {
-          BackupOfflineQueueService.syncOfflineQueue();
-        });
+        // بدء مراقبة الإنترنت الخفيفة + استكمال رفع أحدث نسخة احتياطية معلّقة فقط فور توفر/عودة الإنترنت
+        ConnectivityMonitorService.start(
+          onReconnectSync: () async {
+            await BackupOfflineQueueService.syncOfflineQueue();
+          },
+        );
+      } else {
+        // تشغيل مؤشر حالة الإنترنت الخفيف حتى قبل التفعيل
+        ConnectivityMonitorService.start(
+          onReconnectSync: () async {},
+        );
       }
     } catch (e) {
       debugPrint('Background initialization warning: $e');

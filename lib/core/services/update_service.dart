@@ -2,6 +2,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'package:archive/archive.dart';
 import 'package:crypto/crypto.dart';
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
@@ -10,6 +11,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../config/supabase_config.dart';
 import '../models/app_update_info.dart';
+import 'app_storage_paths.dart';
 import 'cloud_sync_service.dart';
 import 'compact_backup_builder.dart';
 import 'multi_destination_backup_service.dart';
@@ -305,28 +307,97 @@ Remove-Item -LiteralPath \$MyInvocation.MyCommand.Path -Force -ErrorAction Silen
     }
   }
 
-  /// تنزيل حزمة التحديث مع استئناف تلقائي (HTTP Range Resume) عند تذبذب/ضعف الإنترنت
+  /// التحقق من وجود تنزيل جزئي سابق محفوظ لهذا الإصدار (لاستئناف التنزيل من حيث توقف حتى بعد إغلاق النافذة/الجهاز)
+  static Future<int> getExistingPartialBytes(AppUpdateInfo update, {Directory? updatesDirOverride}) async {
+    try {
+      final updateDir = updatesDirOverride ?? await AppStoragePaths.getPendingUpdatesDir();
+      final partFile = File(p.join(updateDir.path, 'pharmaos_update_${update.version}.zip.part'));
+      if (await partFile.exists()) {
+        return await partFile.length();
+      }
+      final doneZip = File(p.join(updateDir.path, 'pharmaos_update_${update.version}.zip'));
+      if (await doneZip.exists()) {
+        return await doneZip.length();
+      }
+    } catch (_) {}
+    return 0;
+  }
+
+  /// التحقق الفعلي من سلامة ملف ZIP واحتوائه على pharmaos.exe قبل إغلاق النظام للتثبيت
+  static Future<bool> verifyUpdateZipPackage(File zipFile) async {
+    try {
+      if (!await zipFile.exists() || await zipFile.length() < 64) {
+        return false;
+      }
+      final bytes = await zipFile.readAsBytes();
+      if (bytes.length < 4 || bytes[0] != 0x50 || bytes[1] != 0x4B) {
+        return false;
+      }
+      final archive = ZipDecoder().decodeBytes(bytes, verify: true);
+      if (archive.isEmpty) return false;
+      final hasExe = archive.any((f) => f.isFile && f.name.toLowerCase().endsWith('pharmaos.exe'));
+      return hasExe;
+    } catch (e) {
+      debugPrint('❌ verifyUpdateZipPackage failed: $e');
+      return false;
+    }
+  }
+
+  /// تنزيل حزمة التحديث مع حفظ تقدّم دائم في AppData واستئناف فوري (HTTP Range Resume) من حيث توقف
   static Future<File?> downloadUpdatePackage(
     AppUpdateInfo update, {
     Function(double progress, int downloadedBytes, int totalBytes)? onProgress,
     Function(String stage)? onStage,
+    Directory? updatesDirOverride,
+    bool skipSafetyBackup = false,
   }) async {
     try {
       // 1. أخذ نسخة احتياطية شاملة للأمان التام قبل لمس أي ملف
-      await createSafetyBackupBeforeUpdate(onStage: onStage);
+      if (!skipSafetyBackup) {
+        await createSafetyBackupBeforeUpdate(onStage: onStage);
+      }
 
-      onStage?.call('جاري الاتصال بسيرفر التحديثات وتنزيل الحزمة...');
-
-      final tempDir = await getTemporaryDirectory();
-      final updateDir = Directory(p.join(tempDir.path, 'pharmaos_update'));
+      // مجلد ثابت داخل AppData (لا يُحذف عند إعادة التشغيل، ليحفظ التقدم ويستكمل من حيث توقف!)
+      final updateDir = updatesDirOverride ?? await AppStoragePaths.getPendingUpdatesDir();
       if (!await updateDir.exists()) {
         await updateDir.create(recursive: true);
+      }
+
+      // تنظيف أي ملفات إصدارات أقدم مختلفة عن الإصدار الحالي المطلوب
+      await for (final entity in updateDir.list()) {
+        if (entity is File && !p.basename(entity.path).contains(update.version)) {
+          try {
+            await entity.delete();
+          } catch (_) {}
+        }
       }
 
       final partFile = File(p.join(updateDir.path, 'pharmaos_update_${update.version}.zip.part'));
       final zipFile = File(p.join(updateDir.path, 'pharmaos_update_${update.version}.zip'));
 
+      // إذا كان الملف قد اكتمل تنزيله مسبقاً وسليماً 100% -> لا نعيد التنزيل أبداً!
+      if (await zipFile.exists() && await verifyUpdateZipPackage(zipFile)) {
+        final len = await zipFile.length();
+        onStage?.call('حزمة التحديث جاهزة ومُتحقق منها بالفعل (100%) — جاري التثبيت...');
+        onProgress?.call(1.0, len, len);
+        return zipFile;
+      } else if (await zipFile.exists()) {
+        try {
+          await zipFile.delete();
+        } catch (_) {}
+      }
+
       int expectedTotal = update.packageSizeBytes;
+      final initialExisting = await partFile.exists() ? await partFile.length() : 0;
+      if (initialExisting > 0) {
+        final pctStr = expectedTotal > 0
+            ? ' (${((initialExisting / expectedTotal) * 100).clamp(0, 99).toStringAsFixed(0)}%)'
+            : '';
+        onStage?.call('جاري استئناف تنزيل التحديث من حيث توقف$pctStr...');
+      } else {
+        onStage?.call('جاري الاتصال بسيرفر التحديثات وتنزيل الحزمة...');
+      }
+
       const maxAttempts = 15;
 
       for (int attempt = 1; attempt <= maxAttempts; attempt++) {
@@ -416,7 +487,7 @@ Remove-Item -LiteralPath \$MyInvocation.MyCommand.Path -Force -ErrorAction Silen
           final pct = expectedTotal > 0
               ? ((currentLen / expectedTotal) * 100).clamp(0, 100).toStringAsFixed(0)
               : '0';
-          onStage?.call('تذبذب الإنترنت — جاري استكمال التنزيل تلقائياً من $pct%...');
+          onStage?.call('تذبذب الإنترنت — تم حفظ التقدم عند $pct% وجاري الاستكمال تلقائياً...');
           await Future.delayed(const Duration(seconds: 2));
         } finally {
           client.close(force: true);
@@ -438,6 +509,14 @@ Remove-Item -LiteralPath \$MyInvocation.MyCommand.Path -Force -ErrorAction Silen
         }
       }
 
+      // التحقق الفعلي من سلامة الأرشيف ووجود pharmaos.exe قبل إغلاق النظام
+      onStage?.call('جاري فحص سلامة ملفات التحديث قبل التثبيت...');
+      if (!await verifyUpdateZipPackage(partFile)) {
+        debugPrint('❌ Downloaded update package is invalid or missing pharmaos.exe');
+        await partFile.delete();
+        return null;
+      }
+
       if (await zipFile.exists()) await zipFile.delete();
       await partFile.rename(zipFile.path);
       return zipFile;
@@ -457,7 +536,11 @@ Remove-Item -LiteralPath \$MyInvocation.MyCommand.Path -Force -ErrorAction Silen
 
   static String _psSingleQuote(String value) => value.replaceAll("'", "''");
 
-  /// بناء محتوى سكريبت PowerShell الآمن (يدعم المسارات العربية بدون تعليق find/tasklist نهائياً)
+  /// بناء سكريبت PowerShell الاحترافي للتحديث:
+  /// - يستخدم robocopy لاستبدال كل الملفات والمجلدات المتداخلة (بما فيها data\flutter_assets و data\app.so و DLLs)
+  ///   بدقة 100% دون خطأ PowerShell 5.1 Copy-Item (data\data) ومع إعادة محاولة فورية للملفات المقفلة
+  /// - يحفظ قاعدة البيانات pharmaos_secure.db ومجلدات النسخ بالكامل
+  /// - يعيد فتح pharmaos.exe تلقائياً ومؤكداً بعد التحديث مع بديل explorer/cmd start
   static String buildPowerShellUpdaterScript({
     required int targetPid,
     required String exePath,
@@ -486,6 +569,7 @@ Remove-Item -LiteralPath \$MyInvocation.MyCommand.Path -Force -ErrorAction Silen
 \$stage     = '$qStage'
 \$rollback  = '$qRoll'
 \$logPath   = '$qLog'
+\$updateApplied = \$false
 
 function Write-Log([string]\$msg) {
   \$line = "[\$(Get-Date -Format 'HH:mm:ss')] \$msg"
@@ -493,11 +577,28 @@ function Write-Log([string]\$msg) {
   Add-Content -Path \$logPath -Value \$line -Encoding UTF8 -ErrorAction SilentlyContinue
 }
 
-Write-Log '=== PharmaOS Auto Updater Started ==='
-Write-Log "Waiting for PharmaOS (PID=\$targetPid) to exit..."
+function Sync-DirectoryFiles([string]\$src, [string]\$dst) {
+  # robocopy يضمن استبدال كل المجلدات المتداخلة مثل data\\app.so و data\\flutter_assets بدون إنشاء data\\data!
+  \$rcArgs = @(
+    \$src, \$dst,
+    '/E', '/IS', '/IT',
+    '/XF', '*.db', '*.db-wal', '*.db-shm', '*.sqlite', '*.pharmaos_backup',
+    '/XD', 'backups', 'backups_local', 'build_backups', 'pending_updates',
+    '/R:6', '/W:1', '/NFL', '/NDL', '/NJH', '/NJS', '/NP'
+  )
+  & robocopy.exe @rcArgs | Out-Null
+  \$rc = \$LASTEXITCODE
+  Write-Log "robocopy exit code: \$rc"
+  if (\$rc -ge 8) {
+    throw "robocopy failed with exit code \$rc"
+  }
+}
 
-# 1. انتظار إغلاق البرنامج بحد أقصى 8 ثوانٍ ثم إغلاقه إجبارياً (يمنع التعليق اللانهائي تماماً!)
-for (\$i = 0; \$i -lt 16; \$i++) {
+Write-Log '=== PharmaOS Auto Updater Started ==='
+Write-Log "AppDir=\$appDir | Exe=\$exePath | PID=\$targetPid"
+
+# 1. انتظار إغلاق البرنامج بحد أقصى 10 ثوانٍ ثم إغلاقه إجبارياً لتحرير أقفال DLLs
+for (\$i = 0; \$i -lt 20; \$i++) {
   \$p = Get-Process -Id \$targetPid -ErrorAction SilentlyContinue
   if (-not \$p) { break }
   Start-Sleep -Milliseconds 500
@@ -506,15 +607,14 @@ for (\$i = 0; \$i -lt 16; \$i++) {
 if (\$stillRunning) {
   Write-Log 'Force stopping remaining PharmaOS process...'
   Stop-Process -Id \$targetPid -Force -ErrorAction SilentlyContinue
-  Start-Sleep -Milliseconds 1000
+  Start-Sleep -Milliseconds 1200
 }
-# التأكد من عدم وجود نسخة أخرى من نفس المجلد تقفل الملفات
 Get-Process -Name 'pharmaos' -ErrorAction SilentlyContinue | Where-Object {
-  try { \$_.Path -eq \$exePath } catch { \$false }
+  try { \$_.Path -eq \$exePath } catch { \$true }
 } | ForEach-Object {
   Stop-Process -Id \$_.Id -Force -ErrorAction SilentlyContinue
 }
-Start-Sleep -Milliseconds 800
+Start-Sleep -Milliseconds 1000
 
 try {
   if (Test-Path -LiteralPath \$stage) { Remove-Item -LiteralPath \$stage -Recurse -Force -ErrorAction SilentlyContinue }
@@ -522,15 +622,11 @@ try {
   New-Item -ItemType Directory -Path \$stage -Force | Out-Null
   New-Item -ItemType Directory -Path \$rollback -Force | Out-Null
 
-  # 2. حفظ نسخة سريعة للملفات التنفيذية فقط للرجوع عند الخطأ (بدون لمس قاعدة البيانات pharmaos_secure.db)
-  Write-Log 'Creating fast binary rollback point...'
-  Get-ChildItem -LiteralPath \$appDir -Force -ErrorAction SilentlyContinue | Where-Object {
-    \$_.Name -notlike '*.db*' -and \$_.Name -ne 'backups_local' -and \$_.Name -ne 'build_backups'
-  } | ForEach-Object {
-    Copy-Item -LiteralPath \$_.FullName -Destination \$rollback -Recurse -Force -ErrorAction SilentlyContinue
-  }
+  # 2. حفظ نسخة رجوع سريعة للملفات التنفيذية عبر robocopy (دون لمس قاعدة البيانات)
+  Write-Log 'Creating binary rollback snapshot...'
+  Sync-DirectoryFiles \$appDir \$rollback
 
-  # 3. فك ضغط حزمة التحديث بأمان (يدعم Expand-Archive و .NET ZipFile للأجهزة القديمة)
+  # 3. فك ضغط حزمة التحديث بأمان
   Write-Log "Extracting update archive: \$zipPath"
   try {
     Add-Type -AssemblyName System.IO.Compression.FileSystem -ErrorAction Stop
@@ -542,34 +638,53 @@ try {
   \$sourceDir = \$stage
   \$exeCheck = Get-ChildItem -LiteralPath \$stage -Filter 'pharmaos.exe' -Recurse -File | Select-Object -First 1
   if (\$exeCheck) { \$sourceDir = \$exeCheck.DirectoryName }
+  Write-Log "Resolved extracted sourceDir: \$sourceDir"
 
-  # 4. نسخ ملفات التحديث الجديدة مع الحفاظ التام على قاعدة بيانات العميل
-  Write-Log "Copying updated files into: \$appDir"
-  Get-ChildItem -LiteralPath \$sourceDir -Force | Where-Object {
-    \$_.Name -notlike '*.db*'
-  } | ForEach-Object {
-    Copy-Item -LiteralPath \$_.FullName -Destination \$appDir -Recurse -Force
-  }
-
+  # 4. استبدال جميع ملفات النظام (بما فيها data\\app.so و flutter_assets و DLLs) مع حماية قاعدة البيانات 100%
+  Write-Log "Applying updated files into: \$appDir"
+  Sync-DirectoryFiles \$sourceDir \$appDir
+  \$updateApplied = \$true
   Write-Log 'Update applied successfully!'
 } catch {
   Write-Log "ERROR during update: \$(\$_.Exception.Message)"
   Write-Log 'Restoring previous binaries from rollback...'
   if (Test-Path -LiteralPath \$rollback) {
-    Get-ChildItem -LiteralPath \$rollback -Force -ErrorAction SilentlyContinue | ForEach-Object {
-      Copy-Item -LiteralPath \$_.FullName -Destination \$appDir -Recurse -Force -ErrorAction SilentlyContinue
-    }
+    try { Sync-DirectoryFiles \$rollback \$appDir } catch { Write-Log "Rollback note: \$(\$_.Exception.Message)" }
   }
 } finally {
   if (Test-Path -LiteralPath \$stage) { Remove-Item -LiteralPath \$stage -Recurse -Force -ErrorAction SilentlyContinue }
-  if (Test-Path -LiteralPath \$zipPath) { Remove-Item -LiteralPath \$zipPath -Force -ErrorAction SilentlyContinue }
+  # لا نحذف حزمة الـ ZIP إلا إذا تم التثبيت بنجاح 100% حتى لا يضطر المستخدم لإعادة التنزيل!
+  if (\$updateApplied -and (Test-Path -LiteralPath \$zipPath)) {
+    Remove-Item -LiteralPath \$zipPath -Force -ErrorAction SilentlyContinue
+  }
+  if (Test-Path -LiteralPath \$rollback) { Remove-Item -LiteralPath \$rollback -Recurse -Force -ErrorAction SilentlyContinue }
 }
 
+# 5. إعادة تشغيل pharmaos.exe بشكل مؤكد ومضمون (مع التحقق من التشغيل وبديل explorer/cmd)
 if (Test-Path -LiteralPath \$exePath) {
-  Write-Log 'Relaunching PharmaOS...'
-  Start-Process -FilePath \$exePath -WorkingDirectory \$appDir
+  Write-Log "Relaunching PharmaOS from: \$exePath"
+  \$launched = \$false
+  try {
+    \$proc = Start-Process -FilePath \$exePath -WorkingDirectory \$appDir -PassThru
+    Start-Sleep -Milliseconds 1200
+    if (\$proc -and (Get-Process -Id \$proc.Id -ErrorAction SilentlyContinue)) {
+      \$launched = \$true
+      Write-Log "PharmaOS relaunched successfully (PID=\$(\$proc.Id))"
+    }
+  } catch {
+    Write-Log "Start-Process note: \$(\$_.Exception.Message)"
+  }
+  if (-not \$launched) {
+    Write-Log 'Fallback relaunch via cmd start...'
+    try {
+      Start-Process -FilePath 'cmd.exe' -ArgumentList @('/c', 'start', '""', '/D', "\$appDir", "\$exePath") -WindowStyle Hidden
+      Start-Sleep -Milliseconds 1200
+    } catch {
+      Write-Log "Fallback cmd start note: \$(\$_.Exception.Message)"
+    }
+  }
 } else {
-  Write-Log 'WARNING: pharmaos.exe not found after update!'
+  Write-Log 'CRITICAL: pharmaos.exe not found after update!'
 }
 
 Start-Sleep -Milliseconds 600
@@ -577,11 +692,16 @@ Remove-Item -LiteralPath \$MyInvocation.MyCommand.Path -Force -ErrorAction Silen
 ''';
   }
 
-  /// إغلاق النظام وتثبيت التحديث تلقائياً عبر PowerShell UTF-8 BOM (بدون تعليق cmd/find نهائياً)
+  /// إغلاق النظام وتثبيت التحديث تلقائياً عبر مشغّل VBS منفصل تماماً عن عملية التطبيق (يمنع قتل المحدّث عند exit(0)!)
   static Future<bool> applyUpdateAndRestart(File zipFile) async {
     try {
       if (isRunningInsideArchiveTemp()) {
         debugPrint('⚠️ Cannot self-update while running inside WinRAR/7-Zip temp folder.');
+        return false;
+      }
+
+      if (!await verifyUpdateZipPackage(zipFile)) {
+        debugPrint('❌ Refusing to apply invalid update archive.');
         return false;
       }
 
@@ -592,6 +712,7 @@ Remove-Item -LiteralPath \$MyInvocation.MyCommand.Path -Force -ErrorAction Silen
       final rollbackDir = p.join(tempDir.path, 'pharmaos_update_rollback');
       final logPath = p.join(tempDir.path, 'pharmaos_update_log.txt');
       final scriptFile = File(p.join(tempDir.path, 'pharmaos_apply_update.ps1'));
+      final vbsLauncher = File(p.join(tempDir.path, 'pharmaos_launch_updater.vbs'));
       final zipPath = zipFile.path;
 
       final scriptContent = buildPowerShellUpdaterScript(
@@ -604,24 +725,25 @@ Remove-Item -LiteralPath \$MyInvocation.MyCommand.Path -Force -ErrorAction Silen
         logPath: logPath,
       );
 
-      // كتابة السكريبت بـ UTF-8 BOM لضمان قراءة المسارات العربية 100% بدقة في Windows PowerShell 5.1
+      // كتابة السكريبت بـ UTF-8 BOM لضمان قراءة المسارات العربية 100% في Windows PowerShell 5.1
       final utf8WithBom = <int>[0xEF, 0xBB, 0xBF, ...utf8.encode(scriptContent)];
       await scriptFile.writeAsBytes(utf8WithBom, flush: true);
 
+      // مشغّل VBS منفصل يطلق PowerShell بنافذة مرئية واضحة (1) خارج Job Object التطبيق فلا يموت مع exit(0)
+      final escapedPs1 = scriptFile.path.replaceAll('"', '""');
+      final vbsContent =
+          'Set sh = CreateObject("WScript.Shell")\r\n'
+          'sh.Run "powershell.exe -NoProfile -ExecutionPolicy Bypass -File ""$escapedPs1""", 1, False\r\n';
+      await vbsLauncher.writeAsString(vbsContent, flush: true);
+
       await Process.start(
-        'powershell.exe',
-        [
-          '-NoProfile',
-          '-ExecutionPolicy',
-          'Bypass',
-          '-WindowStyle',
-          'Hidden',
-          '-File',
-          scriptFile.path,
-        ],
+        'wscript.exe',
+        [vbsLauncher.path],
         mode: ProcessStartMode.detached,
       );
 
+      // مهلة قصيرة لضمان انفصال عملية المحدّث تماماً قبل إغلاق التطبيق الحالي
+      await Future.delayed(const Duration(milliseconds: 500));
       exit(0);
     } catch (e) {
       debugPrint('Error applying update: $e');

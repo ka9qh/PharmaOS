@@ -1210,10 +1210,14 @@ class ShiftManagerService {
     }
 
     final todayStats = await calculateTodayFullStats();
-    final currentBal = double.parse(todayStats.expectedCashInDrawer.toStringAsFixed(2));
     final active = activeShiftNotifier.value ?? await getActiveShift();
+    final todayBal = double.parse(todayStats.expectedCashInDrawer.toStringAsFixed(2));
+    final shiftBal = active != null
+        ? double.parse((await getLiveStats()).expectedCashInDrawer.toStringAsFixed(2))
+        : todayBal;
+    final hasAnyPositive = todayBal > 0.01 || (active != null && shiftBal > 0.01);
 
-    if (currentBal.abs() < 0.01) {
+    if (!hasAnyPositive && todayBal.abs() < 0.01) {
       return (
         previousBalance: 0.0,
         withdrawnAmount: 0.0,
@@ -1224,14 +1228,18 @@ class ShiftManagerService {
       );
     }
 
+    final validAuditUserId = await db.resolveValidUserId(approvedByAdminId);
     final now = DateTime.now();
+    // المبلغ المسحوب من الدفتر الفعلي لليوم هو todayBal (مطابق 100% لدفتر اليومية بدون أي مضاعفة مع العهدة)
+    final withdrawnForLedger = todayBal > 0.01 ? todayBal : 0.0;
+    final reportedBal = todayBal > 0.01 ? todayBal : (active != null ? shiftBal : todayBal);
+
     await db.transaction(() async {
-      if (currentBal > 0) {
-        // تسجيل سند توريد/تصفير درج ينقص رصيد الدرج إلى 0.0 دون التأثير على صافي الأرباح (تحويل داخلي مستثنى من المصروفات التشغيلية)
+      if (withdrawnForLedger > 0.01) {
         await db.into(db.expenses).insert(
           ExpensesCompanion.insert(
             category: 'تصفير الدرج وتوريد للخزنة',
-            amount: currentBal,
+            amount: withdrawnForLedger,
             paymentMethod: const drift.Value('نقدي'),
             notes: drift.Value(
               '$reason — بموافقة المدير: $approvedByAdminName'
@@ -1242,18 +1250,22 @@ class ShiftManagerService {
         );
       }
 
-      // توثيق إلزامي في سجل الرقابة (audit_logs) داخل نفس المعاملة الذرية
+      // توثيق إلزامي في سجل الرقابة (audit_logs) داخل نفس المعاملة الذرية مع التحقق الآمن من المفتاح الخارجي
       await db.into(db.auditLogs).insert(
         AuditLogsCompanion.insert(
-          userId: drift.Value(approvedByAdminId),
+          userId: drift.Value(validAuditUserId),
           actionType: 'CASH_DRAWER_ZEROED',
           targetTable: 'cash_drawer',
           recordId: drift.Value(active != null ? 'shift_${active.id}' : 'drawer_daily'),
-          oldValue: drift.Value(jsonEncode({'drawerBalance': currentBal})),
+          oldValue: drift.Value(jsonEncode({
+            'drawerBalance': reportedBal,
+            'todayDrawerBalance': todayBal,
+            'shiftDrawerBalance': shiftBal,
+          })),
           newValue: drift.Value(
             jsonEncode({
               'drawerBalance': 0.0,
-              'withdrawnAmount': currentBal > 0 ? currentBal : 0.0,
+              'withdrawnAmount': reportedBal > 0 ? reportedBal : 0.0,
               'approvedByAdminId': approvedByAdminId,
               'approvedByAdminName': approvedByAdminName,
               'requestedByUserId': actingUserId,
@@ -1269,29 +1281,51 @@ class ShiftManagerService {
       );
     });
 
-    // تحديث الوردية النشطة إن كانت مفتوحة وكان الرصيد سالباً لإعادتها للصفر
-    if (active != null && currentBal < 0) {
-      final adjustedShift = ActiveShiftModel(
-        id: active.id,
-        shiftNumber: active.shiftNumber,
-        startTime: active.startTime,
-        expectedOpeningCash: active.expectedOpeningCash,
-        countedOpeningCash: active.countedOpeningCash + currentBal.abs(),
-        openingVariance: active.openingVariance,
-        openingVarianceReason: active.openingVarianceReason,
-        cashierName: active.cashierName,
-        notes: active.notes,
-        attendees: active.attendees,
-      );
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.setString(_prefActiveShiftKey, jsonEncode(adjustedShift.toJson()));
-      activeShiftNotifier.value = adjustedShift;
+    // مزامنة الوردية النشطة بعد التصفير: إذا كان للوردية عهدة افتتاحية يدوية أعلى من رصيد الدفتر السابق
+    // نضبط العهدة الافتتاحية للوردية حتى يصبح رصيد الوردية واليوم معاً = 0.00 بلا أي فرق متبقٍ!
+    if (active != null) {
+      final postShiftStats = await getLiveStats();
+      final residualShiftBal = double.parse(postShiftStats.expectedCashInDrawer.toStringAsFixed(2));
+      if (residualShiftBal > 0.01) {
+        final newOpening = (active.countedOpeningCash - residualShiftBal).clamp(0.0, double.infinity);
+        final adjustedShift = ActiveShiftModel(
+          id: active.id,
+          shiftNumber: active.shiftNumber,
+          startTime: active.startTime,
+          expectedOpeningCash: active.expectedOpeningCash,
+          countedOpeningCash: double.parse(newOpening.toStringAsFixed(2)),
+          openingVariance: active.openingVariance,
+          openingVarianceReason: active.openingVarianceReason,
+          cashierName: active.cashierName,
+          notes: active.notes,
+          attendees: active.attendees,
+        );
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setString(_prefActiveShiftKey, jsonEncode(adjustedShift.toJson()));
+        activeShiftNotifier.value = adjustedShift;
+      } else if (todayBal < 0) {
+        final adjustedShift = ActiveShiftModel(
+          id: active.id,
+          shiftNumber: active.shiftNumber,
+          startTime: active.startTime,
+          expectedOpeningCash: active.expectedOpeningCash,
+          countedOpeningCash: active.countedOpeningCash + todayBal.abs(),
+          openingVariance: active.openingVariance,
+          openingVarianceReason: active.openingVarianceReason,
+          cashierName: active.cashierName,
+          notes: active.notes,
+          attendees: active.attendees,
+        );
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setString(_prefActiveShiftKey, jsonEncode(adjustedShift.toJson()));
+        activeShiftNotifier.value = adjustedShift;
+      }
     }
 
     AppRefreshBus.notify('cash_drawer_zeroed');
     return (
-      previousBalance: currentBal,
-      withdrawnAmount: currentBal > 0 ? currentBal : 0.0,
+      previousBalance: reportedBal,
+      withdrawnAmount: reportedBal > 0 ? reportedBal : 0.0,
       newBalance: 0.0,
       approvedByAdminName: approvedByAdminName,
       approvedByAdminId: approvedByAdminId,

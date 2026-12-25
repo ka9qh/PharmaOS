@@ -25,7 +25,10 @@ class CashDrawerBreakdownDialog extends ConsumerStatefulWidget {
 
 class _CashDrawerBreakdownDialogState extends ConsumerState<CashDrawerBreakdownDialog> {
   bool _isLoading = true;
+  bool _isZeroing = false;
   bool _showFullDay = true; // افتراضياً نعرض ملخص اليوم بالكامل ليطابق «مبيعات اليوم» و«درج الصيدلية» بلا أي تضارب
+  String? _statusMessage;
+  bool _statusIsError = false;
   LiveShiftStats? _todayStats;
   LiveShiftStats? _shiftStats;
   ActiveShiftModel? _shift;
@@ -69,23 +72,25 @@ class _CashDrawerBreakdownDialogState extends ConsumerState<CashDrawerBreakdownD
   }
 
   Future<void> _confirmAndZeroDrawer() async {
+    if (_isZeroing) return;
     final user = ref.read(authNotifierProvider).user;
     if (user == null) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('🔒 يرجى تسجيل الدخول أولاً لتنفيذ هذا الإجراء.'),
-          backgroundColor: Colors.red,
-        ),
-      );
+      setState(() {
+        _statusMessage = '🔒 يرجى تسجيل الدخول أولاً لتنفيذ هذا الإجراء.';
+        _statusIsError = true;
+      });
       return;
     }
 
     final isDirectAdmin = RoleGuard.isAdminRole(user.role);
-    final currentBal = _todayStats?.expectedCashInDrawer ?? 0.0;
+    final todayBal = _todayStats?.expectedCashInDrawer ?? 0.0;
+    final shiftBal = _shiftStats?.expectedCashInDrawer ?? 0.0;
+    final currentBal = todayBal >= shiftBal ? todayBal : shiftBal;
     if (currentBal.abs() < 0.01) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('رصيد الدرج يساوي 0 ر.ي بالفعل ✓')),
-      );
+      setState(() {
+        _statusMessage = 'رصيد الدرج يساوي 0 ر.ي بالفعل ✓';
+        _statusIsError = false;
+      });
       return;
     }
 
@@ -208,6 +213,10 @@ class _CashDrawerBreakdownDialogState extends ConsumerState<CashDrawerBreakdownD
     );
 
     if (confirmed == true && mounted) {
+      setState(() {
+        _isZeroing = true;
+        _statusMessage = null;
+      });
       try {
         final res = await ShiftManagerService.zeroCashDrawer(
           actingUserId: user.id,
@@ -219,21 +228,32 @@ class _CashDrawerBreakdownDialogState extends ConsumerState<CashDrawerBreakdownD
         await _loadData();
         widget.onRefresh?.call();
         if (mounted) {
+          final successText =
+              '✅ تم تصفير الدرج بموافقة المدير (${res.approvedByAdminName}) — سُحب ${res.withdrawnAmount.toStringAsFixed(0)} ر.ي وأصبح الرصيد 0 ر.ي';
+          setState(() {
+            _isZeroing = false;
+            _statusMessage = successText;
+            _statusIsError = false;
+          });
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(
               backgroundColor: const Color(0xFF059669),
-              content: Text(
-                '✅ تم تصفير الدرج بموافقة المدير (${res.approvedByAdminName}) — سُحب ${res.withdrawnAmount.toStringAsFixed(0)} ر.ي وأصبح الرصيد 0 ر.ي',
-              ),
+              content: Text(successText),
             ),
           );
         }
       } catch (e) {
         if (mounted) {
+          final errText = e.toString().replaceAll('Exception: ', '').replaceAll('AppException: ', '');
+          setState(() {
+            _isZeroing = false;
+            _statusMessage = errText;
+            _statusIsError = true;
+          });
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(
               backgroundColor: Colors.red.shade800,
-              content: Text(e.toString().replaceAll('Exception: ', '')),
+              content: Text(errText),
             ),
           );
         }
@@ -310,6 +330,40 @@ class _CashDrawerBreakdownDialogState extends ConsumerState<CashDrawerBreakdownD
                       ),
                       const SizedBox(height: 12),
                       const Divider(height: 1, color: Color(0xFFE2E8F0)),
+                      if (_statusMessage != null) ...[
+                        const SizedBox(height: 10),
+                        Container(
+                          width: double.infinity,
+                          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                          decoration: BoxDecoration(
+                            color: _statusIsError ? const Color(0xFFFEF2F2) : const Color(0xFFECFDF5),
+                            borderRadius: BorderRadius.circular(10),
+                            border: Border.all(
+                              color: _statusIsError ? const Color(0xFFFCA5A5) : const Color(0xFF6EE7B7),
+                            ),
+                          ),
+                          child: Row(
+                            children: [
+                              Icon(
+                                _statusIsError ? Icons.error_outline_rounded : Icons.check_circle_rounded,
+                                size: 18,
+                                color: _statusIsError ? const Color(0xFFDC2626) : const Color(0xFF059669),
+                              ),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: Text(
+                                  _statusMessage!,
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.bold,
+                                    color: _statusIsError ? const Color(0xFF991B1B) : const Color(0xFF065F46),
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
                       const SizedBox(height: 12),
 
                       // محول العرض الذكي: اليوم بالكامل مقابل الوردية الحالية فقط

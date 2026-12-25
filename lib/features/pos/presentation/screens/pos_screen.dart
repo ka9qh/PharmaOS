@@ -28,6 +28,7 @@ import '../../../inventory/domain/repositories/inventory_repository.dart';
 import '../../../ai/presentation/screens/ai_chat_screen.dart';
 import '../../../medicines/presentation/screens/wanted_medicines_screen.dart';
 import '../../../../core/widgets/floating_ai_assistant.dart';
+import '../../../../core/widgets/internet_status_badge.dart';
 import '../../../../core/widgets/searchable_entity_picker.dart';
 import '../../../../core/database/app_database.dart';
 import 'dart:async';
@@ -1128,6 +1129,7 @@ class _PosScreenState extends ConsumerState<PosScreen> {
             ],
           ),
           actions: [
+            const InternetStatusBadge(compact: true),
             const SectionHelpButton(sectionKey: SectionHelpKey.pos),
             // شارات الإحصائيات المباشرة
             Container(

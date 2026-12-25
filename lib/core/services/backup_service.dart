@@ -38,22 +38,9 @@ class BackupFileInfo {
 
 class BackupService {
   Future<Directory> _backupsDir() async {
-    if (Platform.isWindows) {
-      final profile = Platform.environment['USERPROFILE'] ?? '';
-      if (profile.isNotEmpty) {
-        final desktopDir = Directory(p.join(profile, 'Desktop', 'PharmaOS_Backups'));
-        if (!await desktopDir.exists()) {
-          await desktopDir.create(recursive: true);
-        }
-        return desktopDir;
-      }
-    }
-    final supportDir = await AppStoragePaths.getStableDataDir();
-    final dir = Directory(p.join(supportDir.path, 'backups'));
-    if (!await dir.exists()) {
-      await dir.create(recursive: true);
-    }
-    return dir;
+    // حفظ جميع النسخ الاحتياطية المحلية المضغوطة داخل المسار المخفي العميق في AppData
+    // C:\Users\<user>\AppData\Roaming\com.example\pharmaos\backups (آخر 14 نسخة دوّارة)
+    return AppStoragePaths.getHiddenBackupsDir();
   }
 
   Future<String?> createBackup() async {
@@ -114,19 +101,23 @@ class BackupService {
     return backupFile.path;
   }
 
-  /// يسرد كل النسخ الاحتياطية المحلية الموجودة فعلياً على القرص (بما فيها نسخ الأمان)، الأحدث أولاً مع تفاصيل السجلات.
+  /// يسرد كل النسخ الاحتياطية المحلية الموجودة فعلياً على القرص (المخفية في AppData + أي نسخ قديمة على سطح المكتب)، الأحدث أولاً مع تفاصيل السجلات.
   Future<List<BackupFileInfo>> listBackups({bool includeMetrics = true}) async {
     final dirsToScan = <({Directory dir, String source})>[];
     final primaryDir = await _backupsDir();
-    dirsToScan.add((dir: primaryDir, source: 'محلي (سطح المكتب)'));
+    dirsToScan.add((dir: primaryDir, source: 'محلي مخفي (AppData)'));
 
     try {
-      final supportDir = await getApplicationSupportDirectory();
-      final appBackups = Directory(p.join(supportDir.path, 'backups'));
-      if (p.normalize(appBackups.path).toLowerCase() != p.normalize(primaryDir.path).toLowerCase() &&
-          await appBackups.exists()) {
-        dirsToScan.add((dir: appBackups, source: 'محلي (AppData)'));
+      if (Platform.isWindows) {
+        final profile = Platform.environment['USERPROFILE'] ?? '';
+        if (profile.isNotEmpty) {
+          final legacyDesktopDir = Directory(p.join(profile, 'Desktop', 'PharmaOS_Backups'));
+          if (await legacyDesktopDir.exists()) {
+            dirsToScan.add((dir: legacyDesktopDir, source: 'نسخة سابقة (سطح المكتب)'));
+          }
+        }
       }
+      final supportDir = await getApplicationSupportDirectory();
       // إضافة نسخ الأمان التلقائية المحفوظة قبل الاستعادة داخل AppData
       dirsToScan.add((dir: supportDir, source: 'نسخة أمان تلقائية'));
     } catch (_) {}

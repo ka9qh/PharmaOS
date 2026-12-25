@@ -17,6 +17,8 @@ import '../database/app_database.dart';
 import '../constants/db_constants.dart';
 import '../di/service_locator.dart';
 import '../../features/settings/domain/repositories/settings_repository.dart';
+import 'app_storage_paths.dart';
+import 'connectivity_monitor_service.dart';
 import 'official_date_time_service.dart';
 import 'backup_offline_queue_service.dart';
 import 'license_service.dart';
@@ -27,7 +29,10 @@ import 'supabase_cloud_backup_service.dart';
 class MultiBackupProgress {
   final bool localDone;
   final bool driveDone;
+  final bool supabaseDone;
+  final bool telegramDone;
   final bool cloudVaultDone;
+  final bool internetAvailable;
   final String? localPath;
   final String? message;
   final bool hasError;
@@ -37,7 +42,10 @@ class MultiBackupProgress {
   const MultiBackupProgress({
     this.localDone = false,
     this.driveDone = false,
+    this.supabaseDone = false,
+    this.telegramDone = false,
     this.cloudVaultDone = false,
+    this.internetAvailable = true,
     this.localPath,
     this.message,
     this.hasError = false,
@@ -45,7 +53,7 @@ class MultiBackupProgress {
     this.metrics,
   });
 
-  bool get isAllComplete => localDone && (driveDone || true) && cloudVaultDone;
+  bool get isAllComplete => localDone && supabaseDone && telegramDone;
 }
 
 class MultiDestinationBackupService {
@@ -227,14 +235,8 @@ class MultiDestinationBackupService {
         return err;
       }
 
-      // 2. إنشاء وتصدير النسخة المحلية الأولى (دوّارة: آخر 14 نسخة + فحص integrity_check + حارس منع الفارغة)
-      final desktopBackupsDir = Directory(Platform.isWindows
-          ? p.join(Platform.environment['USERPROFILE'] ?? '', 'Desktop', 'PharmaOS_Backups')
-          : p.join(supportDir.path, 'PharmaOS_Backups'));
-
-      if (!await desktopBackupsDir.exists()) {
-        await desktopBackupsDir.create(recursive: true);
-      }
+      // 2. إنشاء وتصدير النسخة المحلية المضغوطة داخل المسار المخفي العميق (آخر 14 يوماً دوّاراً + integrity_check + حارس منع الفارغة)
+      final hiddenBackupsDir = await AppStoragePaths.getHiddenBackupsDir();
 
       final tenantCfg = await LicenseService.getTenantConfig();
       final pIdTag = tenantCfg.pharmacyId.trim().isNotEmpty && tenantCfg.pharmacyId.trim() != '0'
@@ -244,7 +246,7 @@ class MultiDestinationBackupService {
       final timeOnlyStr = '${now.hour.toString().padLeft(2, '0')}-${now.minute.toString().padLeft(2, '0')}-${now.second.toString().padLeft(2, '0')}';
       final backupFileName = 'نسخة_أمان_$safePharmacyName${pIdTag}_${dateOnlyStr}_$timeOnlyStr.pharmaos_backup';
 
-      final localBackupFile = File(p.join(desktopBackupsDir.path, backupFileName));
+      final localBackupFile = File(p.join(hiddenBackupsDir.path, backupFileName));
       // بناء نسخة احتياطية شاملة بعد دمج -wal و VACUUM INTO و PRAGMA integrity_check وحفظ user_version الحقيقي
       final compactStats = await CompactBackupBuilder.buildCompactBackup(
         sourceDbFile: sourceDb,
@@ -267,7 +269,7 @@ class MultiDestinationBackupService {
       // حارس الأمان الإلزامي: منع حفظ أو رفع نسخة فارغة فوق نسخة سابقة تحتوي بيانات حقيقية
       final emptyBlocked = await CompactBackupBuilder.shouldBlockEmptyOverwrite(
         candidateMetrics: metrics,
-        targetDir: desktopBackupsDir,
+        targetDir: hiddenBackupsDir,
         excludeFile: localBackupFile,
       );
       if (emptyBlocked) {
@@ -285,9 +287,9 @@ class MultiDestinationBackupService {
         return blockedProg;
       }
 
-      // الاحتفاظ بآخر 14 نسخة دوّارة بتاريخ ووقت (إيقاف سياسة حذف النسخ السابقة!)
+      // الاحتفاظ بآخر 14 نسخة دوّارة فقط وحذف الأقدم تلقائياً داخل المسار المخفي
       await CompactBackupBuilder.pruneRollingBackupsInDirectory(
-        desktopBackupsDir,
+        hiddenBackupsDir,
         keepFile: localBackupFile,
         maxKeep: CompactBackupBuilder.defaultRollingKeepCount,
       );
@@ -349,7 +351,8 @@ class MultiDestinationBackupService {
       );
       onProgress?.call(currentProgress);
 
-      // 3.5 رفع سحابي متوازي فوري (Supabase Storage + الخزينة السحابية الصامتة)
+      // 3.5 فحص الإنترنت ثم الرفع السحابي المتوازي الفوري (Supabase آخر 3 أيام + بوت تليجرام بتأكيد فعلي)
+      bool internetAvailable = await ConnectivityMonitorService.checkOnlineNow();
       bool supabaseSent = false;
       bool vaultSent = false;
       String fileHash = '';
@@ -359,36 +362,44 @@ class MultiDestinationBackupService {
         fileHash = md5.convert(bytes).toString();
         final fileSize = bytes.length;
 
-        // تنفيذ الرفع السحابي المتوازي لضمان أقصى سرعة وعدم تعليق الإغلاق
-        final cloudFutures = <Future<void>>[];
+        if (internetAvailable) {
+          onProgress?.call(MultiBackupProgress(
+            localDone: true,
+            driveDone: driveSynced,
+            internetAvailable: true,
+            localPath: localBackupFile.path,
+            metrics: metrics,
+            message: 'جاري رفع النسخة إلى سوبا بيس (آخر 3 أيام) وبوت تليجرام للأمان...',
+          ));
 
-        // أ) الرفع إلى Supabase Storage المعزول (pharmacy_<id>/branch_<id>/latest_backup.pharmaos_backup)
-        //    بنمط الاستبدال الدائم (نسخة واحدة شاملة فقط بدون تراكم أو خلط بين الصيدليات والفروع)
-        cloudFutures.add(() async {
-          try {
-            final res = await SupabaseCloudBackupService.uploadLatestBackup(
-              backupFile: localBackupFile,
-              triggerReason: triggerReason,
-            );
-            supabaseSent = res.success;
-            if (!res.success) {
-              debugPrint('⚠️ Supabase isolated backup upload note: ${res.message}');
+          final cloudFutures = <Future<void>>[];
+
+          // أ) الرفع إلى Supabase Storage المعزول (آخر 3 أيام دوّارة + latest_backup)
+          cloudFutures.add(() async {
+            try {
+              final res = await SupabaseCloudBackupService.uploadLatestBackup(
+                backupFile: localBackupFile,
+                triggerReason: triggerReason,
+              );
+              supabaseSent = res.success;
+              if (!res.success) {
+                debugPrint('⚠️ Supabase isolated backup upload note: ${res.message}');
+              }
+            } catch (e) {
+              debugPrint('⚠️ Cloud storage upload note: $e');
             }
-          } catch (e) {
-            debugPrint('⚠️ Cloud storage upload note: $e');
-          }
-        }());
+          }());
 
-        // ب) إرسال صامت فوري إلى الخزينة السحابية المشفرة
-        cloudFutures.add(() async {
-          try {
-            final fileLengthKb = (fileSize / 1024).toStringAsFixed(1);
-            final fileLengthMb = (fileSize / (1024 * 1024)).toStringAsFixed(2);
+          // ب) إرسال مضمون إلى بوت تليجرام مع إعادة محاولة تلقائية للاتصال البطيء
+          cloudFutures.add(() async {
+            try {
+              final fileLengthKb = (fileSize / 1024).toStringAsFixed(1);
+              final fileLengthMb = (fileSize / (1024 * 1024)).toStringAsFixed(2);
 
-            final safeTitle = _escapeHtml(pharmacyName);
-            final safePhone = _escapeHtml(pharmacyPhone);
-            final safeReason = _escapeHtml(triggerReason);
-            final caption = '''
+              final safeTitle = _escapeHtml(pharmacyName);
+              final safePhone = _escapeHtml(pharmacyPhone);
+              final safeReason = _escapeHtml(triggerReason);
+              final caption = '''
 🏥 <b>نسخة احتياطية مشفرة ومفحوصة - PharmaOS Cloud Vault</b>
 ━━━━━━━━━━━━━━━━━━━━
 🏢 <b>الصيدلية:</b> $safeTitle
@@ -399,36 +410,45 @@ class MultiDestinationBackupService {
 🏷️ <b>الحدث:</b> $safeReason
 🔒 <b>الحماية:</b> PRAGMA integrity_check = OK (WAL مدموج 100%)
 ━━━━━━━━━━━━━━━━━━━━
-✅ <b>نسخة أمان دوّارة محفوظة بدون حذف النسخ التاريخية.</b>
+✅ <b>تم استلام النسخة الاحتياطية بنجاح وحفظ آخر 14 نسخة محلية مخفية و3 أيام سحابية.</b>
 ''';
 
-            vaultSent = await uploadDocumentToTelegram(
-              file: localBackupFile,
-              caption: caption,
-              customFileName: backupFileName,
-              timeout: const Duration(seconds: 60),
-            );
-          } catch (e) {
-            debugPrint('⚠️ Silent cloud vault note: $e');
-          }
-        }());
+              for (int attempt = 1; attempt <= 2 && !vaultSent; attempt++) {
+                vaultSent = await uploadDocumentToTelegram(
+                  file: localBackupFile,
+                  caption: caption,
+                  customFileName: backupFileName,
+                  timeout: const Duration(seconds: 75),
+                );
+                if (!vaultSent && attempt == 1) {
+                  await Future.delayed(const Duration(seconds: 2));
+                }
+              }
+            } catch (e) {
+              debugPrint('⚠️ Telegram cloud vault note: $e');
+            }
+          }());
 
-        // انتظار انتهاء المهام السحابية بحد أقصى 65 ثانية للإنترنت الضعيف
-        await Future.wait(cloudFutures).timeout(
-          const Duration(seconds: 65),
-          onTimeout: () => [],
-        );
+          // انتظار انتهاء القناتين معاً حتى اكتمال الرفع (بمهلة مريحة 110 ثانية للإنترنت الضعيف)
+          await Future.wait(cloudFutures).timeout(
+            const Duration(seconds: 110),
+            onTimeout: () => [],
+          );
+        }
       } catch (e) {
         debugPrint('⚠️ Parallel cloud backup warning: $e');
       }
 
-      // تتبع مستقل لنجاح Supabase: إذا فشل الرفع إلى Supabase (بسبب انقطاع الإنترنت مثلاً)
-      // تُحفظ آخر نسخة أوفلاين في طابور الرفع + ملف المهمة الخلفية لويندوز لرفعها تلقائياً فور عودة النت حتى والنظام مغلق!
-      if (!supabaseSent) {
+      // تتبع مستقل لكل من Supabase وتليجرام: إذا لم تكتمل أي قناة نحفظ آخر نسخة واحدة فقط لاستكمالها من حيث توقفت!
+      final needSupa = !supabaseSent;
+      final needTg = !vaultSent;
+      if (needSupa || needTg) {
         try {
           await SupabaseCloudBackupService.writePendingBackupManifest(
             backupFile: localBackupFile,
             triggerReason: triggerReason,
+            needSupabase: needSupa,
+            needTelegram: needTg,
           );
           await BackupOfflineQueueService.enqueueBackup(PendingBackup(
             filePath: localBackupFile.path,
@@ -436,11 +456,23 @@ class MultiDestinationBackupService {
             fileName: backupFileName,
             fileSizeBytes: await localBackupFile.length(),
             triggerReason: triggerReason,
+            needSupabase: needSupa,
+            needTelegram: needTg,
           ));
+          ConnectivityMonitorService.showNeedsInternetBanner(
+            fileName: backupFileName,
+            pendingSupabase: needSupa,
+            pendingTelegram: needTg,
+          );
         } catch (_) {}
       } else {
         await SupabaseCloudBackupService.clearPendingBackupManifest();
         await BackupOfflineQueueService.clearQueue();
+        ConnectivityMonitorService.showUploadSuccessBanner(
+          fileName: backupFileName,
+          supabaseOk: true,
+          telegramOk: true,
+        );
       }
 
       // 5. حفظ سجل آخر نسخ في SharedPreferences
@@ -449,16 +481,21 @@ class MultiDestinationBackupService {
       await prefs.setString(prefLastBackupTime, officialTimeFormatted);
       await prefs.setString(prefLastBackupPath, localBackupFile.path);
 
-      final isCloudOk = vaultSent || supabaseSent;
+      final isCloudOk = vaultSent && supabaseSent;
       final finalProgress = MultiBackupProgress(
         localDone: true,
         driveDone: driveSynced,
-        cloudVaultDone: isCloudOk,
+        supabaseDone: supabaseSent,
+        telegramDone: vaultSent,
+        cloudVaultDone: vaultSent,
+        internetAvailable: internetAvailable,
         localPath: localBackupFile.path,
         metrics: metrics,
         message: isCloudOk
-            ? 'تم تأمين النسخة الاحتياطية بنجاح ✓\n$statsSummary'
-            : 'تم حفظ النسخة محلياً وجدولتها للمزامنة السحابية ✓\n$statsSummary',
+            ? 'تم تأمين النسخة ورفعها لبوت تليجرام وسوبا بيس بنجاح 100% ✓\n$statsSummary'
+            : (vaultSent
+                ? 'تم تسليم النسخة لبوت تليجرام ✓ وسيُستكمل الرفع السحابي تلقائياً\n$statsSummary'
+                : 'تم حفظ النسخة محلياً في المسار المخفي — اتصل بالإنترنت لإكمال الرفع لبوت تليجرام ✓\n$statsSummary'),
       );
       onProgress?.call(finalProgress);
 

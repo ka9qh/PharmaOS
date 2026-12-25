@@ -2,9 +2,14 @@ import 'dart:async';
 import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:window_manager/window_manager.dart';
+import '../services/connectivity_monitor_service.dart';
 import '../services/multi_destination_backup_service.dart';
 import '../services/official_date_time_service.dart';
 
+/// نافذة التأمين الإلزامي قبل إغلاق النظام/اليومية:
+/// - تُلغي تماماً المؤقّت القسري القديم (9 ثوانٍ) الذي كان يقتل الرفع قبل وصوله لتليجرام.
+/// - عند توفر الإنترنت: لا يُغلق النظام إلا بعد تأكيد استلام بوت تليجرام الفعلي للنسخة (HTTP 200).
+/// - عند انقطاع الإنترنت الفعلي: تُحفظ النسخة المضغوطة داخل المسار المخفي وتُجدول لاستكمال الرفع فور عودة الإنترنت.
 class PreExitBackupDialog extends StatefulWidget {
   const PreExitBackupDialog({super.key});
 
@@ -23,41 +28,22 @@ class PreExitBackupDialog extends StatefulWidget {
 class _PreExitBackupDialogState extends State<PreExitBackupDialog> {
   bool _isProcessing = true;
   bool _isCompleted = false;
-  bool _hasOfflineWarning = false;
-  String _currentStatus = 'جاري تحضير وتأمين ملف قاعدة البيانات وتفريغ الذاكرة...';
+  bool _telegramDeliveryRequiredFailed = false;
+  bool _isOfflineMode = false;
+  String _currentStatus = 'جاري دمج WAL وتأمين النسخة الاحتياطية المضغوطة...';
   bool _localSaved = false;
-  bool _driveSaved = false;
-  bool _cloudVaultSaved = false;
+  bool _supabaseSaved = false;
+  bool _telegramSaved = false;
   String _savedPath = '';
   final String _dateTimeStr = OfficialDateTimeService.formatOfficialDateTime(DateTime.now());
-  Timer? _safetyTimeoutTimer;
 
   @override
   void initState() {
     super.initState();
-    _startSafetyTimer();
     _startExitBackup();
   }
 
-  @override
-  void dispose() {
-    _safetyTimeoutTimer?.cancel();
-    super.dispose();
-  }
-
-  /// مؤقت أمان قاطع: يضمن إغلاق النظام مهما حصل في حال تأخر الاتصال أو تعليق الشبكة
-  void _startSafetyTimer() {
-    _safetyTimeoutTimer = Timer(const Duration(seconds: 9), () async {
-      debugPrint('⚠️ Safety timer triggered: Forcing clean window destruction.');
-      try {
-        await windowManager.destroy();
-        exit(0);
-      } catch (_) {}
-    });
-  }
-
   Future<void> _safeExitApp() async {
-    _safetyTimeoutTimer?.cancel();
     try {
       await windowManager.destroy();
       exit(0);
@@ -71,19 +57,21 @@ class _PreExitBackupDialogState extends State<PreExitBackupDialog> {
     setState(() {
       _isProcessing = true;
       _isCompleted = false;
-      _hasOfflineWarning = false;
-      _currentStatus = 'جاري تأمين النسخة الاحتياطية وتصديرها للقنوات الثلاث...';
+      _telegramDeliveryRequiredFailed = false;
+      _isOfflineMode = false;
+      _currentStatus = 'جاري تأمين النسخة المحلية المخفية ثم الرفع الإلزامي لبوت تليجرام وسوبا بيس...';
     });
 
     try {
+      final onlineBefore = await ConnectivityMonitorService.checkOnlineNow();
       final progress = await MultiDestinationBackupService.performFullBackup(
-        triggerReason: 'واجهة النسخ الإلزامية قبل إغلاق النظام',
+        triggerReason: 'إغلاق اليومية والنسخ الإلزامي قبل الإغلاق',
         onProgress: (p) {
           if (mounted) {
             setState(() {
               _localSaved = p.localDone;
-              _driveSaved = p.driveDone;
-              _cloudVaultSaved = p.cloudVaultDone;
+              _supabaseSaved = p.supabaseDone;
+              _telegramSaved = p.telegramDone;
               if (p.localPath != null) _savedPath = p.localPath!;
               if (p.message != null) _currentStatus = p.message!;
             });
@@ -91,52 +79,63 @@ class _PreExitBackupDialogState extends State<PreExitBackupDialog> {
         },
       );
 
-      if (mounted) {
-        setState(() {
-          _localSaved = progress.localDone;
-          _driveSaved = progress.driveDone;
-          _cloudVaultSaved = progress.cloudVaultDone;
-          _isProcessing = false;
-        });
-
-        if (progress.cloudVaultDone) {
-          setState(() {
-            _isCompleted = true;
-            _currentStatus = 'تم تأمين وحفظ بيانات الصيدلية بنجاح 100% ✅';
-          });
-
-          // إغلاق تلقائي فوري بعد اكتمال النسخ بنجاح
-          await Future.delayed(const Duration(milliseconds: 600));
-          await _safeExitApp();
-        } else {
-          // حُفظ محلياً وجُدول للمزامنة السحابية فور توفر النت
-          setState(() {
-            _hasOfflineWarning = true;
-            _currentStatus = 'تم تأمين النسخة محلياً بنجاح، وجدولتها للمزامنة السحابية فور توفر الإنترنت.';
-          });
-
-          // إغلاق تلقائي بعد تأكيد الحفظ المحلي دون إبقاء النظام معلقاً
-          await Future.delayed(const Duration(milliseconds: 900));
+      if (!mounted) {
+        if (progress.telegramDone || !onlineBefore) {
           await _safeExitApp();
         }
-      } else {
+        return;
+      }
+
+      final onlineAfter = await ConnectivityMonitorService.checkOnlineNow();
+      final isOnline = onlineBefore || onlineAfter || progress.internetAvailable;
+
+      setState(() {
+        _localSaved = progress.localDone;
+        _supabaseSaved = progress.supabaseDone;
+        _telegramSaved = progress.telegramDone;
+        _isProcessing = false;
+      });
+
+      if (progress.telegramDone) {
+        // تأكد وصول النسخة لبوت تليجرام فعلياً (HTTP 200) -> إغلاق آمن وفوري
+        setState(() {
+          _isCompleted = true;
+          _currentStatus = progress.supabaseDone
+              ? 'تم استلام النسخة في بوت تليجرام وسوبا بيس والمجلد المخفي بنجاح 100% ✅'
+              : 'تم تأكيد استلام النسخة في بوت تليجرام بنجاح ✅ (وسيُستكمل سوبا بيس تلقائياً)';
+        });
+        await Future.delayed(const Duration(milliseconds: 900));
         await _safeExitApp();
+      } else if (!isOnline) {
+        // لا يوجد إنترنت فعلياً: حُفظت النسخة محلياً في المسار المخفي وستُرفع تلقائياً فور عودة الإنترنت
+        setState(() {
+          _isOfflineMode = true;
+          _currentStatus =
+              'لا يوجد اتصال بالإنترنت حالياً — تم حفظ النسخة محلياً في المسار المخفي بأمان، وسيتم رفعها تلقائياً لبوت تليجرام وسوبا بيس فور عودة الإنترنت.';
+        });
+      } else {
+        // الإنترنت متصل ولكن تليجرام لم يؤكد الاستلام بعد -> نمنع الإغلاق التلقائي ونطلب إعادة المحاولة لضمان وصول النسخة للبوت!
+        setState(() {
+          _telegramDeliveryRequiredFailed = true;
+          _currentStatus =
+              'لم يصل تأكيد استلام النسخة من بوت تليجرام بعد! لا يمكن إغلاق اليومية قبل التأكد من وصول النسخة للبوت. اضغط «إعادة المحاولة الآن».';
+        });
       }
     } catch (e) {
       if (mounted) {
         setState(() {
           _isProcessing = false;
-          _hasOfflineWarning = true;
-          _currentStatus = 'تم حفظ البيانات محلياً وسيتم رفعها للسحابة لاحقاً.';
+          _telegramDeliveryRequiredFailed = true;
+          _currentStatus = 'تعذر تأكيد إرسال النسخة لبوت تليجرام ($e). اضغط إعادة المحاولة.';
         });
       }
-      await Future.delayed(const Duration(milliseconds: 800));
-      await _safeExitApp();
     }
   }
 
   @override
   Widget build(BuildContext context) {
+    final bool canCloseNow = !_isProcessing && (_isCompleted || _isOfflineMode);
+
     return Directionality(
       textDirection: TextDirection.rtl,
       child: PopScope(
@@ -145,11 +144,15 @@ class _PreExitBackupDialogState extends State<PreExitBackupDialog> {
           backgroundColor: const Color(0xFF0F172A),
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
           child: Container(
-            width: 520,
+            width: 540,
             padding: const EdgeInsets.all(28),
             decoration: BoxDecoration(
               borderRadius: BorderRadius.circular(24),
-              border: Border.all(color: Colors.cyanAccent.withOpacity(0.3)),
+              border: Border.all(
+                color: _telegramDeliveryRequiredFailed
+                    ? Colors.redAccent.withValues(alpha: 0.5)
+                    : Colors.cyanAccent.withValues(alpha: 0.3),
+              ),
               gradient: const LinearGradient(
                 colors: [Color(0xFF1E293B), Color(0xFF0F172A)],
                 begin: Alignment.topCenter,
@@ -159,32 +162,35 @@ class _PreExitBackupDialogState extends State<PreExitBackupDialog> {
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                // أيقونة الحالة
                 Container(
                   padding: const EdgeInsets.all(16),
                   decoration: BoxDecoration(
                     color: _isCompleted
-                        ? Colors.greenAccent.withOpacity(0.15)
-                        : (_hasOfflineWarning
-                            ? Colors.amberAccent.withOpacity(0.15)
-                            : Colors.cyanAccent.withOpacity(0.15)),
+                        ? Colors.greenAccent.withValues(alpha: 0.15)
+                        : (_telegramDeliveryRequiredFailed
+                            ? Colors.redAccent.withValues(alpha: 0.18)
+                            : (_isOfflineMode
+                                ? Colors.amberAccent.withValues(alpha: 0.15)
+                                : Colors.cyanAccent.withValues(alpha: 0.15))),
                     shape: BoxShape.circle,
                   ),
                   child: Icon(
                     _isCompleted
                         ? Icons.check_circle_rounded
-                        : (_hasOfflineWarning ? Icons.cloud_done_rounded : Icons.shield_rounded),
+                        : (_telegramDeliveryRequiredFailed
+                            ? Icons.warning_amber_rounded
+                            : (_isOfflineMode ? Icons.wifi_off_rounded : Icons.shield_rounded)),
                     color: _isCompleted
                         ? Colors.greenAccent
-                        : (_hasOfflineWarning ? Colors.amberAccent : Colors.cyanAccent),
+                        : (_telegramDeliveryRequiredFailed
+                            ? Colors.redAccent
+                            : (_isOfflineMode ? Colors.amberAccent : Colors.cyanAccent)),
                     size: 44,
                   ),
                 ),
                 const SizedBox(height: 16),
-
-                // العنوان
                 const Text(
-                  'تأمين النسخة الاحتياطية قبل الإغلاق',
+                  'تأمين النسخة الاحتياطية الإلزامية قبل الإغلاق',
                   style: TextStyle(
                     fontSize: 18,
                     fontWeight: FontWeight.bold,
@@ -196,37 +202,41 @@ class _PreExitBackupDialogState extends State<PreExitBackupDialog> {
                   'التوقيت الرسمي: $_dateTimeStr',
                   style: const TextStyle(fontSize: 12, color: Colors.grey),
                 ),
-                const SizedBox(height: 24),
+                const SizedBox(height: 22),
 
-                // بنود قنوات النسخ
                 _buildChannelTile(
-                  icon: Icons.save_alt_rounded,
-                  title: 'النسخة المحلية المشفرة (سطح المكتب)',
-                  subtitle: _savedPath.isNotEmpty ? _savedPath : 'PharmaOS_Backups',
+                  icon: Icons.lock_outline_rounded,
+                  title: 'النسخة المحلية المضغوطة المخفية (14 يوم دوّار)',
+                  subtitle: _savedPath.isNotEmpty ? 'AppData\\...\\backups (محفوظة ومفحوصة ✓)' : 'جاري الدمج والضغط والفحص...',
                   isDone: _localSaved,
                   isLoading: _isProcessing && !_localSaved,
                 ),
-                const SizedBox(height: 12),
+                const SizedBox(height: 10),
                 _buildChannelTile(
-                  icon: Icons.cloud_sync_rounded,
-                  title: 'مزامنة الحساب السحابي وجوجل درايف',
-                  subtitle: _driveSaved ? 'تمت المزامنة مع مجلد السحابة' : 'مزامنة المجلدات السحابية',
-                  isDone: _driveSaved || _localSaved,
-                  isLoading: _isProcessing && !_driveSaved,
+                  icon: Icons.cloud_upload_rounded,
+                  title: 'السحابة المعزولة Supabase (آخر 3 أيام)',
+                  subtitle: _supabaseSaved
+                      ? 'تم الرفع وحفظ آخر 3 أيام دوّارة بنجاح ✅'
+                      : (_isOfflineMode ? 'مجدولة للاستكمال تلقائياً عند توفر النت ⏳' : 'جاري الرفع للسحابة...'),
+                  isDone: _supabaseSaved,
+                  isLoading: _isProcessing && _localSaved && !_supabaseSaved,
                 ),
-                const SizedBox(height: 12),
+                const SizedBox(height: 10),
                 _buildChannelTile(
-                  icon: Icons.send_and_archive_rounded,
-                  title: 'الخزينة السحابية المشفرة (Cloud Vault)',
-                  subtitle: _cloudVaultSaved
-                      ? 'تم التأمين والمزامنة السحابية بنجاح ✅'
-                      : (_hasOfflineWarning ? 'تم الحفظ محلياً وجدولة الرفع السحابي ⏳' : 'جاري المزامنة والتأمين السحابي...'),
-                  isDone: _cloudVaultSaved,
-                  isLoading: _isProcessing && !_cloudVaultSaved,
+                  icon: Icons.send_rounded,
+                  title: 'بوت تليجرام للأمان (إلزامي قبل الإغلاق)',
+                  subtitle: _telegramSaved
+                      ? 'تم تأكيد استلام البوت للنسخة بنجاح 100% ✅'
+                      : (_telegramDeliveryRequiredFailed
+                          ? 'لم يصل تأكيد البوت بعد — أعد المحاولة قبل الإغلاق ⚠️'
+                          : (_isOfflineMode
+                              ? 'لا يوجد إنترنت — سيُرفع تلقائياً فور عودة الاتصال ⏳'
+                              : 'جاري الإرسال وانتظار تأكيد استلام البوت...')),
+                  isDone: _telegramSaved,
+                  isLoading: _isProcessing && _localSaved && !_telegramSaved,
                 ),
-                const SizedBox(height: 24),
+                const SizedBox(height: 20),
 
-                // شريط الحالة أو مؤشر التحميل
                 if (_isProcessing)
                   Column(
                     children: [
@@ -242,70 +252,118 @@ class _PreExitBackupDialogState extends State<PreExitBackupDialog> {
                       ),
                     ],
                   )
-                else if (_isCompleted)
+                else
                   Container(
                     width: double.infinity,
                     padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 16),
                     decoration: BoxDecoration(
-                      color: Colors.greenAccent.withOpacity(0.1),
+                      color: (_isCompleted
+                              ? Colors.greenAccent
+                              : (_telegramDeliveryRequiredFailed ? Colors.redAccent : Colors.amberAccent))
+                          .withValues(alpha: 0.12),
                       borderRadius: BorderRadius.circular(12),
-                      border: Border.all(color: Colors.greenAccent.withOpacity(0.3)),
+                      border: Border.all(
+                        color: (_isCompleted
+                                ? Colors.greenAccent
+                                : (_telegramDeliveryRequiredFailed ? Colors.redAccent : Colors.amberAccent))
+                            .withValues(alpha: 0.35),
+                      ),
                     ),
-                    child: Row(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        const Icon(Icons.verified_rounded, color: Colors.greenAccent, size: 20),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: Text(
-                            _currentStatus,
-                            style: const TextStyle(color: Colors.greenAccent, fontSize: 13, fontWeight: FontWeight.bold),
-                            textAlign: TextAlign.center,
-                          ),
-                        ),
-                      ],
+                    child: Text(
+                      _currentStatus,
+                      style: TextStyle(
+                        color: _isCompleted
+                            ? Colors.greenAccent
+                            : (_telegramDeliveryRequiredFailed ? Colors.redAccent : Colors.amberAccent),
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.bold,
+                      ),
+                      textAlign: TextAlign.center,
                     ),
-                  )
-                else if (_hasOfflineWarning)
-                  Container(
+                  ),
+
+                const SizedBox(height: 18),
+
+                if (_telegramDeliveryRequiredFailed) ...[
+                  SizedBox(
                     width: double.infinity,
-                    padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 16),
-                    decoration: BoxDecoration(
-                      color: Colors.amberAccent.withOpacity(0.1),
-                      borderRadius: BorderRadius.circular(12),
-                      border: Border.all(color: Colors.amberAccent.withOpacity(0.3)),
+                    child: FilledButton.icon(
+                      style: FilledButton.styleFrom(
+                        backgroundColor: const Color(0xFF059669),
+                        padding: const EdgeInsets.symmetric(vertical: 13),
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                      ),
+                      icon: const Icon(Icons.refresh_rounded, size: 20),
+                      label: const Text(
+                        'إعادة المحاولة وإرسال النسخة لبوت تليجرام الآن',
+                        style: TextStyle(fontWeight: FontWeight.bold),
+                      ),
+                      onPressed: _startExitBackup,
                     ),
-                    child: Row(
-                      children: [
-                        const Icon(Icons.check_circle_outline_rounded, color: Colors.amberAccent, size: 22),
-                        const SizedBox(width: 10),
-                        Expanded(
-                          child: Text(
-                            _currentStatus,
-                            style: const TextStyle(color: Colors.amberAccent, fontSize: 12),
+                  ),
+                  const SizedBox(height: 10),
+                  SizedBox(
+                    width: double.infinity,
+                    child: TextButton.icon(
+                      style: TextButton.styleFrom(foregroundColor: Colors.white60),
+                      icon: const Icon(Icons.arrow_back_rounded, size: 18),
+                      label: const Text('العودة للنظام (عدم الإغلاق الآن)'),
+                      onPressed: () => Navigator.of(context).pop(),
+                    ),
+                  ),
+                ] else if (_isOfflineMode) ...[
+                  Row(
+                    children: [
+                      Expanded(
+                        child: FilledButton.icon(
+                          style: FilledButton.styleFrom(
+                            backgroundColor: const Color(0xFF0284C7),
+                            padding: const EdgeInsets.symmetric(vertical: 12),
+                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
                           ),
+                          icon: const Icon(Icons.wifi_find_rounded, size: 18),
+                          label: const Text('فحص النت والرفع الآن'),
+                          onPressed: _startExitBackup,
                         ),
-                      ],
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: OutlinedButton.icon(
+                          style: OutlinedButton.styleFrom(
+                            foregroundColor: Colors.amberAccent,
+                            side: const BorderSide(color: Colors.amberAccent),
+                            padding: const EdgeInsets.symmetric(vertical: 12),
+                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                          ),
+                          icon: const Icon(Icons.power_settings_new_rounded, size: 18),
+                          label: const Text('إغلاق (أوفلاين)'),
+                          onPressed: _safeExitApp,
+                        ),
+                      ),
+                    ],
+                  ),
+                ] else if (canCloseNow) ...[
+                  SizedBox(
+                    width: double.infinity,
+                    child: OutlinedButton.icon(
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: Colors.greenAccent,
+                        side: const BorderSide(color: Colors.greenAccent),
+                        padding: const EdgeInsets.symmetric(vertical: 12),
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                      ),
+                      icon: const Icon(Icons.power_settings_new_rounded, size: 18),
+                      label: const Text('إغلاق النظام الآن'),
+                      onPressed: _safeExitApp,
                     ),
                   ),
-
-                const SizedBox(height: 20),
-
-                // زر الإغلاق الفوري
-                SizedBox(
-                  width: double.infinity,
-                  child: OutlinedButton.icon(
-                    style: OutlinedButton.styleFrom(
-                      foregroundColor: Colors.white70,
-                      side: const BorderSide(color: Colors.white24),
-                      padding: const EdgeInsets.symmetric(vertical: 12),
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                    ),
-                    icon: const Icon(Icons.power_settings_new_rounded, size: 18),
-                    label: const Text('إغلاق النظام الآن'),
-                    onPressed: _safeExitApp,
+                ] else ...[
+                  const Text(
+                    'يرجى الانتظار حتى يؤكد بوت تليجرام استلام النسخة لضمان عدم ضياع بيانات اليومية...',
+                    style: TextStyle(fontSize: 11, color: Colors.white54),
+                    textAlign: TextAlign.center,
                   ),
-                ),
+                ],
               ],
             ),
           ),
@@ -328,8 +386,8 @@ class _PreExitBackupDialogState extends State<PreExitBackupDialog> {
         borderRadius: BorderRadius.circular(14),
         border: Border.all(
           color: isDone
-              ? Colors.greenAccent.withOpacity(0.3)
-              : Colors.white.withOpacity(0.05),
+              ? Colors.greenAccent.withValues(alpha: 0.35)
+              : Colors.white.withValues(alpha: 0.06),
         ),
       ),
       child: Row(
@@ -338,8 +396,8 @@ class _PreExitBackupDialogState extends State<PreExitBackupDialog> {
             padding: const EdgeInsets.all(8),
             decoration: BoxDecoration(
               color: isDone
-                  ? Colors.greenAccent.withOpacity(0.15)
-                  : Colors.white.withOpacity(0.05),
+                  ? Colors.greenAccent.withValues(alpha: 0.15)
+                  : Colors.white.withValues(alpha: 0.05),
               borderRadius: BorderRadius.circular(10),
             ),
             child: Icon(
@@ -364,13 +422,14 @@ class _PreExitBackupDialogState extends State<PreExitBackupDialog> {
                 const SizedBox(height: 2),
                 Text(
                   subtitle,
-                  style: const TextStyle(fontSize: 10, color: Colors.grey),
-                  maxLines: 1,
+                  style: const TextStyle(fontSize: 10.5, color: Colors.grey),
+                  maxLines: 2,
                   overflow: TextOverflow.ellipsis,
                 ),
               ],
             ),
           ),
+          const SizedBox(width: 8),
           if (isDone)
             const Icon(Icons.check_circle_rounded, color: Colors.greenAccent, size: 20)
           else if (isLoading)

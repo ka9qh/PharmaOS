@@ -489,6 +489,11 @@ class _InvoicesScreenState extends ConsumerState<InvoicesScreen>
             (i.partyType == 'supplier' && i.direction == 'credit_payable') ||
             (i.partyType == 'customer' && i.direction == 'debit_receivable'))
         .fold<double>(0.0, (s, e) => s + e.baseAmount);
+    final totalPriorStatementOffsets = _legacyInvoices
+        .where((i) =>
+            (i.partyType == 'supplier' && i.direction == 'debit_receivable') ||
+            (i.partyType == 'customer' && i.direction == 'credit_payable'))
+        .fold<double>(0.0, (s, e) => s + e.baseAmount);
     final totalVouchers =
         _settlementVouchers.fold<double>(0.0, (s, e) => s + e.amount);
     final totalRemainingAll = _partySummaryByKey.values
@@ -510,21 +515,29 @@ class _InvoicesScreenState extends ConsumerState<InvoicesScreen>
               const Icon(Icons.history_edu_rounded,
                   color: Colors.amberAccent, size: 20),
               Text(
-                'إجمالي الفواتير القديمة: ${_fmt.format(totalOldDebts)} ر.ي',
+                'أصل الفواتير القديمة (قبل التسديد): ${_fmt.format(totalOldDebts)} ر.ي',
                 style: const TextStyle(
                     color: Colors.white,
                     fontWeight: FontWeight.bold,
                     fontSize: 12.5),
               ),
+              if (totalPriorStatementOffsets > 0.01)
+                Text(
+                  'دفعات سابقة بالكشف: ${_fmt.format(totalPriorStatementOffsets)} ر.ي',
+                  style: const TextStyle(
+                      color: Color(0xFF93C5FD),
+                      fontWeight: FontWeight.bold,
+                      fontSize: 12.5),
+                ),
               Text(
-                'إجمالي سندات التسديد المسجلة (${_settlementVouchers.length}): ${_fmt.format(totalVouchers)} ر.ي',
+                'سندات التسديد الجديدة (${_settlementVouchers.length}): ${_fmt.format(totalVouchers)} ر.ي',
                 style: const TextStyle(
                     color: Color(0xFF34D399),
                     fontWeight: FontWeight.bold,
                     fontSize: 12.5),
               ),
               Text(
-                'صافي المتبقي الموحّد (قديم + جديد - مسدد): ${_fmt.format(totalRemainingAll)} ر.ي',
+                'صافي المتبقي الفعلي الآن: ${_fmt.format(totalRemainingAll)} ر.ي',
                 style: const TextStyle(
                     color: Color(0xFFFBBF24),
                     fontWeight: FontWeight.bold,

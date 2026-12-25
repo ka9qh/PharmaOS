@@ -116,7 +116,8 @@ class SupabaseCloudBackupService {
   static const String bgVbsLauncherFileName = 'pharmaos_bg_backup_sync.vbs';
   static const String windowsTaskName = 'PharmaOS_CloudBackup_AutoSync';
 
-  static const int rollingCloudKeepCount = 14;
+  /// عدد النسخ الدوّارة المحفوظة في Supabase Storage لكل فرع معزول (آخر 3 أيام)
+  static const int rollingCloudKeepCount = 3;
 
   /// مسار معزول 100% لكل صيدلية ولكل فرع داخل حاوية `backups` (النسخة الأخيرة)
   static String buildIsolatedObjectPath({
@@ -255,7 +256,7 @@ class SupabaseCloudBackupService {
         } catch (_) {}
       }
 
-      // 1. رفع النسخة الدوّارة المؤرّخة (آخر 14 نسخة لكل فرع معزول)
+      // 1. رفع النسخة الدوّارة المؤرّخة (آخر 3 أيام دوّارة لكل فرع معزول)
       final rollingUri = Uri.parse('$url/storage/v1/object/$bucketName/$rollingObjectPath');
       await client
           .post(
@@ -267,7 +268,7 @@ class SupabaseCloudBackupService {
             },
             body: bytes,
           )
-          .timeout(const Duration(seconds: 35));
+          .timeout(const Duration(seconds: 45));
 
       // 1.5 تحديث مؤشر latest_backup.pharmaos_backup للتوافق العكسي مع الاستعادة السريعة
       final storageUri = Uri.parse('$url/storage/v1/object/$bucketName/$objectPath');
@@ -281,9 +282,9 @@ class SupabaseCloudBackupService {
             },
             body: bytes,
           )
-          .timeout(const Duration(seconds: 35));
+          .timeout(const Duration(seconds: 45));
 
-      // 1.6 الاحتفاظ بآخر 14 نسخة دوّارة فقط داخل مجلد الفرع في Supabase Storage
+      // 1.6 الاحتفاظ بآخر 3 نسخ (3 أيام) دوّارة فقط داخل مجلد الفرع في Supabase Storage وحذف الأقدم تلقائياً
       try {
         final safeBranch = branchId > 0 ? branchId : 0;
         final folderPrefix = 'pharmacy_$pharmacyId/branch_$safeBranch';
@@ -660,6 +661,8 @@ class SupabaseCloudBackupService {
   static Future<void> writePendingBackupManifest({
     required File backupFile,
     required String triggerReason,
+    bool needSupabase = true,
+    bool needTelegram = true,
     TenantConfig? tenantOverride,
     Directory? supportDirOverride,
   }) async {
@@ -674,7 +677,7 @@ class SupabaseCloudBackupService {
         await supportDir.create(recursive: true);
       }
 
-      // سياسة النسخ الدوّارة (آخر 14 نسخة بتاريخ ووقت — عدم حذف النسخ التاريخية!)
+      // سياسة النسخ الدوّارة المحلية (آخر 14 نسخة بتاريخ ووقت — عدم حذف النسخ التاريخية!)
       await CompactBackupBuilder.pruneRollingBackupsInDirectory(
         backupFile.parent,
         keepFile: backupFile,
@@ -704,6 +707,8 @@ class SupabaseCloudBackupService {
         'file_size_bytes': bytes.length,
         'device_code': deviceCode,
         'trigger_reason': triggerReason,
+        'need_supabase': needSupabase,
+        'need_telegram': needTelegram,
         'queued_at': DateTime.now().toUtc().toIso8601String(),
       };
 
@@ -768,13 +773,13 @@ try {
 
 if (-not \$m -or -not \$m.supabase_url -or -not \$m.license_key) { exit 0 }
 
-# البحث عن أحدث ملف أوفلاين (وإن وجد أكثر من ملف يتم اختيار الأحدث وحذف الأقدم)
+# البحث عن أحدث ملف أوفلاين واحد فقط (والاحتفاظ بآخر 14 نسخة محلية دوّارة بدون حذف النسخ التاريخية)
 \$targetFile = \$null
 if (\$m.backup_dir_path -and (Test-Path \$m.backup_dir_path)) {
   \$allBackups = Get-ChildItem -Path \$m.backup_dir_path -Filter '*.pharmaos_backup' -File | Sort-Object LastWriteTime -Descending
   if (\$allBackups.Count -gt 0) {
     \$targetFile = \$allBackups[0]
-    for (\$i = 1; \$i -lt \$allBackups.Count; \$i++) {
+    for (\$i = 14; \$i -lt \$allBackups.Count; \$i++) {
       Remove-Item -Path \$allBackups[\$i].FullName -Force -ErrorAction SilentlyContinue
     }
   }

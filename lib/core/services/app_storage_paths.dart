@@ -13,10 +13,39 @@ class AppStoragePaths {
 
   static const String licenseVaultFileName = 'pharmaos_license_vault.json';
   static const String deviceIdFileName = 'pharmaos_device_id.txt';
+  static const String hiddenBackupsFolderName = 'backups';
+  static const String pendingUpdatesFolderName = 'pending_updates';
 
   /// المجلد الثابت الرسمي لبيانات الصيدلية (AppData\Roaming\com.example\pharmaos على Windows)
   static Future<Directory> getStableDataDir() async {
     final dir = await getApplicationSupportDirectory();
+    if (!await dir.exists()) {
+      await dir.create(recursive: true);
+    }
+    return dir;
+  }
+
+  /// المسار المخفي العميق للنسخ الاحتياطية المضغوطة (14 يوماً دوّاراً):
+  /// C:\Users\<user>\AppData\Roaming\com.example\pharmaos\backups (مع تفعيل سمة الإخفاء +h على Windows)
+  static Future<Directory> getHiddenBackupsDir({Directory? baseDirOverride}) async {
+    final baseDir = baseDirOverride ?? await getStableDataDir();
+    final dir = Directory(p.join(baseDir.path, hiddenBackupsFolderName));
+    final existed = await dir.exists();
+    if (!existed) {
+      await dir.create(recursive: true);
+    }
+    if (Platform.isWindows) {
+      try {
+        await Process.run('attrib', ['+h', dir.path], runInShell: false);
+      } catch (_) {}
+    }
+    return dir;
+  }
+
+  /// مجلد ثابت لحفظ ملفات التنزيل الجزئية للتحديثات (لاستئناف التنزيل من حيث توقف)
+  static Future<Directory> getPendingUpdatesDir({Directory? baseDirOverride}) async {
+    final baseDir = baseDirOverride ?? await getStableDataDir();
+    final dir = Directory(p.join(baseDir.path, pendingUpdatesFolderName));
     if (!await dir.exists()) {
       await dir.create(recursive: true);
     }
