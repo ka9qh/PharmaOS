@@ -23,8 +23,12 @@ void main() async {
       await targetDir.create(recursive: true);
     }
 
-    // 0. Clean leftover junk tarballs or duplicate top-level assets folder
-    for (final junkName in ['sqlite.tar.gz', 'sqlite-autoconf-3420000.tar.gz']) {
+    // 0. Clean leftover junk tarballs, temporary one-off recovery seeds, or duplicate top-level assets folder
+    for (final junkName in [
+      'sqlite.tar.gz',
+      'sqlite-autoconf-3420000.tar.gz',
+      'rabie_466_recovery_seed.pharmaos_backup',
+    ]) {
       final jf = File(p.join(targetDir.path, junkName));
       if (await jf.exists()) {
         try {
@@ -253,6 +257,8 @@ void _sanitizeDeliveryDatabase(String dbPath) {
       'warehouse_transfers',
       'stock_transfers',
       'needed_items',
+      'fiscal_year_snapshots',
+      'fiscal_years',
     ];
 
     db.execute('BEGIN TRANSACTION;');
@@ -267,6 +273,7 @@ void _sanitizeDeliveryDatabase(String dbPath) {
         'DELETE FROM settings WHERE key IN ('
         "'ai_agent_learning_memory_v1',"
         "'license_paused_by_admin_v1',"
+        "'license_revoked_by_admin_v1',"
         "'license_lock_reason_v1',"
         "'pharmacy_phone',"
         "'pharmacy_address',"
