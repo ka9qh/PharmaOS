@@ -1,10 +1,9 @@
-// بطاقة إدارة المزامنة السحابية وقاعدة بيانات Supabase وفحص الاتصال الحقيقي - PharmaOS
+// بطاقة حالة المزامنة السحابية المقفلة للأمان وفحص الاتصال الحقيقي - PharmaOS
+// المزامنة السحابية مفعّلة إجبارياً ولا يمكن تعطيلها أو تعديل إعدادات السيرفر من قِبل المستخدم.
+
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
-import '../../../../core/di/service_locator.dart';
 import '../../../../core/services/cloud_sync_service.dart';
-import '../../../../core/services/license_service.dart';
-import '../../domain/repositories/settings_repository.dart';
 
 class CloudSyncCard extends StatefulWidget {
   const CloudSyncCard({super.key});
@@ -14,18 +13,11 @@ class CloudSyncCard extends StatefulWidget {
 }
 
 class _CloudSyncCardState extends State<CloudSyncCard> {
-  final _pharmacyNameCtrl = TextEditingController();
-  final _urlCtrl = TextEditingController();
-  final _keyCtrl = TextEditingController();
-
-  bool _isSyncEnabled = true;
   bool _isSyncing = false;
   bool _isTesting = false;
   bool? _isOnline;
-  bool _isDnsError = false;
-  bool _showServerFields = false;
   DateTime? _lastSyncTime;
-  String _serverStatus = 'جاري فحص الاتصال بالسيرفر...';
+  String _serverStatus = 'جاري فحص الاتصال بالسحابة...';
 
   @override
   void initState() {
@@ -33,38 +25,11 @@ class _CloudSyncCardState extends State<CloudSyncCard> {
     _loadSyncStatus();
   }
 
-  @override
-  void dispose() {
-    _pharmacyNameCtrl.dispose();
-    _urlCtrl.dispose();
-    _keyCtrl.dispose();
-    super.dispose();
-  }
-
   Future<void> _loadSyncStatus() async {
-    final enabled = await CloudSyncService.isCloudSyncEnabled();
     final lastTime = await CloudSyncService.getLastSyncTime();
-    final url = await CloudSyncService.getSupabaseUrl();
-    final key = await CloudSyncService.getSupabaseAnonKey();
-    final tenant = await LicenseService.getTenantConfig();
-
-    String pharmacyName = tenant.pharmacyName;
-    try {
-      if (sl.isRegistered<SettingsRepository>()) {
-        final s = await sl<SettingsRepository>().load();
-        if (s.pharmacyName.trim().isNotEmpty) {
-          pharmacyName = s.pharmacyName.trim();
-        }
-      }
-    } catch (_) {}
-
     if (mounted) {
       setState(() {
-        _isSyncEnabled = enabled;
         _lastSyncTime = lastTime;
-        _urlCtrl.text = url;
-        _keyCtrl.text = key;
-        _pharmacyNameCtrl.text = pharmacyName;
       });
     }
     await _testConnection(silent: true);
@@ -74,7 +39,7 @@ class _CloudSyncCardState extends State<CloudSyncCard> {
     if (!silent && mounted) {
       setState(() {
         _isTesting = true;
-        _serverStatus = 'جاري فحص الاتصال بسيرفر Supabase...';
+        _serverStatus = 'جاري فحص الاتصال بالسحابة (Supabase)...';
       });
     }
     final res = await CloudSyncService.testCloudConnection();
@@ -82,49 +47,14 @@ class _CloudSyncCardState extends State<CloudSyncCard> {
     setState(() {
       _isTesting = false;
       _isOnline = res.ok;
-      _isDnsError = res.isDnsError;
-      _serverStatus = res.message;
+      _serverStatus = res.ok ? 'متصل بسحابة سوبا بيس بنجاح ✓' : 'غير متصل بالإنترنت حالياً (تُحفظ البيانات وتُزامن تلقائياً فور عودة النت)';
     });
-  }
-
-  Future<void> _saveSettingsAndTest() async {
-    final newName = _pharmacyNameCtrl.text.trim();
-    final newUrl = _urlCtrl.text.trim();
-    final newKey = _keyCtrl.text.trim();
-
-    if (newUrl.startsWith('http')) {
-      await CloudSyncService.setCustomSupabaseConfig(newUrl, newKey);
-    }
-
-    if (newName.isNotEmpty) {
-      final tenant = await LicenseService.getTenantConfig();
-      await LicenseService.saveTenantConfig(tenant.copyWith(pharmacyName: newName));
-      try {
-        if (sl.isRegistered<SettingsRepository>()) {
-          final repo = sl<SettingsRepository>();
-          final current = await repo.load();
-          await repo.save(current.copyWith(pharmacyName: newName));
-        }
-      } catch (_) {}
-    }
-
-    await _testConnection();
-    if (mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(_isOnline == true
-              ? 'تم حفظ الإعدادات وتأكيد الاتصال السحابي بنجاح'
-              : _serverStatus),
-          backgroundColor: _isOnline == true ? Colors.teal : Colors.orange.shade800,
-        ),
-      );
-    }
   }
 
   Future<void> _performSync() async {
     setState(() {
       _isSyncing = true;
-      _serverStatus = 'جاري المزامنة الشاملة مع سيرفر Supabase...';
+      _serverStatus = 'جاري المزامنة الشاملة مع سحابة سوبا بيس...';
     });
 
     final result = await CloudSyncService.triggerFullSync();
@@ -134,8 +64,8 @@ class _CloudSyncCardState extends State<CloudSyncCard> {
       setState(() {
         _isSyncing = false;
         _serverStatus = result.isSuccess
-            ? 'تمت المزامنة الشاملة بنجاح'
-            : (result.message ?? 'تعذر الاتصال بالسيرفر');
+            ? 'تمت المزامنة الشاملة بنجاح ✓'
+            : (result.message ?? 'تعذر الاتصال بالسحابة حالياً');
         if (result.isSuccess) _lastSyncTime = DateTime.now();
       });
 
@@ -153,10 +83,10 @@ class _CloudSyncCardState extends State<CloudSyncCard> {
     final online = _isOnline == true;
     final statusColor = _isOnline == null
         ? Colors.blueGrey
-        : (online ? Colors.teal : Colors.red.shade700);
+        : (online ? Colors.teal : Colors.orange.shade700);
     final statusLabel = _isOnline == null
         ? 'جاري الفحص...'
-        : (online ? 'متصل بالسيرفر' : 'غير متصل / السيرفر متوقف');
+        : (online ? 'متصل بالسيرفر' : 'أوفلاين — مزامنة تلقائية');
 
     return Card(
       elevation: 0,
@@ -210,7 +140,7 @@ class _CloudSyncCardState extends State<CloudSyncCard> {
                       const SizedBox(height: 3),
                       Text(
                         _serverStatus,
-                        style: TextStyle(fontSize: 12, color: online ? Colors.teal.shade700 : Colors.red.shade700),
+                        style: TextStyle(fontSize: 12, color: online ? Colors.teal.shade700 : Colors.orange.shade800),
                       ),
                       if (_lastSyncTime != null)
                         Text(
@@ -220,49 +150,43 @@ class _CloudSyncCardState extends State<CloudSyncCard> {
                     ],
                   ),
                 ),
-                Switch(
-                  value: _isSyncEnabled,
-                  activeColor: Colors.teal,
-                  onChanged: (val) async {
-                    setState(() => _isSyncEnabled = val);
-                    await CloudSyncService.setCloudSyncEnabled(val);
-                  },
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFECFDF5),
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(color: const Color(0xFF6EE7B7)),
+                  ),
+                  child: const Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(Icons.lock_rounded, size: 14, color: Color(0xFF047857)),
+                      SizedBox(width: 5),
+                      Text(
+                        'مفعّلة تلقائياً (محمية)',
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.bold,
+                          color: Color(0xFF047857),
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
               ],
             ),
-            if (_isDnsError) ...[
-              const SizedBox(height: 10),
-              Container(
-                padding: const EdgeInsets.all(10),
-                decoration: BoxDecoration(
-                  color: Colors.amber.shade50,
-                  borderRadius: BorderRadius.circular(10),
-                  border: Border.all(color: Colors.amber.shade300),
-                ),
-                child: const Text(
-                  'تنبيه: عنوان السيرفر السحابي لا يستجيب (Failed host lookup). يعني ذلك أن مشروع Supabase متوقف مؤقتاً (Paused) أو تغير رابطه. افتح لوحة Supabase واضغط Restore Project، أو عدّل رابط المشروع أدناه ثم اضغط حفظ وفحص.',
-                  style: TextStyle(fontSize: 12, color: Color(0xFF92400E)),
-                ),
-              ),
-            ],
             const SizedBox(height: 12),
             const Divider(),
             const SizedBox(height: 8),
             Row(
               children: [
-                Expanded(
+                const Expanded(
                   child: Text(
-                    'الرابط السحابي النشط: ${_urlCtrl.text}',
-                    style: const TextStyle(fontSize: 11.5, color: Colors.blueGrey),
+                    'المزامنة السحابية مفعّلة إجبارياً ومؤمّنة لحماية بيانات الصيدلية وربط تطبيق المدير والفروع.',
+                    style: TextStyle(fontSize: 11.5, color: Colors.blueGrey),
                     overflow: TextOverflow.ellipsis,
                   ),
                 ),
-                TextButton.icon(
-                  onPressed: () => setState(() => _showServerFields = !_showServerFields),
-                  icon: Icon(_showServerFields ? Icons.expand_less : Icons.tune, size: 17),
-                  label: const Text('تعديل اسم الصيدلية / السيرفر'),
-                ),
-                const SizedBox(width: 6),
                 OutlinedButton.icon(
                   onPressed: _isTesting ? null : () => _testConnection(),
                   icon: const Icon(Icons.network_check, size: 17),
@@ -278,48 +202,10 @@ class _CloudSyncCardState extends State<CloudSyncCard> {
                       ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2))
                       : const Icon(Icons.sync_rounded, size: 18),
                   label: const Text('مزامنة سحابية الآن'),
-                  onPressed: (_isSyncing || !_isSyncEnabled) ? null : _performSync,
+                  onPressed: _isSyncing ? null : _performSync,
                 ),
               ],
             ),
-            if (_showServerFields) ...[
-              const SizedBox(height: 12),
-              TextField(
-                controller: _pharmacyNameCtrl,
-                decoration: const InputDecoration(
-                  labelText: 'الاسم الرسمي للصيدلية (يظهر في تطبيق المدير والباركود)',
-                  border: OutlineInputBorder(),
-                  isDense: true,
-                ),
-              ),
-              const SizedBox(height: 10),
-              TextField(
-                controller: _urlCtrl,
-                decoration: const InputDecoration(
-                  labelText: 'رابط مشروع Supabase URL',
-                  border: OutlineInputBorder(),
-                  isDense: true,
-                ),
-              ),
-              const SizedBox(height: 10),
-              TextField(
-                controller: _keyCtrl,
-                decoration: const InputDecoration(
-                  labelText: 'مفتاح Supabase Anon Key',
-                  border: OutlineInputBorder(),
-                  isDense: true,
-                ),
-              ),
-              const SizedBox(height: 10),
-              Align(
-                alignment: Alignment.centerLeft,
-                child: FilledButton.icon(
-                  onPressed: _isTesting ? null : _saveSettingsAndTest,
-                  icon: const Icon(Icons.save_outlined, size: 18),
-                  label: const Text('حفظ الاسم وإعدادات السيرفر وفحص الاتصال'),
-                ),
-              ),
-            ],
           ],
         ),
       ),

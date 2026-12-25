@@ -119,14 +119,14 @@ class CloudSyncService {
     }
   }
 
+  /// المزامنة السحابية مفعّلة إجبارياً ودائماً ولا يمكن إيقافها من قِبل المستخدم لحماية البيانات وتطبيق المدير
   static Future<bool> isCloudSyncEnabled() async {
-    final prefs = await SharedPreferences.getInstance();
-    return prefs.getBool(_prefCloudSyncEnabled) ?? true;
+    return true;
   }
 
   static Future<void> setCloudSyncEnabled(bool enabled) async {
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setBool(_prefCloudSyncEnabled, enabled);
+    await prefs.setBool(_prefCloudSyncEnabled, true);
   }
 
   static Future<String> getSupabaseUrl() async {

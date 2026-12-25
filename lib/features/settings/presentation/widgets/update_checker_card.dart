@@ -137,7 +137,7 @@ class _UpdateCheckerCardState extends State<UpdateCheckerCard> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      'تحديثات النظام التلقائية من GitHub (OTA Updates)',
+                      'تحديثات النظام التلقائية السحابية (PharmaOS OTA)',
                       style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
                     ),
                     Text(
