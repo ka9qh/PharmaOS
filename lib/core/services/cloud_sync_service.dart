@@ -11,9 +11,29 @@ import '../config/supabase_config.dart';
 import '../di/service_locator.dart';
 import '../database/app_database.dart';
 import 'license_service.dart';
+import 'connectivity_monitor_service.dart';
 import 'device_branch_manager_service.dart';
 import 'shift_manager_service.dart';
 import 'wanted_medicines_service.dart';
+import '../../features/settings/domain/repositories/settings_repository.dart';
+
+class PharmacyProfileUpdateResult {
+  final bool ok;
+  final String message;
+  final bool isOffline;
+  final bool needsSqlMigration;
+  final String? updatedName;
+  final String? updatedPhone;
+
+  const PharmacyProfileUpdateResult({
+    required this.ok,
+    required this.message,
+    this.isOffline = false,
+    this.needsSqlMigration = false,
+    this.updatedName,
+    this.updatedPhone,
+  });
+}
 
 class CloudSyncResult {
   final bool isSuccess;
@@ -42,6 +62,173 @@ class CloudSyncService {
   static Timer? _periodicTimer;
   static void Function(int pharmacyId, int branchId, String reason)?
       onSyncCompleted;
+
+  /// خطافات اختبارية حصرية للتحقق الآلي من تحديث بيانات الصيدلية أونلاين/أوفلاين
+  @visibleForTesting
+  static Future<bool> Function()? testOnlineCheckOverride;
+
+  @visibleForTesting
+  static Future<http.Response> Function(
+    Uri uri,
+    Map<String, String> headers,
+    String body,
+  )? testProfileRpcOverride;
+
+  /// تحديث بيانات الصيدلية (الاسم / رقم التواصل / العنوان) عبر الإنترنت فقط مع مزامنة ذرية مؤكدة في Supabase
+  /// - يرفض التعديل كلياً في وضع الأوفلاين لمنع أي تعارض أو تلف في بيانات الصيدلية.
+  /// - يُرسل التعديل أولاً إلى دالة Supabase الآمنة (pharmaos_update_pharmacy_profile) المحمية بـ x-license-key.
+  /// - لا يحفظ محلياً (SettingsRepository و TenantConfig) إلا بعد تأكيد السحابة (HTTP 200/204).
+  /// - يحافظ بالكامل على pharmacyId و licenseKey و branchId و deviceId و isActivated دون أي مساس.
+  static Future<PharmacyProfileUpdateResult> updatePharmacyProfileOnline({
+    required String pharmacyName,
+    String? pharmacyPhone,
+    String? pharmacyAddress,
+  }) async {
+    final cleanName = pharmacyName.trim();
+    if (cleanName.length < 2 || cleanName.length > 200) {
+      return const PharmacyProfileUpdateResult(
+        ok: false,
+        message: 'يرجى إدخال اسم صيدلية صحيح (من حرفين إلى 200 حرف).',
+      );
+    }
+
+    final cleanPhone = pharmacyPhone?.trim();
+    final cleanAddress = pharmacyAddress?.trim();
+
+    // 1. إلزام الاتصال الفعلي بالإنترنت — ممنوع تعديل البيانات السحابية أوفلاين
+    final online = testOnlineCheckOverride != null
+        ? await testOnlineCheckOverride!()
+        : await ConnectivityMonitorService.checkOnlineNow();
+    if (!online) {
+      return const PharmacyProfileUpdateResult(
+        ok: false,
+        isOffline: true,
+        message:
+            'تعديل بيانات الصيدلية مرتبط مباشرة بقاعدة البيانات السحابية ويتطلب اتصالاً بالإنترنت — يرجى الاتصال بالإنترنت أولاً ثم إعادة المحاولة.',
+      );
+    }
+
+    // 2. التحقق من وجود ترخيص نشط وسليم
+    final tenant = await LicenseService.getTenantConfig();
+    final pharmacyIntId = _resolveIntId(tenant.pharmacyId, 0);
+    if (!tenant.isActivated ||
+        tenant.pausedByAdmin ||
+        tenant.licenseKey.trim().isEmpty ||
+        pharmacyIntId <= 0) {
+      return const PharmacyProfileUpdateResult(
+        ok: false,
+        message:
+            'لا يمكن تعديل بيانات الصيدلية لأن الترخيص غير مفعّل أو موقوف حالياً.',
+      );
+    }
+
+    // 3. إرسال التعديل المؤمّن إلى دالة Supabase RPC المحمية بـ x-license-key
+    final supabaseUrl = await getSupabaseUrl();
+    final apiKey = await getSupabaseAnonKey();
+    final uri = Uri.parse(
+      '$supabaseUrl/rest/v1/rpc/pharmaos_update_pharmacy_profile',
+    );
+    final headers = {
+      ..._getHeaders(apiKey, licenseKey: tenant.licenseKey),
+      'Prefer': 'return=representation',
+    };
+    final payload = <String, dynamic>{
+      'p_name': cleanName,
+      if (cleanPhone != null) 'p_phone': cleanPhone,
+      if (cleanAddress != null) 'p_address': cleanAddress,
+    };
+    final encodedBody = jsonEncode(payload);
+
+    http.Response res;
+    try {
+      if (testProfileRpcOverride != null) {
+        res = await testProfileRpcOverride!(uri, headers, encodedBody);
+      } else {
+        res = await http
+            .post(uri, headers: headers, body: encodedBody)
+            .timeout(const Duration(seconds: 12));
+      }
+    } catch (e) {
+      return PharmacyProfileUpdateResult(
+        ok: false,
+        isOffline: true,
+        message:
+            'تعذر الوصول إلى قاعدة البيانات السحابية لتأكيد التعديل (تحقق من اتصال الإنترنت) — لم يتم تعديل البيانات محلياً لمنع التعارض.',
+      );
+    }
+
+    // 4. معالجة رد السحابة بصرامة (لا حفظ محلي قبل التأكيد!)
+    if (res.statusCode < 200 || res.statusCode >= 300) {
+      final bodyLower = res.body.toLowerCase();
+      if (res.statusCode == 404 || bodyLower.contains('pgrst202')) {
+        return const PharmacyProfileUpdateResult(
+          ok: false,
+          needsSqlMigration: true,
+          message:
+              'دالة تحديث بيانات الصيدلية الآمنة (pharmaos_update_pharmacy_profile) غير مفعّلة بعد في Supabase — يرجى تنفيذ ملف الترقية SQL أولاً ثم إعادة المحاولة.',
+        );
+      }
+      if (res.statusCode == 401 ||
+          res.statusCode == 403 ||
+          bodyLower.contains('42501') ||
+          bodyLower.contains('unauthorized')) {
+        return const PharmacyProfileUpdateResult(
+          ok: false,
+          message:
+              'رفضت قاعدة البيانات السحابية التعديل: تأكد من أن ترخيص الصيدلية نشط ومصرح له.',
+        );
+      }
+      return PharmacyProfileUpdateResult(
+        ok: false,
+        message:
+            'فشل حفظ التعديل في سوبا بيس (HTTP ${res.statusCode}) — لم يتم تعديل البيانات محلياً لمنع أي خلل أو تعارض.',
+      );
+    }
+
+    // 5. استخلاص القيم المؤكدة من رد Supabase ثم الحفظ المحلي المتزامن
+    String confirmedName = cleanName;
+    String? confirmedPhone = cleanPhone;
+    try {
+      if (res.body.trim().isNotEmpty) {
+        final decoded = jsonDecode(res.body);
+        if (decoded is Map) {
+          final n = decoded['name']?.toString().trim();
+          if (n != null && n.isNotEmpty) confirmedName = n;
+          if (decoded.containsKey('phone') && decoded['phone'] != null) {
+            confirmedPhone = decoded['phone'].toString().trim();
+          }
+        }
+      }
+    } catch (_) {}
+
+    // حفظ الاسم الجديد في خزنة الترخيص مع الحفاظ التام على بقية الحقول الحساسة
+    final updatedTenant = tenant.copyWith(pharmacyName: confirmedName);
+    await LicenseService.saveTenantConfig(updatedTenant);
+
+    // حفظ الاسم ورقم التواصل في قاعدة الإعدادات المحلية
+    if (sl.isRegistered<SettingsRepository>()) {
+      final repo = sl<SettingsRepository>();
+      final currentSettings = await repo.load();
+      await repo.save(
+        currentSettings.copyWith(
+          pharmacyName: confirmedName,
+          pharmacyPhone: confirmedPhone ?? currentSettings.pharmacyPhone,
+        ),
+      );
+    }
+
+    AppRefreshBus.notify('pharmacy_profile_updated');
+    if (testProfileRpcOverride == null) {
+      scheduleSync(reason: 'pharmacy_profile_updated');
+    }
+
+    return PharmacyProfileUpdateResult(
+      ok: true,
+      updatedName: confirmedName,
+      updatedPhone: confirmedPhone,
+      message: 'تم تعديل ومزامنة بيانات الصيدلية في سوبا بيس والنظام بنجاح ✓',
+    );
+  }
 
   bool get isSyncing => _isSyncing;
 

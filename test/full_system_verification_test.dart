@@ -1,4 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
 import 'package:drift/native.dart';
 import 'package:drift/drift.dart' as drift;
 import 'package:get_it/get_it.dart';
@@ -94,6 +95,8 @@ void main() {
   });
 
   tearDown(() async {
+    DeviceBranchManagerService.testOnlineCheckOverride = null;
+    DeviceBranchManagerService.testCloudPostOverride = null;
     await db.close();
   });
 
@@ -135,6 +138,11 @@ void main() {
           isActivated: true,
         ),
       );
+      // محاكاة الاتصال المؤكد بالسحابة لاختبار إنشاء الفرع والجهاز
+      DeviceBranchManagerService.testOnlineCheckOverride = () async => true;
+      DeviceBranchManagerService.testCloudPostOverride =
+          (uri, headers, body) async => http.Response('', 201);
+
       final newBranch = await DeviceBranchManagerService.addBranch(name: 'فرع الأمل', code: 'BR-02');
       expect(newBranch.name, 'فرع الأمل');
       expect(newBranch.token, startsWith('BR02-'));

@@ -17,6 +17,7 @@ import '../../../hardware/presentation/screens/hardware_management_screen.dart';
 import '../../../../core/di/service_locator.dart';
 import '../../../../core/errors/app_exceptions.dart';
 import '../../../../core/security/role_guard.dart';
+import '../../../../core/services/cloud_sync_service.dart';
 import '../../../../core/services/screenshot_service.dart';
 import '../../../../core/services/ai_floating_settings_service.dart';
 import '../../../auth/presentation/providers/auth_provider.dart';
@@ -60,12 +61,26 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   bool _obscureAdminNew = true;
   
   bool _initialized = false;
+  String? _lastSyncedPharmacyName;
+  String? _lastSyncedPharmacyPhone;
   String? _nameError, _reorderError;
 
   void _syncControllers(PharmacySettings settings) {
-    if (_initialized) return;
+    if (_initialized) {
+      if (_lastSyncedPharmacyName != settings.pharmacyName) {
+        _nameController.text = settings.pharmacyName;
+        _lastSyncedPharmacyName = settings.pharmacyName;
+      }
+      if (_lastSyncedPharmacyPhone != settings.pharmacyPhone) {
+        _phoneController.text = settings.pharmacyPhone;
+        _lastSyncedPharmacyPhone = settings.pharmacyPhone;
+      }
+      return;
+    }
     _nameController.text = settings.pharmacyName;
     _phoneController.text = settings.pharmacyPhone;
+    _lastSyncedPharmacyName = settings.pharmacyName;
+    _lastSyncedPharmacyPhone = settings.pharmacyPhone;
     _currencyController.text = settings.currencyLabel;
     _reorderController.text = settings.defaultReorderLevel.toString();
     _savePathController.text = settings.savePath;
@@ -175,10 +190,43 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     });
     if (nameError != null || reorderError != null) return;
 
+    final current = ref.read(settingsNotifierProvider).settings;
+    final newName = _nameController.text.trim();
+    final newPhone = _phoneController.text.trim();
+    final profileChanged =
+        newName != current.pharmacyName.trim() || newPhone != current.pharmacyPhone.trim();
+
+    String effectiveName = current.pharmacyName;
+    String effectivePhone = current.pharmacyPhone;
+
+    // أي تعديل على اسم الصيدلية أو رقمها مرتبط بقاعدة البيانات السحابية ويتطلب اتصالاً بالإنترنت
+    if (profileChanged) {
+      final cloudRes = await CloudSyncService.updatePharmacyProfileOnline(
+        pharmacyName: newName,
+        pharmacyPhone: newPhone,
+      );
+      if (!cloudRes.ok) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(cloudRes.message),
+              backgroundColor: Colors.red.shade700,
+              duration: const Duration(seconds: 6),
+            ),
+          );
+        }
+        return;
+      }
+      effectiveName = cloudRes.updatedName ?? newName;
+      effectivePhone = cloudRes.updatedPhone ?? newPhone;
+      _lastSyncedPharmacyName = effectiveName;
+      _lastSyncedPharmacyPhone = effectivePhone;
+    }
+
     await ref.read(settingsNotifierProvider.notifier).save(
           PharmacySettings(
-            pharmacyName: _nameController.text.trim(),
-            pharmacyPhone: _phoneController.text.trim(),
+            pharmacyName: effectiveName,
+            pharmacyPhone: effectivePhone,
             currencyLabel:
                 _currencyController.text.trim().isEmpty ? 'ريال' : _currencyController.text.trim(),
             defaultReorderLevel: int.parse(_reorderController.text),
@@ -190,12 +238,21 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
             absenceDeductionAmount: double.tryParse(_absenceDeductionController.text) ?? 0.0,
             taxEnabled: _taxEnabled,
             taxRate: double.tryParse(_taxRateController.text) ?? 15.0,
-            disabledModules: ref.read(settingsNotifierProvider).settings.disabledModules,
+            disabledModules: current.disabledModules,
           ),
         );
 
     if (mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('تم حفظ الإعدادات')));
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            profileChanged
+                ? 'تم حفظ الإعدادات ومزامنة بيانات الصيدلية مع سوبا بيس بنجاح ✓'
+                : 'تم حفظ الإعدادات بنجاح ✓',
+          ),
+          backgroundColor: Colors.teal.shade700,
+        ),
+      );
     }
   }
 
@@ -253,8 +310,29 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                   ),
                   const SizedBox(height: 16),
                   SettingsSectionCard(
-                    title: 'بيانات الصيدلية',
+                    title: 'بيانات الصيدلية (متزامنة أونلاين مع سوبا بيس)',
                     children: [
+                      Container(
+                        margin: const EdgeInsets.only(bottom: 12),
+                        padding: const EdgeInsets.all(10),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFF0FDF4),
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(color: const Color(0xFFBBF7D0)),
+                        ),
+                        child: const Row(
+                          children: [
+                            Icon(Icons.cloud_sync_outlined, size: 18, color: Color(0xFF15803D)),
+                            SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                'تعديل اسم الصيدلية أو رقم التواصل يتطلب اتصالاً بالإنترنت ليتم حفظه ومزامنته مباشرة مع سوبا بيس وتطبيق المدير بدون أي تعارض.',
+                                style: TextStyle(fontSize: 11.5, color: Color(0xFF166534)),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
                       TextField(
                         controller: _nameController,
                         decoration: InputDecoration(labelText: 'اسم الصيدلية', errorText: _nameError),

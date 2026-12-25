@@ -1,7 +1,7 @@
 name: pharmaos
 description: "PharmaOS - ظ†ط¸ط§ظ… ط¥ط¯ط§ط±ط© طµظٹط¯ظ„ظٹط© ظ…طھظƒط§ظ…ظ„ ظٹط¹ظ…ظ„ ط¨ط§ظ„ظƒط§ظ…ظ„ ط¯ظˆظ† ط¥ظ†طھط±ظ†طھ (Offline-First Pharmacy ERP)"
 publish_to: 'none'
-version: 1.0.11+11
+version: 1.0.12+12
 
 environment:
   sdk: '>=3.3.0 <4.0.0'

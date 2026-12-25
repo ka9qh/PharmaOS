@@ -7,6 +7,7 @@ import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'cloud_sync_service.dart';
+import 'connectivity_monitor_service.dart';
 import 'license_service.dart';
 import 'package:http/http.dart' as http;
 
@@ -188,7 +189,16 @@ class DeviceBranchManagerService {
     if (pId <= 0 || tenantConfig.licenseKey.trim().isEmpty) {
       throw Exception('يجب تفعيل الصيدلية برمز تفعيل صالح قبل إنشاء فروع جديدة.');
     }
-    
+
+    // إلزام الاتصال بالإنترنت لأن الفروع مرتبطة بقاعدة البيانات السحابية
+    final online = testOnlineCheckOverride != null
+        ? await testOnlineCheckOverride!()
+        : await ConnectivityMonitorService.checkOnlineNow();
+    if (!online) {
+      throw Exception(
+          'إضافة فرع جديد مرتبط بقاعدة البيانات السحابية ويتطلب اتصالاً بالإنترنت أولاً.');
+    }
+
     // توليد رمز تفعيل فرع فريد وقصير وسهل الحفظ
     final shortToken = _generateShortBranchToken(code, pId);
 
@@ -199,35 +209,50 @@ class DeviceBranchManagerService {
       token: shortToken,
       createdAt: DateTime.now(),
     );
+
+    // مزامنة الفرع الجديد ورمزه مع Supabase أولاً قبل الحفظ المحلي لمنع أي تعارض
+    final url = await CloudSyncService.getSupabaseUrl();
+    final key = await CloudSyncService.getSupabaseAnonKey();
+    final uri = Uri.parse('$url/rest/v1/branches');
+    final headers = {
+      'apikey': key,
+      'Authorization': 'Bearer $key',
+      'x-license-key': tenantConfig.licenseKey,
+      'Content-Type': 'application/json',
+      'Prefer': 'return=minimal',
+    };
+    final body = jsonEncode({
+      'pharmacy_id': pId,
+      'name': name,
+      'branch_activation_key': shortToken,
+      'is_active': true,
+    });
+    final res = testCloudPostOverride != null
+        ? await testCloudPostOverride!(uri, headers, body)
+        : await http
+            .post(uri, headers: headers, body: body)
+            .timeout(const Duration(seconds: 10));
+    if (res.statusCode < 200 || res.statusCode >= 300) {
+      throw Exception(
+          'تعذر تسجيل الفرع الجديد في سوبا بيس (HTTP ${res.statusCode}) — يرجى التحقق من الاتصال والصلاحيات.');
+    }
+
     branches.add(newBranch);
     await saveBranches(branches);
 
-    // مزامنة الفرع الجديد ورمزه فورياً مع Supabase
-    try {
-      final url = await CloudSyncService.getSupabaseUrl();
-      final key = await CloudSyncService.getSupabaseAnonKey();
-      await http.post(
-        Uri.parse('$url/rest/v1/branches'),
-        headers: {
-          'apikey': key,
-          'Authorization': 'Bearer $key',
-          'x-license-key': tenantConfig.licenseKey,
-          'Content-Type': 'application/json',
-          'Prefer': 'return=minimal',
-        },
-        body: jsonEncode({
-          'pharmacy_id': pId,
-          'name': name,
-          'branch_activation_key': shortToken,
-          'is_active': true,
-        }),
-      ).timeout(const Duration(seconds: 10));
-    } catch (e) {
-      debugPrint('Failed to sync branch to cloud: $e');
-    }
-
     return newBranch;
   }
+
+  /// خطافات اختبارية للتحقق الآلي من شرط الاتصال بالإنترنت
+  @visibleForTesting
+  static Future<bool> Function()? testOnlineCheckOverride;
+
+  @visibleForTesting
+  static Future<http.Response> Function(
+    Uri uri,
+    Map<String, String> headers,
+    String body,
+  )? testCloudPostOverride;
 
   /// إضافة جهاز جديد وتوليد رمز تفعيل له ومزامنته مع السحابة
   /// الصيدلية الفردية (single) تسمح بعدة أجهزة كاشير داخل نفس الصيدلية/الفرع،
@@ -264,6 +289,15 @@ class DeviceBranchManagerService {
       throw Exception('يجب تفعيل الصيدلية برمز تفعيل صالح قبل إضافة أجهزة جديدة.');
     }
 
+    // إلزام الاتصال بالإنترنت لأن تسجيل الأجهزة مرتبط بجدول cloud_devices في Supabase
+    final online = testOnlineCheckOverride != null
+        ? await testOnlineCheckOverride!()
+        : await ConnectivityMonitorService.checkOnlineNow();
+    if (!online) {
+      throw Exception(
+          'إضافة جهاز جديد مرتبط بقاعدة البيانات السحابية ويتطلب اتصالاً بالإنترنت أولاً.');
+    }
+
     final newDev = DeviceConfig(
       id: 'dev-${DateTime.now().millisecondsSinceEpoch}',
       branchId: effectiveBranchId,
@@ -272,42 +306,48 @@ class DeviceBranchManagerService {
       isMainServer: isMainServer,
       createdAt: DateTime.now(),
     );
+
+    // مزامنة الجهاز الجديد إلى جدول cloud_devices في Supabase أولاً قبل الحفظ المحلي
+    final url = await CloudSyncService.getSupabaseUrl();
+    final key = await CloudSyncService.getSupabaseAnonKey();
+    final tenant = await LicenseService.getTenantConfig();
+    final bInt = int.tryParse(effectiveBranchId) ?? 0;
+    final uri = Uri.parse('$url/rest/v1/cloud_devices');
+    final headers = {
+      'apikey': key,
+      'Authorization': 'Bearer $key',
+      'x-license-key': tenant.licenseKey,
+      'Content-Type': 'application/json',
+      'Prefer': 'resolution=merge-duplicates,return=minimal',
+    };
+    final body = jsonEncode({
+      'pharmacy_id': pInt,
+      'branch_id': bInt,
+      'branch_name': effectiveBranchName,
+      'device_id': newDev.id,
+      'device_name': newDev.name,
+      'device_role': isMainServer ? 'server' : 'cashier',
+      'device_token': newDev.token,
+      'is_main_server': isMainServer,
+      'is_active': true,
+      'last_seen_at': DateTime.now().toIso8601String(),
+    });
+    final res = testCloudPostOverride != null
+        ? await testCloudPostOverride!(uri, headers, body)
+        : await http
+            .post(uri, headers: headers, body: body)
+            .timeout(const Duration(seconds: 8));
+    if (res.statusCode < 200 || res.statusCode >= 300) {
+      throw Exception(
+          'تعذر تسجيل الجهاز الجديد في سوبا بيس (HTTP ${res.statusCode}) — تحقق من الاتصال بالإنترنت.');
+    }
+
     devices.add(newDev);
     await saveDevices(devices);
 
-    // مزامنة الجهاز الجديد فورياً إلى جدول cloud_devices في Supabase
-    try {
-      final url = await CloudSyncService.getSupabaseUrl();
-      final key = await CloudSyncService.getSupabaseAnonKey();
-      final tenant = await LicenseService.getTenantConfig();
-      final bInt = int.tryParse(effectiveBranchId) ?? 0;
-      await http.post(
-        Uri.parse('$url/rest/v1/cloud_devices'),
-        headers: {
-          'apikey': key,
-          'Authorization': 'Bearer $key',
-          'x-license-key': tenant.licenseKey,
-          'Content-Type': 'application/json',
-          'Prefer': 'resolution=merge-duplicates,return=minimal',
-        },
-        body: jsonEncode({
-          'pharmacy_id': pInt,
-          'branch_id': bInt,
-          'branch_name': effectiveBranchName,
-          'device_id': newDev.id,
-          'device_name': newDev.name,
-          'device_role': isMainServer ? 'server' : 'cashier',
-          'device_token': newDev.token,
-          'is_main_server': isMainServer,
-          'is_active': true,
-          'last_seen_at': DateTime.now().toIso8601String(),
-        }),
-      ).timeout(const Duration(seconds: 8));
-    } catch (e) {
-      debugPrint('Device cloud sync note: $e');
+    if (testCloudPostOverride == null) {
+      CloudSyncService.scheduleSync(reason: 'device_added');
     }
-
-    CloudSyncService.scheduleSync(reason: 'device_added');
     return newDev;
   }
 
