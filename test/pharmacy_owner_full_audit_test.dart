@@ -3856,9 +3856,70 @@ void main() {
         );
         expect(shouldRunOn1537, isFalse, reason: 'ممنوع تماماً تشغيل استرداد 466 على جهاز 1537');
 
-        // 2. حالة أ (أوفلاين 100% على جهاز العميل الفارغ): استرداد كامل لنسخة 466 وترقيتها إلى v26 بدون فقدان أي سجل
+        // 2. حالة أ (أوفلاين 100% على جهاز العميل مع وجود قاعدة محلية 466 فارغة أحدث تاريخياً):
+        // يجب رفض القاعدة الفارغة تماماً واسترداد النسخة المضمونة (01:44 ص) بكامل سجلاتها!
         final client466Dir = Directory('${tmpDir.path}\\appdata_client_466');
         await client466Dir.create(recursive: true);
+        final emptyLocal466Db = File('${client466Dir.path}\\pharmaos_secure.db');
+        final emptyDb = AppDatabase.forTesting(NativeDatabase(emptyLocal466Db));
+        try {
+          await emptyDb.into(emptyDb.licenses).insert(
+            LicensesCompanion.insert(
+              pharmacyId: const drift.Value(466),
+              hardwareId: 'WMIC-2077D924-4694-E311-ACA3-008CFA97EE57',
+              licenseKey: 'PHOS-SINGLE-EMPTY-LOCAL',
+              pharmacyName: 'الربيع العربي',
+            ),
+          );
+          await emptyDb.into(emptyDb.dayClosings).insert(
+            DayClosingsCompanion.insert(
+              date: DateTime(2026, 12, 25, 4, 30),
+              periodStart: DateTime(2026, 12, 25, 4, 0),
+              totalSales: 0,
+              totalReturns: 0,
+              totalExpenses: 0,
+              totalVendorPayments: 0,
+              costOfGoodsSold: 0,
+              netProfit: 0,
+              cashInDrawer: 0,
+            ),
+          );
+        } finally {
+          await emptyDb.close();
+        }
+        // فحص إضافي: حتى لو كانت هناك نسخة محلية "ناقصة" فيها فاتورة بيع واحدة فقط (0 جرد و0 مشتريات) -> تُرفض لصالح النسخة المضمونة 01:44 ص!
+        final partialWinner = RabieAutoRecoveryService.selectBestCandidate([
+          RabieRecoveryCandidate(
+            file: bundledSeed,
+            sourceLabel: 'النسخة المضمونة (01:44 ص)',
+            metrics: const BackupDataMetrics(
+              integrityOk: true,
+              pharmacyId: 466,
+              stocktakeItems: 667,
+              purchases: 28,
+              legacyBalances: 24,
+              customers: 12,
+              batches: 30,
+              lastActivityEpoch: 1798152259,
+            ),
+            isBundledSeed: true,
+          ),
+          RabieRecoveryCandidate(
+            file: emptyLocal466Db,
+            sourceLabel: 'قاعدة محلية ناقصة أحدث تاريخياً',
+            metrics: const BackupDataMetrics(
+              integrityOk: true,
+              pharmacyId: 466,
+              sales: 1,
+              stocktakeItems: 0,
+              purchases: 0,
+              legacyBalances: 0,
+              lastActivityEpoch: 1798175000,
+            ),
+            isCurrentLiveDb: true,
+          ),
+        ]);
+        expect(partialWinner.isBundledSeed, isTrue, reason: 'ممنوع استبدال نسخة 01:44 ص الكاملة بنسخة محلية ناقصة!');
         LicenseService.testVaultDirOverride = client466Dir;
         LicenseService.testHardwareIdOverride = 'WMIC-2077D924-4694-E311-ACA3-008CFA97EE57';
         LicenseService.clearMemoryCacheForTesting();
@@ -3880,7 +3941,7 @@ void main() {
         );
         expect(resA.success, isTrue, reason: resA.message);
         expect(resA.schemaVersion, equals(26));
-        expect(resA.keptNewerLocalDb, isFalse);
+        expect(resA.keptNewerLocalDb, isFalse, reason: 'ممنوع اختيار نسخة محلية فارغة حتى لو كان تاريخها أحدث!');
         expect(Directory(resA.safetySnapshotDir!).existsSync(), isTrue);
 
         if (hasReal466) {

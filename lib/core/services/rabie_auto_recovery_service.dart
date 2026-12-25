@@ -26,12 +26,14 @@ class RabieRecoveryCandidate {
   final String sourceLabel;
   final BackupDataMetrics metrics;
   final bool isCurrentLiveDb;
+  final bool isBundledSeed;
 
   const RabieRecoveryCandidate({
     required this.file,
     required this.sourceLabel,
     required this.metrics,
     this.isCurrentLiveDb = false,
+    this.isBundledSeed = false,
   });
 }
 
@@ -151,14 +153,40 @@ class RabieAutoRecoveryService {
     return name.contains('الربيع العربي');
   }
 
-  /// تقييم ومقارنة مرشحين لاختيار الأكمل والأحدث (ممنوع التراجع من نسخة أحدث ذات بيانات إلى نسخة أقدم!)
+  /// تقييم ومقارنة مرشحين لاختيار الأكمل والأحدث:
+  /// 1) يُستبعد تماماً أي مرشح فارغ (0 مبيعات، 0 مشتريات، 0 جرد، 0 ديون، 0 عملاء، 0 دفعات).
+  /// 2) إن وُجدت النسخة المضمونة المرفقة (01:44 ص) ببيانات حقيقية، لا تتغلب عليها أي نسخة محلية إلا إذا كانت:
+  ///    - غير فارغة إطلاقاً، و
+  ///    - تحتوي نفس أو أكثر من بيانات النسخة المضمونة (لا تُفقد الجرد ولا المشتريات ولا الديون القديمة!).
   static RabieRecoveryCandidate selectBestCandidate(List<RabieRecoveryCandidate> candidates) {
-    final sorted = List<RabieRecoveryCandidate>.from(candidates);
-    sorted.sort((a, b) {
-      final aHasData = !a.metrics.isMeaningfullyEmpty ? 1 : 0;
-      final bHasData = !b.metrics.isMeaningfullyEmpty ? 1 : 0;
-      if (aHasData != bHasData) return bHasData.compareTo(aHasData);
+    final nonEmpty = candidates.where((c) => !c.metrics.isMeaningfullyEmpty).toList();
+    if (nonEmpty.isEmpty) {
+      throw StateError('جميع النسخ المرشحة فارغة تماماً — تم رفض استعادة أي نسخة فارغة.');
+    }
 
+    RabieRecoveryCandidate? seed;
+    for (final c in nonEmpty) {
+      if (c.isBundledSeed) {
+        seed = c;
+        break;
+      }
+    }
+
+    final eligible = seed == null
+        ? nonEmpty
+        : nonEmpty.where((c) {
+            if (c.isBundledSeed) return true;
+            // ممنوع قبول أي نسخة محلية/سحابية ناقصة الجرد أو المشتريات أو الديون مقارنة بنسخة 01:44 ص المضمونة!
+            final preservesCoreData =
+                c.metrics.stocktakeItems >= seed!.metrics.stocktakeItems &&
+                c.metrics.purchases >= seed.metrics.purchases &&
+                c.metrics.legacyBalances >= seed.metrics.legacyBalances &&
+                c.metrics.businessRichnessScore >= seed.metrics.businessRichnessScore;
+            return preservesCoreData;
+          }).toList();
+
+    final sorted = List<RabieRecoveryCandidate>.from(eligible.isNotEmpty ? eligible : nonEmpty);
+    sorted.sort((a, b) {
       final scoreCmp = b.metrics.businessRichnessScore.compareTo(a.metrics.businessRichnessScore);
       if (scoreCmp != 0) return scoreCmp;
 
@@ -298,6 +326,7 @@ class RabieAutoRecoveryService {
         File file,
         String sourceLabel, {
         bool isCurrentLiveDb = false,
+        bool isBundledSeed = false,
       }) async {
         final norm = p.normalize(file.path).toLowerCase();
         if (!seenPaths.add(norm)) return;
@@ -307,6 +336,11 @@ class RabieAutoRecoveryService {
           includeSidecarWal: isCurrentLiveDb,
         );
         if (isCandidateForRabie466(m)) {
+          // رفض قاطع لأي نسخة محلية/سحابية فارغة (0 مبيعات، 0 مشتريات، 0 جرد، 0 ديون، 0 عملاء، 0 دفعات)
+          if (m.isMeaningfullyEmpty) {
+            debugPrint('[RabieAutoRecovery] Rejected empty candidate: ${file.path}');
+            return;
+          }
           if ((discoveredLicenseKey == null || discoveredLicenseKey!.isEmpty) &&
               (m.licenseKey != null && m.licenseKey!.trim().isNotEmpty)) {
             discoveredLicenseKey = m.licenseKey!.trim();
@@ -317,6 +351,7 @@ class RabieAutoRecoveryService {
               sourceLabel: sourceLabel,
               metrics: m,
               isCurrentLiveDb: isCurrentLiveDb,
+              isBundledSeed: isBundledSeed,
             ),
           );
         }
@@ -326,7 +361,11 @@ class RabieAutoRecoveryService {
       onProgress?.call('جاري فحص النسخة الاحتياطية المضمونة المرفقة (أوفلاين)...', 0.25);
       final seedFile = bundledSeedOverride ?? await locateBundledSeedFile();
       if (seedFile != null) {
-        await evaluateCandidate(seedFile, 'النسخة المضمونة المرفقة بالحزمة (01:44 ص)');
+        await evaluateCandidate(
+          seedFile,
+          'النسخة المضمونة المرفقة بالحزمة (01:44 ص)',
+          isBundledSeed: true,
+        );
       }
 
       // المصدر 2 (أوفلاين شامل): فحص قاعدة الجهاز الحالية + AppData + Desktop + Downloads + Documents + سلة المحذوفات
