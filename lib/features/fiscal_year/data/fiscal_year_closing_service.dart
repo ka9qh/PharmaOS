@@ -110,6 +110,58 @@ class FiscalYearSnapshotEntity {
   });
 }
 
+enum FiscalYearProfitTarget {
+  /// الأرباح المحتجزة / الأرباح المرحّلة (الحساب 3201) — الافتراضي المحاسبي
+  retainedEarnings3201,
+
+  /// رأس المال / ضمار المحل مباشرة (الحساب 3101)
+  ownerCapital3101,
+}
+
+class FiscalYearRolloverOptions {
+  final String? nextYearLabel;
+  final FiscalYearProfitTarget profitTarget;
+  final String? notes;
+
+  const FiscalYearRolloverOptions({
+    this.nextYearLabel,
+    this.profitTarget = FiscalYearProfitTarget.retainedEarnings3201,
+    this.notes,
+  });
+
+  String get targetAccountCode =>
+      profitTarget == FiscalYearProfitTarget.ownerCapital3101 ? '3101' : '3201';
+
+  String get targetAccountLabel =>
+      profitTarget == FiscalYearProfitTarget.ownerCapital3101
+          ? 'رأس المال / ضمار المحل (3101)'
+          : 'الأرباح المحتجزة / ضمار المحل (3201)';
+}
+
+class FiscalYearPartyBalanceItem {
+  final int partyId;
+  final String partyName;
+  final double remainingBalance;
+
+  const FiscalYearPartyBalanceItem({
+    required this.partyId,
+    required this.partyName,
+    required this.remainingBalance,
+  });
+}
+
+class FiscalYearExpenseCategoryItem {
+  final String category;
+  final double amount;
+  final int count;
+
+  const FiscalYearExpenseCategoryItem({
+    required this.category,
+    required this.amount,
+    required this.count,
+  });
+}
+
 class FiscalYearClosingPreview {
   final String yearCode;
   final String nextYearCode;
@@ -125,6 +177,23 @@ class FiscalYearClosingPreview {
   final int openCustomersCount;
   final int openSuppliersCount;
 
+  // تفاصيل مراجعة السنة المنتهية والعجز والأرصدة الافتتاحية للسنة الجديدة
+  final int salesInvoicesCount;
+  final int purchasesInvoicesCount;
+  final double purchasesTotal;
+  final int returnsCount;
+  final int expensesCount;
+  final double totalDiscountsGiven;
+  final double shiftShortagesTotal;
+  final int shiftShortagesCount;
+  final double expiredInventoryValue;
+  final int expiredBatchesCount;
+  final double nearExpiryInventoryValue;
+  final int nearExpiryBatchesCount;
+  final List<FiscalYearPartyBalanceItem> openCustomersList;
+  final List<FiscalYearPartyBalanceItem> openSuppliersList;
+  final List<FiscalYearExpenseCategoryItem> expensesByCategory;
+
   const FiscalYearClosingPreview({
     required this.yearCode,
     required this.nextYearCode,
@@ -139,7 +208,30 @@ class FiscalYearClosingPreview {
     required this.ownerCapitalAfter,
     required this.openCustomersCount,
     required this.openSuppliersCount,
+    this.salesInvoicesCount = 0,
+    this.purchasesInvoicesCount = 0,
+    this.purchasesTotal = 0.0,
+    this.returnsCount = 0,
+    this.expensesCount = 0,
+    this.totalDiscountsGiven = 0.0,
+    this.shiftShortagesTotal = 0.0,
+    this.shiftShortagesCount = 0,
+    this.expiredInventoryValue = 0.0,
+    this.expiredBatchesCount = 0,
+    this.nearExpiryInventoryValue = 0.0,
+    this.nearExpiryBatchesCount = 0,
+    this.openCustomersList = const [],
+    this.openSuppliersList = const [],
+    this.expensesByCategory = const [],
   });
+
+  /// قيمة المخزون الصالح فقط (بعد استبعاد الدفعات المنتهية الصلاحية)
+  double get healthyInventoryCostValue =>
+      (balanceSheet.inventoryCostValue - expiredInventoryValue).clamp(0.0, double.infinity);
+
+  /// إجمالي النقد المتاح لبداية السنة الجديدة (الصندوق + المحافظ الإلكترونية)
+  double get totalCashAndWallets =>
+      double.parse((balanceSheet.cashInDrawer + balanceSheet.walletsTotal).toStringAsFixed(2));
 }
 
 class FiscalYearClosingResult {
@@ -394,6 +486,9 @@ class FiscalYearClosingService {
 
     final startDt = _parseStartOfDay(startDate);
     final endDt = _parseEndOfDay(endDate);
+    final startSec = startDt.millisecondsSinceEpoch ~/ 1000;
+    final endSec = endDt.millisecondsSinceEpoch ~/ 1000;
+    final nearExpiryCutoffSec = endDt.add(const Duration(days: 90)).millisecondsSinceEpoch ~/ 1000;
 
     final income = await _reportsSvc.buildIncomeStatement(from: startDt, to: endDt);
     final bs = await _reportsSvc.buildBalanceSheet();
@@ -404,10 +499,93 @@ class FiscalYearClosingService {
     final activeBatchesCount = (batchStats.data['cnt'] as num?)?.toInt() ?? 0;
     final totalInventoryQty = (batchStats.data['qty'] as num?)?.toInt() ?? 0;
 
+    // إحصاءات العمليات التشغيلية للفترة (مبيعات، خصومات، مشتريات، مرتجعات، مصروفات)
+    final salesMeta = await _db.customSelect(
+      "SELECT COUNT(*) AS cnt, COALESCE(SUM(discount), 0) AS disc FROM sales "
+      "WHERE COALESCE(status, 'completed') NOT IN ('cancelled', 'void') AND created_at >= ? AND created_at <= ?;",
+      variables: [drift.Variable.withInt(startSec), drift.Variable.withInt(endSec)],
+    ).getSingle();
+    final salesInvoicesCount = (salesMeta.data['cnt'] as num?)?.toInt() ?? 0;
+    final totalDiscountsGiven = (salesMeta.data['disc'] as num?)?.toDouble() ?? 0.0;
+
+    final purMeta = await _db.customSelect(
+      'SELECT COUNT(*) AS cnt, COALESCE(SUM(total_amount), 0) AS tot FROM purchases '
+      'WHERE created_at >= ? AND created_at <= ?;',
+      variables: [drift.Variable.withInt(startSec), drift.Variable.withInt(endSec)],
+    ).getSingle();
+    final purchasesInvoicesCount = (purMeta.data['cnt'] as num?)?.toInt() ?? 0;
+    final purchasesTotal = (purMeta.data['tot'] as num?)?.toDouble() ?? 0.0;
+
+    final retMeta = await _db.customSelect(
+      'SELECT COUNT(*) AS cnt FROM returns WHERE created_at >= ? AND created_at <= ?;',
+      variables: [drift.Variable.withInt(startSec), drift.Variable.withInt(endSec)],
+    ).getSingle();
+    final returnsCount = (retMeta.data['cnt'] as num?)?.toInt() ?? 0;
+
+    // تفصيل المصروفات التشغيلية حسب البند + حصر عجز وفروقات الورديات
+    final expCatRows = await _db.customSelect(
+      "SELECT COALESCE(category, 'مصروفات عامة') AS cat, COUNT(*) AS cnt, COALESCE(SUM(amount), 0) AS tot "
+      "FROM expenses WHERE created_at >= ? AND created_at <= ? "
+      "AND COALESCE(category, '') != 'تصفير الدرج وتوريد للخزنة' "
+      'GROUP BY cat ORDER BY tot DESC;',
+      variables: [drift.Variable.withInt(startSec), drift.Variable.withInt(endSec)],
+    ).get();
+    final expensesByCategory = <FiscalYearExpenseCategoryItem>[];
+    int expensesCount = 0;
+    double shiftShortagesTotal = 0.0;
+    int shiftShortagesCount = 0;
+    for (final r in expCatRows) {
+      final cat = r.read<String>('cat');
+      final cnt = (r.data['cnt'] as num?)?.toInt() ?? 0;
+      final amt = (r.data['tot'] as num?)?.toDouble() ?? 0.0;
+      expensesCount += cnt;
+      expensesByCategory.add(FiscalYearExpenseCategoryItem(category: cat, amount: amt, count: cnt));
+      if (cat.contains('عجز') || cat.contains('فوارق')) {
+        shiftShortagesTotal += amt;
+        shiftShortagesCount += cnt;
+      }
+    }
+
+    // فحص المخزون المنتهي الصلاحية والقريب الانتهاء (خلال 90 يوماً)
+    final expiredMeta = await _db.customSelect(
+      'SELECT COUNT(*) AS cnt, COALESCE(SUM(quantity * purchase_price), 0) AS val '
+      'FROM batches WHERE quantity > 0 AND expiry_date IS NOT NULL AND expiry_date <= ?;',
+      variables: [drift.Variable.withInt(endSec)],
+    ).getSingle();
+    final expiredBatchesCount = (expiredMeta.data['cnt'] as num?)?.toInt() ?? 0;
+    final expiredInventoryValue = (expiredMeta.data['val'] as num?)?.toDouble() ?? 0.0;
+
+    final nearExpiryMeta = await _db.customSelect(
+      'SELECT COUNT(*) AS cnt, COALESCE(SUM(quantity * purchase_price), 0) AS val '
+      'FROM batches WHERE quantity > 0 AND expiry_date IS NOT NULL AND expiry_date > ? AND expiry_date <= ?;',
+      variables: [drift.Variable.withInt(endSec), drift.Variable.withInt(nearExpiryCutoffSec)],
+    ).getSingle();
+    final nearExpiryBatchesCount = (nearExpiryMeta.data['cnt'] as num?)?.toInt() ?? 0;
+    final nearExpiryInventoryValue = (nearExpiryMeta.data['val'] as num?)?.toDouble() ?? 0.0;
+
     final custSummaries = await _openingRepo.getPartyDebtSummaries(partyType: 'customer');
     final supSummaries = await _openingRepo.getPartyDebtSummaries(partyType: 'supplier');
-    final openCustomersCount = custSummaries.where((c) => c.remainingBalance.abs() > 0.01).length;
-    final openSuppliersCount = supSummaries.where((s) => s.remainingBalance.abs() > 0.01).length;
+    final openCustomersList = custSummaries
+        .where((c) => c.remainingBalance.abs() > 0.01)
+        .map((c) => FiscalYearPartyBalanceItem(
+              partyId: c.partyId,
+              partyName: c.partyName,
+              remainingBalance: double.parse(c.remainingBalance.toStringAsFixed(2)),
+            ))
+        .toList()
+      ..sort((a, b) => b.remainingBalance.abs().compareTo(a.remainingBalance.abs()));
+    final openSuppliersList = supSummaries
+        .where((s) => s.remainingBalance.abs() > 0.01)
+        .map((s) => FiscalYearPartyBalanceItem(
+              partyId: s.partyId,
+              partyName: s.partyName,
+              remainingBalance: double.parse(s.remainingBalance.toStringAsFixed(2)),
+            ))
+        .toList()
+      ..sort((a, b) => b.remainingBalance.abs().compareTo(a.remainingBalance.abs()));
+
+    final openCustomersCount = openCustomersList.length;
+    final openSuppliersCount = openSuppliersList.length;
 
     final ownerCapBefore = await _getLatestOwnerCapital();
     final ownerCapAfter = double.parse((ownerCapBefore + income.netProfit).toStringAsFixed(2));
@@ -426,6 +604,21 @@ class FiscalYearClosingService {
       ownerCapitalAfter: ownerCapAfter,
       openCustomersCount: openCustomersCount,
       openSuppliersCount: openSuppliersCount,
+      salesInvoicesCount: salesInvoicesCount,
+      purchasesInvoicesCount: purchasesInvoicesCount,
+      purchasesTotal: double.parse(purchasesTotal.toStringAsFixed(2)),
+      returnsCount: returnsCount,
+      expensesCount: expensesCount,
+      totalDiscountsGiven: double.parse(totalDiscountsGiven.toStringAsFixed(2)),
+      shiftShortagesTotal: double.parse(shiftShortagesTotal.toStringAsFixed(2)),
+      shiftShortagesCount: shiftShortagesCount,
+      expiredInventoryValue: double.parse(expiredInventoryValue.toStringAsFixed(2)),
+      expiredBatchesCount: expiredBatchesCount,
+      nearExpiryInventoryValue: double.parse(nearExpiryInventoryValue.toStringAsFixed(2)),
+      nearExpiryBatchesCount: nearExpiryBatchesCount,
+      openCustomersList: openCustomersList,
+      openSuppliersList: openSuppliersList,
+      expensesByCategory: expensesByCategory,
     );
   }
 
@@ -445,7 +638,12 @@ class FiscalYearClosingService {
     String? customStartDate,
     String? customEndDate,
     String? notes,
+    FiscalYearRolloverOptions? options,
   }) async {
+    final effectiveOpts = options ?? FiscalYearRolloverOptions(notes: notes);
+    final effectiveNotes = (effectiveOpts.notes?.trim().isNotEmpty == true)
+        ? effectiveOpts.notes!.trim()
+        : (notes?.trim().isNotEmpty == true ? notes!.trim() : null);
     // 1) التحقق الصارم من صلاحية المدير العام
     final admin = await _assertAdminUser(
       actingUserId: actingUserId,
@@ -587,7 +785,10 @@ class FiscalYearClosingService {
           (retainedAccId == null && ownerCapAccId == null)) {
         throw const AppException('تعذر العثور على الحسابات المحاسبية الأساسية لإقفال السنة المالية (4101/5101/5201/3999/3201).');
       }
-      final equityTargetAccId = retainedAccId ?? ownerCapAccId!;
+      final equityTargetAccId = effectiveOpts.profitTarget == FiscalYearProfitTarget.ownerCapital3101
+          ? (ownerCapAccId ?? retainedAccId!)
+          : (retainedAccId ?? ownerCapAccId!);
+      final equityTargetLabel = effectiveOpts.targetAccountLabel;
 
       final closingLines = <JournalEntryLineEntity>[];
       JournalEntryLineEntity makeLine(int accId, String name, double debit, double credit) =>
@@ -626,19 +827,19 @@ class FiscalYearClosingService {
         }
       }
 
-      // إقفال صافي الربح / الخسارة من ملخص الدخل (3999) إلى الأرباح المحتجزة / ضمار المحل (3201)
+      // إقفال صافي الربح / الخسارة من ملخص الدخل (3999) إلى حساب حقوق الملكية المختار (3201 أو 3101)
       if (netProfit > 0.009) {
         closingLines.add(makeLine(summaryAccId, 'ملخص الدخل', netProfit, 0.0));
-        closingLines.add(makeLine(equityTargetAccId, 'الأرباح المحتجزة / ضمار المحل', 0.0, netProfit));
+        closingLines.add(makeLine(equityTargetAccId, equityTargetLabel, 0.0, netProfit));
       } else if (netProfit < -0.009) {
-        closingLines.add(makeLine(equityTargetAccId, 'الأرباح المحتجزة / ضمار المحل', netProfit.abs(), 0.0));
+        closingLines.add(makeLine(equityTargetAccId, equityTargetLabel, netProfit.abs(), 0.0));
         closingLines.add(makeLine(summaryAccId, 'ملخص الدخل', 0.0, netProfit.abs()));
       }
 
       // في حال كانت السنة فارغة (صافي مبيعات 0 ومصروفات 0)، ننشئ قيد إقفال توثيقي متوازن بقيمة 0
       if (closingLines.isEmpty) {
         closingLines.add(makeLine(summaryAccId, 'ملخص الدخل', 0.0, 0.0));
-        closingLines.add(makeLine(equityTargetAccId, 'الأرباح المحتجزة / ضمار المحل', 0.0, 0.0));
+        closingLines.add(makeLine(equityTargetAccId, equityTargetLabel, 0.0, 0.0));
       }
 
       // التحقق الرياضي الصارم من توازن قيد الإقفال (Debit == Credit)
@@ -653,7 +854,7 @@ class FiscalYearClosingService {
       closingJournalId = await _glRepo.postJournalEntry(
         referenceNumber: 'FY-CLOSE-$cleanCode',
         date: endDt,
-        description: 'قيد إقفال السنة المالية $cleanCode وترحيل صافي الربح (${netProfit.toStringAsFixed(2)} ر.ي) إلى الأرباح المحتجزة / ضمار المحل (3201)',
+        description: 'قيد إقفال السنة المالية $cleanCode وترحيل صافي الربح (${netProfit.toStringAsFixed(2)} ر.ي) إلى $equityTargetLabel',
         source: 'FISCAL_YEAR_CLOSING',
         sourceId: fiscalYearId,
         createdBy: admin.id,
@@ -674,10 +875,24 @@ class FiscalYearClosingService {
           double.parse((bs.cashInDrawer + bs.walletsTotal).toStringAsFixed(2)),
           netProfit,
           'YER_OLD',
-          'ترحيل وإقفال السنة المالية $cleanCode -> $nextCode | صافي الربح المرحّل: ${netProfit.toStringAsFixed(2)} ر.ي | إجمالي ضمار المحل بعد الإقفال: ${ownerCapAfter.toStringAsFixed(2)} ر.ي${notes != null && notes.trim().isNotEmpty ? ' | ${notes.trim()}' : ''}',
+          'ترحيل وإقفال السنة المالية $cleanCode -> $nextCode | وجهة الترحيل: $equityTargetLabel | صافي الربح المرحّل: ${netProfit.toStringAsFixed(2)} ر.ي | إجمالي ضمار المحل بعد الإقفال: ${ownerCapAfter.toStringAsFixed(2)} ر.ي${effectiveNotes != null ? ' | $effectiveNotes' : ''}',
           nowSec,
         ],
       );
+
+      // حصر العجز والمخزون المنتهي لتوثيقه دائماً داخل لقطة الأرشيف
+      final startSec = startDt.millisecondsSinceEpoch ~/ 1000;
+      final endSec = endDt.millisecondsSinceEpoch ~/ 1000;
+      final shortageRow = await _db.customSelect(
+        "SELECT COUNT(*) AS cnt, COALESCE(SUM(amount), 0) AS tot FROM expenses "
+        "WHERE created_at >= ? AND created_at <= ? AND (category LIKE '%عجز%' OR category LIKE '%فوارق%');",
+        variables: [drift.Variable.withInt(startSec), drift.Variable.withInt(endSec)],
+      ).getSingle();
+      final expiredRow = await _db.customSelect(
+        'SELECT COUNT(*) AS cnt, COALESCE(SUM(quantity * purchase_price), 0) AS val '
+        'FROM batches WHERE quantity > 0 AND expiry_date IS NOT NULL AND expiry_date <= ?;',
+        variables: [drift.Variable.withInt(endSec)],
+      ).getSingle();
 
       // 4.3 تثبيت لقطة الأرصدة الافتتاحية الكاملة للسنة الجديدة (بدون مضاعفة أي صفوف في batches أو legacy_balances)
       final detailsPayload = jsonEncode({
@@ -691,6 +906,20 @@ class FiscalYearClosingService {
           'gross_profit': income.grossProfit,
           'operating_expenses': income.operatingExpenses,
           'net_profit': income.netProfit,
+        },
+        'deficits_and_expiry': {
+          'shift_shortages_count': (shortageRow.data['cnt'] as num?)?.toInt() ?? 0,
+          'shift_shortages_total': (shortageRow.data['tot'] as num?)?.toDouble() ?? 0.0,
+          'expired_batches_count': (expiredRow.data['cnt'] as num?)?.toInt() ?? 0,
+          'expired_inventory_value': (expiredRow.data['val'] as num?)?.toDouble() ?? 0.0,
+        },
+        'rollover_options': {
+          'profit_target_code': effectiveOpts.targetAccountCode,
+          'profit_target_label': equityTargetLabel,
+          'next_year_label': (effectiveOpts.nextYearLabel?.trim().isNotEmpty == true)
+              ? effectiveOpts.nextYearLabel!.trim()
+              : 'السنة المالية $nextCode',
+          'notes': effectiveNotes ?? '',
         },
         'batches': batchesJson,
         'customers': openCustomersJson,
@@ -744,11 +973,14 @@ class FiscalYearClosingService {
         ],
       );
 
-      // 4.5 فتح السنة المالية الجديدة تلقائياً (دون مضاعفة أي أرصدة تشغيلية)
+      // 4.5 فتح السنة المالية الجديدة تلقائياً (بالتسمية المختارة ودون مضاعفة أي أرصدة تشغيلية)
+      final nextLabel = (effectiveOpts.nextYearLabel?.trim().isNotEmpty == true)
+          ? effectiveOpts.nextYearLabel!.trim()
+          : 'السنة المالية $nextCode';
       await _db.customStatement(
         'INSERT OR IGNORE INTO fiscal_years (year_code, label, start_date, end_date, status, is_locked, created_at) '
         "VALUES (?, ?, ?, ?, 'open', 0, ?);",
-        [nextCode, 'السنة المالية $nextCode', '$nextCode-01-01', '$nextCode-12-31', nowSec],
+        [nextCode, nextLabel, '$nextCode-01-01', '$nextCode-12-31', nowSec],
       );
 
       // 4.6 التوثيق الإلزامي في سجل الرقابة audit_logs
