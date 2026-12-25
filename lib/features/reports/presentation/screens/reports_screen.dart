@@ -20,7 +20,7 @@ class ReportsScreen extends ConsumerWidget {
   const ReportsScreen({super.key});
 
   String _formatDateTime(DateTime dt) {
-    final two = (int v) => v.toString().padLeft(2, '0');
+    String two(int v) => v.toString().padLeft(2, '0');
     return '${dt.year}-${two(dt.month)}-${two(dt.day)} ${two(dt.hour)}:${two(dt.minute)}';
   }
 

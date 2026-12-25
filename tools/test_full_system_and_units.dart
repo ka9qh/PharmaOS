@@ -26,7 +26,7 @@ void main() async {
 
   // أ. الحبوب والأقراص (Type 1)
   {
-    final totalPills = 1 * (10 * 3 * 10) + 2 * (3 * 10) + 1 * 10 + 4; // 1 كرتون، 2 باكت، 1 شريط، 4 حبات
+    const totalPills = 1 * (10 * 3 * 10) + 2 * (3 * 10) + 1 * 10 + 4; // 1 كرتون، 2 باكت، 1 شريط، 4 حبات
     if (totalPills != 374) {
       errorsEncountered.add('خطأ في حساب إجمالي الحبوب (Type 1)');
     } else {
@@ -36,12 +36,12 @@ void main() async {
 
   // ب. الإبر والحقن (Type 2): كرتون + باكت + حبة (إبرة)
   {
-    final packsPerCarton = 10;
-    final needlesPerPack = 5;
-    final totalNeedles = (1 * packsPerCarton * needlesPerPack) + (2 * needlesPerPack) + 3; // 1 كرتون + 2 باكت + 3 حبات إبرة
-    final packSellPrice = 1000.0;
-    final needleSellPrice = packSellPrice / needlesPerPack; // 200.0
-    final cartonSellPrice = packSellPrice * packsPerCarton; // 10,000.0
+    const packsPerCarton = 10;
+    const needlesPerPack = 5;
+    const totalNeedles = (1 * packsPerCarton * needlesPerPack) + (2 * needlesPerPack) + 3; // 1 كرتون + 2 باكت + 3 حبات إبرة
+    const packSellPrice = 1000.0;
+    const needleSellPrice = packSellPrice / needlesPerPack; // 200.0
+    const cartonSellPrice = packSellPrice * packsPerCarton; // 10,000.0
 
     if (totalNeedles != 63 || needleSellPrice != 200.0 || cartonSellPrice != 10000.0) {
       errorsEncountered.add('خطأ في حسابات وحدات الإبر والحقن (Type 2)');
@@ -52,10 +52,10 @@ void main() async {
 
   // ج. أدوية العلب والمعلبات وزجاج ومغذيات (Type 3): كرتون + علبة
   {
-    final bottlesPerCarton = 12;
-    final totalBottles = (2 * bottlesPerCarton) + 5; // 2 كرتون + 5 علب
-    final cartonSellPrice = 12000.0;
-    final bottleSellPrice = cartonSellPrice / bottlesPerCarton; // 1000.0
+    const bottlesPerCarton = 12;
+    const totalBottles = (2 * bottlesPerCarton) + 5; // 2 كرتون + 5 علب
+    const cartonSellPrice = 12000.0;
+    const bottleSellPrice = cartonSellPrice / bottlesPerCarton; // 1000.0
 
     if (totalBottles != 29 || bottleSellPrice != 1000.0) {
       errorsEncountered.add('خطأ في حسابات وحدات العلب والزجاج (Type 3)');
@@ -66,10 +66,10 @@ void main() async {
 
   // د. الفراشات والشرنجات والمستلزمات (Type 4): كرتون + حبة
   {
-    final piecesPerCarton = 100;
-    final totalPieces = (1 * piecesPerCarton) + 15; // 1 كرتون + 15 حبة
-    final cartonSellPrice = 5000.0;
-    final pieceSellPrice = cartonSellPrice / piecesPerCarton; // 50.0
+    const piecesPerCarton = 100;
+    const totalPieces = (1 * piecesPerCarton) + 15; // 1 كرتون + 15 حبة
+    const cartonSellPrice = 5000.0;
+    const pieceSellPrice = cartonSellPrice / piecesPerCarton; // 50.0
 
     if (totalPieces != 115 || pieceSellPrice != 50.0) {
       errorsEncountered.add('خطأ في حسابات الفراشات والشرنجات (Type 4)');
@@ -118,7 +118,7 @@ void main() async {
   // 4. محاكاة العمليات التشغيلية المحاسبية الكاملة (POS + Returns + Closing)
   // -------------------------------------------------------------
   print('\n🛒 4. محاكاة دورة العمليات الكاملة بنقطة البيع (POS):');
-  final testMed = db.select("SELECT id, name_ar, selling_price FROM medicines LIMIT 1;").first;
+  final testMed = db.select('SELECT id, name_ar, selling_price FROM medicines LIMIT 1;').first;
   final int testMedId = testMed['id'] as int;
   final String testMedName = testMed['name_ar'] as String;
   final double testMedPrice = (testMed['selling_price'] as num).toDouble();
@@ -138,7 +138,7 @@ void main() async {
 
   // ب. عملية بيع (خصم 10 وحدات)
   final double saleTotal = testMedPrice * 10;
-  final saleInvoiceId = 88881;
+  const saleInvoiceId = 88881;
   db.execute('''
     INSERT INTO sales (id, pharmacy_id, invoice_number, total_amount, sub_total, tax_amount, discount, payment_method, status, created_at)
     VALUES ($saleInvoiceId, 1, 'INV-TEST-001', $saleTotal, $saleTotal, 0.0, 0.0, 'نقدي', 'completed', datetime('now'));
@@ -192,7 +192,7 @@ void main() async {
   print('  ✅ تم تنفيذ عملية الارتجاع بنجاح: عودة 2 وحدات | الرصيد الحالي بالدفعة: $updatedQtyAfterReturn (متطابق 100%)');
 
   // د. سند صرف مصروفات
-  final expenseAmount = 500.0;
+  const expenseAmount = 500.0;
   db.execute('''
     INSERT INTO expenses (id, pharmacy_id, category, amount, notes, payment_method, created_at)
     VALUES (88883, 1, 'نظافة ومستلزمات', $expenseAmount, 'مصروف تجريبي للفحص', 'نقدي', datetime('now'));

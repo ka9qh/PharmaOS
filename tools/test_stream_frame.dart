@@ -16,7 +16,7 @@ void main() async {
   // Valid 1x1 transparent png base64
   const testPng = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=';
 
-  final deterministicId = '00000000-0000-4000-8000-000002010002';
+  const deterministicId = '00000000-0000-4000-8000-000002010002';
 
   final payload = {
     'id': deterministicId,

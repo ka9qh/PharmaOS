@@ -1,6 +1,5 @@
 import 'package:flutter/material.dart';
 import '../utils/unit_converter.dart';
-import '../../features/medicines/domain/entities/medicines_entity.dart';
 
 class MultiUnitQuantityWidget extends StatefulWidget {
   final int? qtyPerCarton;
@@ -18,7 +17,7 @@ class MultiUnitQuantityWidget extends StatefulWidget {
   final int initialPills;
 
   const MultiUnitQuantityWidget({
-    Key? key,
+    super.key,
     this.qtyPerCarton,
     this.qtyPerPack,
     this.qtyPerStrip,
@@ -28,7 +27,7 @@ class MultiUnitQuantityWidget extends StatefulWidget {
     this.initialPacks = 0,
     this.initialStrips = 0,
     this.initialPills = 0,
-  }) : super(key: key);
+  });
 
   @override
   State<MultiUnitQuantityWidget> createState() => _MultiUnitQuantityWidgetState();

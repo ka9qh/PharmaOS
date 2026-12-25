@@ -2,15 +2,13 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:drift/native.dart';
 import 'package:drift/drift.dart' as drift;
 import 'package:pharmaos/core/database/app_database.dart';
-import 'package:pharmaos/features/inventory/data/datasources/inventory_datasource.dart';
 import 'package:pharmaos/features/sales/data/datasources/sales_datasource.dart';
 import 'package:pharmaos/features/sales/domain/entities/sales_entity.dart';
 import 'package:pharmaos/features/accounting/data/repositories/general_ledger_repository_impl.dart';
 
 // Fake accounting repository for testing
 class FakeGLRepo extends GeneralLedgerRepositoryImpl {
-  FakeGLRepo(AppDatabase db) : super(db);
-  @override
+  FakeGLRepo(super.db);
   Future<void> recordTransaction({
     required double amount,
     required int debitAccountId,
@@ -24,12 +22,10 @@ class FakeGLRepo extends GeneralLedgerRepositoryImpl {
 
 void main() {
   late AppDatabase db;
-  late InventoryDataSourceImpl inventoryDs;
   late SalesDataSourceImpl salesDs;
   
   setUp(() {
     db = AppDatabase.forTesting(NativeDatabase.memory());
-    inventoryDs = InventoryDataSourceImpl(db, FakeGLRepo(db));
     salesDs = SalesDataSourceImpl(db, FakeGLRepo(db));
   });
 

@@ -9,7 +9,6 @@ import '../../../../core/widgets/section_help_button.dart';
 import '../../../opening_balances/data/opening_balances_repository.dart';
 import '../../../suppliers/domain/entities/suppliers_entity.dart';
 import '../../../suppliers/presentation/screens/supplier_profile_screen.dart';
-import '../../domain/entities/purchases_entity.dart';
 import '../providers/purchases_provider.dart';
 import '../widgets/purchases_widget.dart';
 import 'purchase_form_screen.dart';

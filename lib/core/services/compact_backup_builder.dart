@@ -415,7 +415,7 @@ class CompactBackupBuilder {
         final rawVer = srcVerRows.isNotEmpty
             ? ((srcVerRows.first.values.first as num?)?.toInt() ?? 0)
             : 0;
-        final srcUserVersion = rawVer > 0 ? rawVer : 26;
+        final srcUserVersion = rawVer > 0 ? rawVer : 27;
 
         // عدد الأدوية الكلي في القاعدة المصدر لعرضه بدقة في تقرير النسخ
         int totalSourceMedicines = 0;

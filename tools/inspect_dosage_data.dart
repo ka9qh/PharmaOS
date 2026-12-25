@@ -7,7 +7,7 @@ void main() {
   db.execute("PRAGMA key = 'PharmaOS-Seed-2026-CHANGE-ME';");
 
   final sampleWithReserve = db.select(
-    "SELECT id, name_ar, name_en, name_scientific, reserve_field1, reserve_field2, reserve_field3 FROM medicines WHERE reserve_field1 IS NOT NULL AND LENGTH(reserve_field1) > 10 LIMIT 5;"
+    'SELECT id, name_ar, name_en, name_scientific, reserve_field1, reserve_field2, reserve_field3 FROM medicines WHERE reserve_field1 IS NOT NULL AND LENGTH(reserve_field1) > 10 LIMIT 5;'
   );
   for (final r in sampleWithReserve) {
     print('\nMED ID ${r['id']}: ${r['name_ar']} (${r['name_en']})');
@@ -44,7 +44,7 @@ void main() {
               if (lines.isNotEmpty) {
                 print('  Header: ${lines.first}');
                 for (var i = 1; i <= (lines.length > 3 ? 3 : lines.length - 1); i++) {
-                  print('  Sample $i: ${lines[i].length > 120 ? lines[i].substring(0, 120) + "..." : lines[i]}');
+                  print('  Sample $i: ${lines[i].length > 120 ? "${lines[i].substring(0, 120)}..." : lines[i]}');
                 }
               }
             } catch (e) {

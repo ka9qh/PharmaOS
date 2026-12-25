@@ -214,7 +214,7 @@ class FiscalYearClosingService {
     List<drift.QueryRow> lockedYears;
     try {
       lockedYears = await db.customSelect(
-        "SELECT year_code, start_date, end_date FROM fiscal_years "
+        'SELECT year_code, start_date, end_date FROM fiscal_years '
         "WHERE (is_locked = 1 OR status = 'closed') AND ? >= start_date AND ? <= end_date LIMIT 1;",
         variables: [
           drift.Variable.withString(cleanDate),
@@ -330,7 +330,7 @@ class FiscalYearClosingService {
     final code = '$yearNum';
     final nowSec = DateTime.now().millisecondsSinceEpoch ~/ 1000;
     await _db.customStatement(
-      "INSERT OR IGNORE INTO fiscal_years (year_code, label, start_date, end_date, status, is_locked, created_at) "
+      'INSERT OR IGNORE INTO fiscal_years (year_code, label, start_date, end_date, status, is_locked, created_at) '
       "VALUES (?, ?, ?, ?, 'open', 0, ?);",
       [code, 'السنة المالية $code', '$code-01-01', '$code-12-31', nowSec],
     );
@@ -506,7 +506,7 @@ class FiscalYearClosingService {
 
       // ضمان سجل السنة الحالية في fiscal_years
       await _db.customStatement(
-        "INSERT OR IGNORE INTO fiscal_years (year_code, label, start_date, end_date, status, is_locked, created_at) "
+        'INSERT OR IGNORE INTO fiscal_years (year_code, label, start_date, end_date, status, is_locked, created_at) '
         "VALUES (?, ?, ?, ?, 'open', 0, ?);",
         [cleanCode, 'السنة المالية $cleanCode', startDate, endDate, nowSec],
       );
@@ -730,8 +730,8 @@ class FiscalYearClosingService {
       // 4.4 قفل السنة المنتهية نهائياً
       await _db.customStatement(
         "UPDATE fiscal_years SET status = 'closed', is_locked = 1, net_profit = ?, retained_earnings_posted = ?, "
-        "backup_file_path = ?, closing_journal_entry_id = ?, closed_by = ?, closed_by_name = ?, closed_at = ? "
-        "WHERE id = ?;",
+        'backup_file_path = ?, closing_journal_entry_id = ?, closed_by = ?, closed_by_name = ?, closed_at = ? '
+        'WHERE id = ?;',
         [
           netProfit,
           netProfit,
@@ -746,7 +746,7 @@ class FiscalYearClosingService {
 
       // 4.5 فتح السنة المالية الجديدة تلقائياً (دون مضاعفة أي أرصدة تشغيلية)
       await _db.customStatement(
-        "INSERT OR IGNORE INTO fiscal_years (year_code, label, start_date, end_date, status, is_locked, created_at) "
+        'INSERT OR IGNORE INTO fiscal_years (year_code, label, start_date, end_date, status, is_locked, created_at) '
         "VALUES (?, ?, ?, ?, 'open', 0, ?);",
         [nextCode, 'السنة المالية $nextCode', '$nextCode-01-01', '$nextCode-12-31', nowSec],
       );

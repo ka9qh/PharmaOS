@@ -50,15 +50,15 @@ void main() {
     final supplierId = await db.into(db.suppliers).insert(
       SuppliersCompanion.insert(
         name: 'شركة فارما العالمية للأدوية',
-        contactInfo: Value('777123456'),
+        contactInfo: const Value('777123456'),
       ),
     );
 
     final medicineId = await db.into(db.medicines).insert(
       MedicinesCompanion.insert(
         nameAr: 'بنادول إكسترا أدفانس',
-        nameEn: Value('Panadol Extra Advance'),
-        nameScientific: Value('Paracetamol 500mg + Caffeine 65mg'),
+        nameEn: const Value('Panadol Extra Advance'),
+        nameScientific: const Value('Paracetamol 500mg + Caffeine 65mg'),
         barcode: 'BAR-629104',
         sku: 'SKU-MED-001',
         purchasePrice: 1000.0,
@@ -69,16 +69,16 @@ void main() {
     final doctorId = await db.into(db.doctors).insert(
       DoctorsCompanion.insert(
         name: 'د. وليد الصنعاني',
-        specialty: Value('استشاري باطنية وقلب'),
-        phone: Value('771122334'),
+        specialty: const Value('استشاري باطنية وقلب'),
+        phone: const Value('771122334'),
       ),
     );
 
     final prescriptionId = await db.into(db.prescriptions).insert(
       PrescriptionsCompanion.insert(
         doctorId: Value(doctorId),
-        prescriptionNumber: Value('RX-2026-009'),
-        diagnosis: Value('صداع نصفي حاد وإجهاد'),
+        prescriptionNumber: const Value('RX-2026-009'),
+        diagnosis: const Value('صداع نصفي حاد وإجهاد'),
       ),
     );
 

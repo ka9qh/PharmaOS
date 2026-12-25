@@ -14,11 +14,13 @@ class CreateCompanyUseCase {
 }
 
 class UpdateCompanyUseCase {
+  // ignore: unused_field
   final CompaniesRepository _repo;
   const UpdateCompanyUseCase(this._repo);
   Future<void> call(int id, String newName) async {}
 }
 class ArchiveCompanyUseCase {
+  // ignore: unused_field
   final CompaniesRepository _repo;
   const ArchiveCompanyUseCase(this._repo);
   Future<void> call(int id) async {}

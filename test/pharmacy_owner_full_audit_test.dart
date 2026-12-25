@@ -39,6 +39,7 @@ import 'package:pharmaos/core/utils/smart_pricing_engine.dart';
 import 'package:pharmaos/core/utils/unit_converter.dart';
 import 'package:pharmaos/core/widgets/searchable_entity_picker.dart';
 import 'package:pharmaos/core/widgets/section_help_button.dart';
+import 'package:pharmaos/features/erp_modules/data/erp_cheques_quotations_service.dart';
 import 'package:pharmaos/features/companies/domain/entities/companies_entity.dart';
 import 'package:pharmaos/features/medicines/domain/entities/medicines_entity.dart';
 import 'package:pharmaos/features/suppliers/domain/entities/suppliers_entity.dart';
@@ -140,7 +141,7 @@ void main() {
         "INSERT INTO users (username, password_hash, full_name, role, is_active) VALUES ('owner1', 'hash', 'د. عباد السويدي', 'owner', 1);",
       );
       await db.customStatement(
-        "INSERT INTO medicines (sku, barcode, name_ar, name_en, medicine_type, qty_per_pack, qty_per_strip, selling_price, purchase_price) "
+        'INSERT INTO medicines (sku, barcode, name_ar, name_en, medicine_type, qty_per_pack, qty_per_strip, selling_price, purchase_price) '
         "VALUES ('SKU-AUDIT-1', '629990001', 'أمول إكسترا', 'Amol Extra', 1, 2, 10, 100, 70);",
       );
       final medId = (await db.customSelect("SELECT id FROM medicines WHERE sku = 'SKU-AUDIT-1';").getSingle()).read<int>('id');
@@ -298,7 +299,7 @@ void main() {
 
       // 1. Seed medicine + batch + cash sale of 399.36 earlier today
       await db.customStatement(
-        "INSERT INTO medicines (sku, barcode, name_ar, name_en, medicine_type, qty_per_pack, qty_per_strip, selling_price, purchase_price) "
+        'INSERT INTO medicines (sku, barcode, name_ar, name_en, medicine_type, qty_per_pack, qty_per_strip, selling_price, purchase_price) '
         "VALUES ('SKU-CASH-1', '629990002', 'أمول إكسترا', 'Amol Extra', 1, 1, 10, 39.936, 33.28);",
       );
       final medId = (await db.customSelect("SELECT id FROM medicines WHERE sku = 'SKU-CASH-1';").getSingle()).read<int>('id');
@@ -577,12 +578,22 @@ void main() {
       expect(AppRefreshBus.version.value, greaterThan(busBeforePurchase));
 
       // تسجيل مرتجع مورد بقيمة 10,000
+      final pretUserId = (await db.select(db.users).get()).isNotEmpty
+          ? (await db.select(db.users).get()).first.id
+          : await db.into(db.users).insert(
+              UsersCompanion.insert(
+                username: 'pret_owner',
+                passwordHash: 'hash',
+                fullName: 'مدير',
+                role: 'owner',
+              ),
+            );
       await db.into(db.purchaseReturns).insert(
         PurchaseReturnsCompanion.insert(
           supplierId: supId,
           referenceNumber: 'PRET-10',
           totalAmount: 10000,
-          recordedBy: 1,
+          recordedBy: pretUserId,
           createdAt: drift.Value(DateTime.now().add(const Duration(seconds: 2))),
         ),
       );
@@ -3083,7 +3094,7 @@ void main() {
 
       // رصيد افتتاحي لضمار المحل = 100,000 + عهدة درج 20,000 + محفظة 10,000
       await db.customStatement(
-        "INSERT INTO owner_capital_entries (entry_type, inventory_total, receivables_total, payables_total, opening_cash, net_capital, currency_code, notes, created_at) "
+        'INSERT INTO owner_capital_entries (entry_type, inventory_total, receivables_total, payables_total, opening_cash, net_capital, currency_code, notes, created_at) '
         "VALUES ('opening_capital', 0, 0, 0, 20000, 100000, 'YER_OLD', 'رأس مال افتتاحي 2026', ?);",
         [DateTime(2026, 1, 1).millisecondsSinceEpoch ~/ 1000],
       );
@@ -3364,7 +3375,7 @@ void main() {
           final custId = await seedDb.into(seedDb.customers).insert(
             CustomersCompanion.insert(name: 'عميل الربيع الدائم'),
           );
-          final medId = await seedDb.into(seedDb.medicines).insert(
+          await seedDb.into(seedDb.medicines).insert(
             MedicinesCompanion.insert(
               sku: 'RABIE-001',
               barcode: '6284660001',
@@ -3463,7 +3474,7 @@ void main() {
             runAutoMigrationToLatest: true,
           );
           expect(restoreRes.success, isTrue, reason: 'Failed restoring ${bkp.path}: ${restoreRes.message}');
-          expect(restoreRes.migratedSchemaVersion, equals(26));
+          expect(restoreRes.migratedSchemaVersion, equals(27));
           expect(restoreRes.safetySnapshotPath, isNotNull);
           expect(restoreRes.medicinesCount, greaterThanOrEqualTo(1));
           expect(restoreRes.salesCount, equals(1));
@@ -3487,7 +3498,7 @@ void main() {
             runAutoMigrationToLatest: true,
           );
           expect(realRes.success, isTrue, reason: 'Real Rabie backup restore failed: ${realRes.message}');
-          expect(realRes.migratedSchemaVersion, equals(26));
+          expect(realRes.migratedSchemaVersion, equals(27));
           expect(realRes.suppliersCount, greaterThanOrEqualTo(270));
           print('REAL_RABIE_BACKUP_TEMP_RESTORE_OK: v${realRes.previousSchemaVersion}->v${realRes.migratedSchemaVersion} | meds=${realRes.medicinesCount} | suppliers=${realRes.suppliersCount}');
         }
@@ -3734,7 +3745,7 @@ void main() {
             "INSERT INTO suppliers (name) VALUES ('مورد WAL فوري');",
           );
           await liveDb.customStatement(
-            "INSERT INTO legacy_balances (party_type, party_id, invoice_number, direction, amount, currency_code, exchange_rate, base_amount, doc_date, created_at) "
+            'INSERT INTO legacy_balances (party_type, party_id, invoice_number, direction, amount, currency_code, exchange_rate, base_amount, doc_date, created_at) '
             "VALUES ('supplier', 1, 'WAL-INV-1', 'credit_payable', 25000, 'YER_OLD', 1.0, 25000, '2026-12-25', '2026-12-25T03:00:00Z');",
           );
 
@@ -3748,7 +3759,7 @@ void main() {
           );
 
           expect(stats.metrics.integrityOk, isTrue, reason: 'يجب اجتياز PRAGMA integrity_check');
-          expect(stats.metrics.schemaVersion, equals(26), reason: 'يجب حفظ user_version = 26 وليس 0');
+          expect(stats.metrics.schemaVersion, equals(27), reason: 'يجب حفظ user_version = 27 وليس 0');
           expect(stats.metrics.customers, greaterThanOrEqualTo(1), reason: 'يجب دمج بيانات -wal (العملاء) داخل النسخة');
           expect(stats.metrics.legacyBalances, greaterThanOrEqualTo(1), reason: 'يجب دمج بيانات -wal (الديون القديمة) داخل النسخة');
           expect(stats.metrics.isMeaningfullyEmpty, isFalse);
@@ -3759,7 +3770,7 @@ void main() {
           final existingRich = File('${rollingDir.path}\\backup_2026-12-25_01-00.pharmaos_backup');
           await richBackupFile.copy(existingRich.path);
 
-          final emptyMetrics = const BackupDataMetrics(
+          const emptyMetrics = BackupDataMetrics(
             schemaVersion: 26,
             integrityOk: true,
             medicines: 33558,
@@ -3940,7 +3951,7 @@ void main() {
           skipLiveDbReopen: true,
         );
         expect(resA.success, isTrue, reason: resA.message);
-        expect(resA.schemaVersion, equals(26));
+        expect(resA.schemaVersion, equals(27));
         expect(resA.keptNewerLocalDb, isFalse, reason: 'ممنوع اختيار نسخة محلية فارغة حتى لو كان تاريخها أحدث!');
         expect(Directory(resA.safetySnapshotDir!).existsSync(), isTrue);
 
@@ -3963,7 +3974,7 @@ void main() {
         final rawConn = raw_sqlite.sqlite3.open(clientDbFile.path);
         try {
           rawConn.execute(
-            "INSERT INTO sales (invoice_number, total_amount, discount, payment_method, status, created_at) "
+            'INSERT INTO sales (invoice_number, total_amount, discount, payment_method, status, created_at) '
             "VALUES ('INV-AFTER-0144-001', 1500, 0, 'نقدي', 'completed', 1798170000);",
           );
           rawConn.execute('PRAGMA wal_checkpoint(TRUNCATE);');
@@ -3994,6 +4005,145 @@ void main() {
           if (await tmpDir.exists()) await tmpDir.delete(recursive: true);
         } catch (_) {}
       }
+    });
+
+    test('Batch 3 Audit #30: Cheques Atomic Clearing (Vouchers+GL+Balances) + Quotations->POS Sale + PRAGMA foreign_keys=ON', () async {
+      final svc = ErpChequesQuotationsService(db);
+
+      // 1. التحقق الفعلي من تفعيل PRAGMA foreign_keys = ON
+      final fkRow = await db.customSelect('PRAGMA foreign_keys;').getSingle();
+      expect((fkRow.data.values.first as num).toInt(), equals(1), reason: 'يجب أن يكون PRAGMA foreign_keys = ON مفعّلاً');
+
+      // 2. شيك صادر لمورد: إنشاء دين مورد بـ 50,000 ثم صرف شيك بـ 20,000 -> يصدر سند صرف + قيد GL + يتحدث الرصيد إلى 30,000 + يطلق AppRefreshBus
+      final supId = await db.into(db.suppliers).insert(
+        SuppliersCompanion.insert(name: 'شركة الشيكات الدوائية #30'),
+      );
+      await openingRepo.addLegacyBalance(
+        partyType: 'supplier',
+        partyId: supId,
+        partyName: 'شركة الشيكات الدوائية #30',
+        invoiceNumber: 'LEG-CHQ-30',
+        direction: 'credit_payable',
+        amount: 50000,
+        currencyCode: 'YER_OLD',
+        exchangeRate: 1.0,
+        docDate: '2026-12-25',
+      );
+      final beforeSupBal = (await openingRepo.getUnifiedPartyAccount(partyType: 'supplier', partyId: supId)).netBaseBalance;
+      expect(beforeSupBal, closeTo(50000.0, 0.01));
+
+      final outChqId = await svc.registerCheque(
+        chequeNumber: 'CHQ-OUT-3001',
+        bankName: 'بنك الكريمي',
+        direction: 'outgoing',
+        partyId: supId,
+        partyName: 'شركة الشيكات الدوائية #30',
+        amount: 20000,
+        dueDate: '2026-12-30',
+      );
+      final busBeforeOut = AppRefreshBus.version.value;
+      final outCleared = await svc.clearCheque(
+        chequeId: outChqId,
+        settlementMethod: 'تمويل المدير',
+      );
+      expect(outCleared.voucherId, greaterThan(0));
+      expect(outCleared.journalEntryId, isNotNull);
+      expect(AppRefreshBus.version.value, greaterThan(busBeforeOut));
+      final afterSupBal = (await openingRepo.getUnifiedPartyAccount(partyType: 'supplier', partyId: supId)).netBaseBalance;
+      expect(afterSupBal, closeTo(30000.0, 0.01), reason: 'صرف الشيك الصادر يجب أن ينقص رصيد المورد الموحّد فوراً بمقدار 20,000');
+
+      // منع تكرار صرف نفس الشيك
+      await expectLater(
+        () => svc.clearCheque(chequeId: outChqId, settlementMethod: 'تمويل المدير'),
+        throwsStateError,
+      );
+
+      // 3. شيك وارد من عميل: إنشاء دين عميل بـ 15,000 ثم تحصيل شيك بـ 10,000 -> سند قبض + قيد GL + يتحدث الرصيد إلى 5,000
+      final custId = await db.into(db.customers).insert(
+        CustomersCompanion.insert(name: 'عميل الشيكات وعروض الأسعار #30'),
+      );
+      await openingRepo.addLegacyBalance(
+        partyType: 'customer',
+        partyId: custId,
+        partyName: 'عميل الشيكات وعروض الأسعار #30',
+        invoiceNumber: 'LEG-CUST-30',
+        direction: 'debit_receivable',
+        amount: 15000,
+        currencyCode: 'YER_OLD',
+        exchangeRate: 1.0,
+        docDate: '2026-12-25',
+      );
+      final inChqId = await svc.registerCheque(
+        chequeNumber: 'CHQ-IN-3002',
+        bankName: 'بنك التضامن',
+        direction: 'incoming',
+        partyId: custId,
+        partyName: 'عميل الشيكات وعروض الأسعار #30',
+        amount: 10000,
+        dueDate: '2026-12-28',
+      );
+      final inCleared = await svc.clearCheque(
+        chequeId: inChqId,
+        settlementMethod: 'نقدي',
+      );
+      expect(inCleared.voucherId, greaterThan(0));
+      final afterCustBal = (await openingRepo.getUnifiedPartyAccount(partyType: 'customer', partyId: custId)).netBaseBalance;
+      expect(afterCustBal, closeTo(5000.0, 0.01), reason: 'تحصيل الشيك الوارد يجب أن ينقص دين العميل الموحّد إلى 5,000');
+
+      // 4. عرض سعر -> تحويل مباشر إلى فاتورة مبيعات فعلية (POS) مع خصم FEFO وحفظ المرجع في جدول quotations
+      final qtMedId = await db.into(db.medicines).insert(
+        MedicinesCompanion.insert(
+          sku: 'QT-MED-30',
+          barcode: '628303030',
+          nameAr: 'دواء عرض سعر #30',
+          purchasePrice: 500,
+          sellingPrice: 800,
+        ),
+      );
+      await db.into(db.batches).insert(
+        BatchesCompanion.insert(
+          medicineId: qtMedId,
+          batchNumber: const drift.Value('QT-B1'),
+          expiryDate: drift.Value(DateTime(2028, 6, 1)),
+          quantity: 10,
+          purchasePrice: 500,
+        ),
+      );
+
+      final qtId = await svc.createQuotation(
+        customerId: custId,
+        customerName: 'عميل الشيكات وعروض الأسعار #30',
+        items: [
+          QuotationLineItem(
+            medicineId: qtMedId,
+            medicineName: 'دواء عرض سعر #30',
+            quantity: 3,
+            unitPrice: 800,
+          ),
+        ],
+        notes: 'عرض سعر للعيادة',
+      );
+      final busBeforeQt = AppRefreshBus.version.value;
+      final conv = await svc.convertQuotationToSale(
+        quotationId: qtId,
+        paymentMethod: 'نقدي',
+        discount: 200,
+      );
+      expect(conv.saleId, greaterThan(0));
+      expect(conv.invoiceNumber, startsWith('INV-QT-'));
+      expect(conv.totalAmount, closeTo(2200.0, 0.01));
+      expect(conv.deductedItemsCount, equals(1));
+      expect(AppRefreshBus.version.value, greaterThan(busBeforeQt));
+
+      // التحقق من خصم الدفعة (10 - 3 = 7) وحفظ المرجع داخل quotations
+      final batchAfter = await (db.select(db.batches)..where((b) => b.medicineId.equals(qtMedId))).getSingle();
+      expect(batchAfter.quantity, equals(7));
+      final qtRowAfter = await db.customSelect('SELECT status, converted_sale_id, converted_invoice_number FROM quotations WHERE id = ?;', variables: [drift.Variable.withInt(qtId)]).getSingle();
+      expect(qtRowAfter.read<String>('status'), equals('converted'));
+      expect(qtRowAfter.read<int>('converted_sale_id'), equals(conv.saleId));
+      expect(qtRowAfter.read<String>('converted_invoice_number'), equals(conv.invoiceNumber));
+
+      print('BATCH3_AUDIT_30_OK: fk=1 | outChequeVoucher=${outCleared.voucherId}(supBal=$afterSupBal) | inChequeVoucher=${inCleared.voucherId}(custBal=$afterCustBal) | quotationConverted=${conv.invoiceNumber}(batchLeft=${batchAfter.quantity})');
     });
   });
 }

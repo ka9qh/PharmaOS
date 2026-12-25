@@ -17,6 +17,7 @@ class HardwareManagementScreen extends StatefulWidget {
 class _HardwareManagementScreenState extends State<HardwareManagementScreen> with SingleTickerProviderStateMixin {
   late TabController _tabController;
   List<Printer> _printers = [];
+  // ignore: unused_field
   bool _isLoadingPrinters = false;
 
   // Settings State
@@ -545,10 +546,12 @@ class _HardwareManagementScreenState extends State<HardwareManagementScreen> wit
       selected: isSelected,
       selectedColor: Colors.teal.shade100,
       onSelected: (sel) {
-        if (sel) setState(() {
+        if (sel) {
+          setState(() {
           _labelWidthMm = w;
           _labelHeightMm = h;
         });
+        }
       },
     );
   }

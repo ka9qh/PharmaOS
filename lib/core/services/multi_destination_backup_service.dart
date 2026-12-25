@@ -18,7 +18,6 @@ import '../constants/db_constants.dart';
 import '../di/service_locator.dart';
 import '../../features/settings/domain/repositories/settings_repository.dart';
 import 'official_date_time_service.dart';
-import 'cloud_sync_service.dart';
 import 'backup_offline_queue_service.dart';
 import 'license_service.dart';
 import 'compact_backup_builder.dart';
@@ -243,7 +242,7 @@ class MultiDestinationBackupService {
           : '';
       final dateOnlyStr = '${now.year}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}';
       final timeOnlyStr = '${now.hour.toString().padLeft(2, '0')}-${now.minute.toString().padLeft(2, '0')}-${now.second.toString().padLeft(2, '0')}';
-      final backupFileName = 'نسخة_أمان_${safePharmacyName}${pIdTag}_${dateOnlyStr}_$timeOnlyStr.pharmaos_backup';
+      final backupFileName = 'نسخة_أمان_$safePharmacyName${pIdTag}_${dateOnlyStr}_$timeOnlyStr.pharmaos_backup';
 
       final localBackupFile = File(p.join(desktopBackupsDir.path, backupFileName));
       // بناء نسخة احتياطية شاملة بعد دمج -wal و VACUUM INTO و PRAGMA integrity_check وحفظ user_version الحقيقي

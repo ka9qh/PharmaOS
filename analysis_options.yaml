@@ -11,3 +11,6 @@ analyzer:
   exclude:
     - "**/*.g.dart"
     - "**/*.freezed.dart"
+    - "tools/**"
+    - "scratch/**"
+    - "mobile/**"

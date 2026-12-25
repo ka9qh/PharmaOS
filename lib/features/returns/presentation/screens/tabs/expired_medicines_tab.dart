@@ -1,7 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:intl/intl.dart' hide TextDirection;
-import '../../providers/returns_provider.dart';
 
 class ExpiredMedicinesTab extends ConsumerStatefulWidget {
   const ExpiredMedicinesTab({super.key});
@@ -12,7 +11,7 @@ class ExpiredMedicinesTab extends ConsumerStatefulWidget {
 
 class _ExpiredMedicinesTabState extends ConsumerState<ExpiredMedicinesTab> {
   final List<Map<String, dynamic>> _expiredItems = [];
-  bool _isLoading = false;
+  final bool _isLoading = false;
 
   @override
   void initState() {

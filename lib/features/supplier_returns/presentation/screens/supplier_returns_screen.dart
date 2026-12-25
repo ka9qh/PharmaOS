@@ -1145,9 +1145,9 @@ class _SupplierReturnsScreenState extends ConsumerState<SupplierReturnsScreen>
                       margin: const EdgeInsets.symmetric(vertical: 5),
                       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
                       child: ExpansionTile(
-                        leading: CircleAvatar(
-                          backgroundColor: const Color(0xFFFEF3C7),
-                          child: const Icon(Icons.keyboard_return_rounded, color: Color(0xFFB45309)),
+                        leading: const CircleAvatar(
+                          backgroundColor: Color(0xFFFEF3C7),
+                          child: Icon(Icons.keyboard_return_rounded, color: Color(0xFFB45309)),
                         ),
                         title: Text(
                           '${ret.returnNumber} — ${ret.supplierName}',

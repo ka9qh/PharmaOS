@@ -90,7 +90,7 @@ void main() {
   // الاختبار 2: عملية البيع في نقطة البيع (POS Sale)
   // ==========================================
   print('\n--- [2/7] محاكاة بيع نقدي (POS Sale) وحفظ الفاتورة ---');
-  final saleQty = 2;
+  const saleQty = 2;
   final invoiceTotal = price * saleQty;
   final invoiceNumber = 'INV-${DateTime.now().millisecondsSinceEpoch}';
 
@@ -170,7 +170,7 @@ void main() {
     // الاختبار 4: استرجاع دواء من خلال الفاتورة (Sales Return)
     // ==========================================
     print('\n--- [4/7] استرجاع دواء من الفاتورة (Return) والتحقق من عودة المخزون ---');
-    final returnQty = 1;
+    const returnQty = 1;
     final returnAmount = price * returnQty;
 
     db.execute('BEGIN TRANSACTION;');
@@ -233,7 +233,7 @@ void main() {
     // الاختبار 5: تسجيل المصروفات وسندات الصرف (Expenses)
     // ==========================================
     print('\n--- [5/7] تسجيل المصروفات المحاسبية وسندات الصرف ---');
-    final expenseAmount = 500.0;
+    const expenseAmount = 500.0;
     db.execute('BEGIN TRANSACTION;');
     db.execute('''
       INSERT INTO expenses (

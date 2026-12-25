@@ -66,16 +66,16 @@ class CustomersDataSourceImpl implements CustomersDataSource {
     final Map<int, double> totalsByCustomer = {};
 
     final rows = await _db.customSelect(
-      "SELECT s.customer_id AS customer_id, "
-      "SUM(s.total_amount) - IFNULL(("
-      "  SELECT SUM(r.total_amount) FROM returns r "
-      "  JOIN sales rs ON rs.id = r.sale_id "
+      'SELECT s.customer_id AS customer_id, '
+      'SUM(s.total_amount) - IFNULL(('
+      '  SELECT SUM(r.total_amount) FROM returns r '
+      '  JOIN sales rs ON rs.id = r.sale_id '
       "  WHERE rs.customer_id = s.customer_id AND rs.payment_method = 'آجل'"
-      "), 0) AS total_credit "
-      "FROM sales s "
+      '), 0) AS total_credit '
+      'FROM sales s '
       "WHERE s.payment_method = 'آجل' AND s.customer_id IS NOT NULL "
       "  AND s.status NOT IN ('cancelled', 'void') "
-      "GROUP BY s.customer_id",
+      'GROUP BY s.customer_id',
       readsFrom: {_db.sales, _db.returns},
     ).get();
 
@@ -88,7 +88,7 @@ class CustomersDataSourceImpl implements CustomersDataSource {
     // دمج الديون والأرصدة الافتتاحية القديمة للعملاء ضمن مصدر الحقيقة الواحد
     try {
       final legacyRows = await _db.customSelect(
-        "SELECT party_id AS customer_id, "
+        'SELECT party_id AS customer_id, '
         "COALESCE(SUM(CASE WHEN direction = 'debit_receivable' THEN base_amount ELSE -base_amount END), 0.0) AS legacy_net "
         "FROM legacy_balances WHERE party_type = 'customer' GROUP BY party_id;",
       ).get();

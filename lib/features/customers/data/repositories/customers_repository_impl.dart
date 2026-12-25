@@ -84,8 +84,9 @@ class CustomersRepositoryImpl implements CustomersRepository {
 
     double remainingDebt = 0;
     for (var t in transactions) {
-      if (t.type == 'SALE') remainingDebt += t.amount;
-      else if (t.type == 'PAYMENT') remainingDebt -= t.amount;
+      if (t.type == 'SALE') {
+        remainingDebt += t.amount;
+      } else if (t.type == 'PAYMENT') remainingDebt -= t.amount;
     }
 
     return CustomerStatementEntity(

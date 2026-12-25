@@ -8,7 +8,7 @@ import '../../domain/entities/customers_entity.dart';
 class CustomerLedgerScreen extends ConsumerStatefulWidget {
   final CustomerEntity customer;
 
-  const CustomerLedgerScreen({Key? key, required this.customer}) : super(key: key);
+  const CustomerLedgerScreen({super.key, required this.customer});
 
   @override
   ConsumerState<CustomerLedgerScreen> createState() => _CustomerLedgerScreenState();
@@ -139,7 +139,7 @@ class _CustomerLedgerScreenState extends ConsumerState<CustomerLedgerScreen> {
                           child: SingleChildScrollView(
                             scrollDirection: Axis.horizontal,
                             child: DataTable(
-                              headingRowColor: MaterialStateProperty.all(Theme.of(context).colorScheme.surfaceVariant),
+                              headingRowColor: WidgetStateProperty.all(Theme.of(context).colorScheme.surfaceContainerHighest),
                               columns: const [
                                 DataColumn(label: Text('التاريخ', style: TextStyle(fontWeight: FontWeight.bold))),
                                 DataColumn(label: Text('البيان', style: TextStyle(fontWeight: FontWeight.bold))),

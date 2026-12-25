@@ -35,11 +35,13 @@ class RecordCustomerPaymentUseCase {
 }
 
 class UpdateCustomerUseCase {
+  // ignore: unused_field
   final CustomersRepository _repo;
   const UpdateCustomerUseCase(this._repo);
   Future<void> call(int id, String newName, String? newPhone, String? newNotes) async {}
 }
 class ArchiveCustomerUseCase {
+  // ignore: unused_field
   final CustomersRepository _repo;
   const ArchiveCustomerUseCase(this._repo);
   Future<void> call(int id) async {}

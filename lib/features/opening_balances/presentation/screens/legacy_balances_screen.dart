@@ -12,7 +12,6 @@ import 'package:printing/printing.dart';
 import '../../../../core/di/service_locator.dart';
 import '../../../../core/security/role_guard.dart';
 import '../../../../core/services/app_refresh_bus.dart';
-import '../../../../core/services/shift_manager_service.dart';
 import '../../../../core/widgets/original_document_viewer_dialog.dart';
 import '../../../../core/widgets/section_help_button.dart';
 import '../widgets/inline_party_debt_review_panel.dart';
@@ -151,7 +150,6 @@ class _LegacyBalancesScreenState extends ConsumerState<LegacyBalancesScreen> wit
     DateTime docDate = DateTime.now();
 
     File? attachedImage;
-    bool analyzingAi = false;
     String? aiHint;
 
     final saved = await showDialog<bool>(
@@ -191,30 +189,24 @@ class _LegacyBalancesScreenState extends ConsumerState<LegacyBalancesScreen> wit
                               OutlinedButton.icon(
                                 icon: const Icon(Icons.attach_file_rounded, size: 17),
                                 label: const Text('إرفاق صورة فقط'),
-                                onPressed: analyzingAi
-                                    ? null
-                                    : () async {
-                                        final picked = await FilePicker.platform.pickFiles(
-                                          type: FileType.custom,
-                                          allowedExtensions: ['jpg', 'jpeg', 'png', 'webp'],
-                                        );
-                                        if (picked != null && picked.files.single.path != null) {
-                                          setD(() {
-                                            attachedImage = File(picked.files.single.path!);
-                                            aiHint = 'تم إرفاق الصورة — ستُحفظ داخل نفس الفاتورة والأرشيف الإلكتروني ✓';
-                                          });
-                                        }
-                                      },
+                                onPressed: () async {
+                                  final picked = await FilePicker.platform.pickFiles(
+                                    type: FileType.custom,
+                                    allowedExtensions: ['jpg', 'jpeg', 'png', 'webp'],
+                                  );
+                                  if (picked != null && picked.files.single.path != null) {
+                                    setD(() {
+                                      attachedImage = File(picked.files.single.path!);
+                                      aiHint = 'تم إرفاق الصورة — ستُحفظ داخل نفس الفاتورة والأرشيف الإلكتروني ✓';
+                                    });
+                                  }
+                                },
                               ),
                               FilledButton.icon(
                                 style: FilledButton.styleFrom(backgroundColor: const Color(0xFF0F766E)),
-                                icon: analyzingAi
-                                    ? const SizedBox(width: 15, height: 15, child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2))
-                                    : const Icon(Icons.auto_awesome_rounded, size: 17),
+                                icon: const Icon(Icons.auto_awesome_rounded, size: 17),
                                 label: const Text('تحليل كامل بجدول وتفاصيل الصورة (AI)'),
-                                onPressed: analyzingAi
-                                    ? null
-                                    : () async {
+                                onPressed: () async {
                                         Navigator.pop(ctx, false);
                                         if (!mounted) return;
                                         await Navigator.push(
@@ -519,6 +511,7 @@ class _LegacyBalancesScreenState extends ConsumerState<LegacyBalancesScreen> wit
     newPartyCtrl.dispose();
   }
 
+  // ignore: unused_element
   Future<void> _editLegacyBalanceDialog(LegacyBalanceEntity item) async {
     final invCtrl = TextEditingController(text: item.invoiceNumber ?? '');
     final amtCtrl = TextEditingController(text: item.amount.toStringAsFixed(0));
@@ -1298,10 +1291,10 @@ class _LegacyBalancesScreenState extends ConsumerState<LegacyBalancesScreen> wit
                         ),
                       )
                     else
-                      Chip(
-                        avatar: const Icon(Icons.verified_rounded, size: 16, color: Color(0xFF059669)),
-                        backgroundColor: const Color(0xFFECFDF5),
-                        label: const Text('مسدّد بالكامل ✓', style: TextStyle(color: Color(0xFF065F46), fontWeight: FontWeight.bold, fontSize: 12)),
+                      const Chip(
+                        avatar: Icon(Icons.verified_rounded, size: 16, color: Color(0xFF059669)),
+                        backgroundColor: Color(0xFFECFDF5),
+                        label: Text('مسدّد بالكامل ✓', style: TextStyle(color: Color(0xFF065F46), fontWeight: FontWeight.bold, fontSize: 12)),
                       ),
                     if (s.latestAttachmentPath != null && s.latestAttachmentPath!.isNotEmpty)
                       OriginalDocumentThumbnailBadge(

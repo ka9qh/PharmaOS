@@ -264,14 +264,14 @@ void _sanitizeDeliveryDatabase(String dbPath) {
     if (existingTables.contains('settings')) {
       db.execute("UPDATE settings SET value = 'صيدلية جديدة' WHERE key = 'pharmacy_name';");
       db.execute(
-        "DELETE FROM settings WHERE key IN ("
+        'DELETE FROM settings WHERE key IN ('
         "'ai_agent_learning_memory_v1',"
         "'license_paused_by_admin_v1',"
         "'license_lock_reason_v1',"
         "'pharmacy_phone',"
         "'pharmacy_address',"
         "'pharmacy_email'"
-        ");",
+        ');',
       );
     }
     db.execute('COMMIT;');

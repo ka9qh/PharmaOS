@@ -3,7 +3,6 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
 import 'package:printing/printing.dart';
-import 'package:barcode/barcode.dart';
 
 import '../../../../core/di/service_locator.dart';
 import '../../../medicines/domain/entities/medicines_entity.dart';
@@ -57,7 +56,7 @@ class _BarcodePrintingScreenState extends ConsumerState<BarcodePrintingScreen> {
         setState(() {
           _searchResults
             ..clear()
-            ..addAll(results.where((m) => m.barcode != null && m.barcode!.isNotEmpty));
+            ..addAll(results.where((m) => m.barcode.isNotEmpty));
         });
       }
     } finally {
@@ -120,7 +119,7 @@ class _BarcodePrintingScreenState extends ConsumerState<BarcodePrintingScreen> {
                     pw.Expanded(
                       child: pw.BarcodeWidget(
                         barcode: pw.Barcode.code128(),
-                        data: item.medicine.barcode!,
+                        data: item.medicine.barcode,
                         drawText: true,
                         textStyle: const pw.TextStyle(fontSize: 7),
                         width: double.infinity,

@@ -17,7 +17,7 @@ void main() {
   db.execute("PRAGMA key = 'PharmaOS-Seed-2026-CHANGE-ME';");
   db.execute('PRAGMA foreign_keys = OFF;');
 
-  final basePath = 'C:\\Users\\hp\\Desktop\\اكسل الصيدليه\\الجداول_الموحدة_الشاملة';
+  const basePath = 'C:\\Users\\hp\\Desktop\\اكسل الصيدليه\\الجداول_الموحدة_الشاملة';
 
   final catFile = File('$basePath\\Master_Categories_Complete.csv');
   final compFile = File('$basePath\\Master_Companies_Complete.csv');

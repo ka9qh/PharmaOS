@@ -77,7 +77,7 @@ class _PayrollScreenState extends ConsumerState<PayrollScreen> with SingleTicker
     int generated = 0;
     for (final worker in activeWorkers) {
       try {
-        await _repo.generatePayroll(workerId: worker.id ?? 0 ?? 0, month: _selectedMonth, year: _selectedYear);
+        await _repo.generatePayroll(workerId: worker.id ?? 0, month: _selectedMonth, year: _selectedYear);
         generated++;
       } catch (e) {
         // كشف موجود مسبقاً لهذا الموظف - تجاوز

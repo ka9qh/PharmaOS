@@ -34,7 +34,7 @@ class _AiChatWidgetState extends State<AiChatWidget> {
     _scrollToBottom();
 
     // هنا يمكن لاحقاً تمرير بيانات الأدوية للـ context إن لزم الأمر
-    final systemContext = 'نحن حالياً في شاشة المبيعات (POS) في الصيدلية.'; 
+    const systemContext = 'نحن حالياً في شاشة المبيعات (POS) في الصيدلية.'; 
     
     final response = await _datasource.sendMessage(text, systemContext: systemContext);
 

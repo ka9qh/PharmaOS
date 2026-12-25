@@ -2051,11 +2051,11 @@ class _MedicineFormScreenState extends ConsumerState<MedicineFormScreen> {
                           borderRadius: BorderRadius.circular(10),
                           border: Border.all(color: const Color(0xFF99F6E4)),
                         ),
-                        child: Row(
+                        child: const Row(
                           children: [
-                            const Icon(Icons.bubble_chart_rounded, color: Color(0xFF0F766E), size: 18),
-                            const SizedBox(width: 8),
-                            const Expanded(
+                            Icon(Icons.bubble_chart_rounded, color: Color(0xFF0F766E), size: 18),
+                            SizedBox(width: 8),
+                            Expanded(
                               child: Text(
                                 'قالب الفوارات / الظروف: علبة = X ظرف (يُباع بالعلبة الكاملة أو بالظرف المفرد بدون شرائط).',
                                 style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Color(0xFF115E59)),

@@ -1,13 +1,14 @@
 // الوحدات الإدارية والمخزنية المتقدمة (المستودعات والتحويلات المخزنية الحقيقية + الأصول الثابتة + الشيكات + عروض الأسعار) - PharmaOS
 import 'package:flutter/material.dart';
+import 'package:go_router/go_router.dart';
 import 'package:intl/intl.dart' hide TextDirection;
 import '../../../../core/database/app_database.dart';
 import '../../../../core/di/service_locator.dart';
 import '../../../../core/services/app_refresh_bus.dart';
 import '../../../../core/services/cloud_sync_service.dart';
 import '../../../../core/utils/unit_converter.dart';
-
 import '../../../../core/widgets/section_help_button.dart';
+import '../../data/erp_cheques_quotations_service.dart';
 class _WarehouseSummaryStats {
   final int distinctMedicines;
   final int batchesCount;
@@ -682,20 +683,13 @@ class _ErpAdvancedModulesScreenState extends State<ErpAdvancedModulesScreen> wit
     );
     final amt = double.tryParse(amtCtrl.text.trim()) ?? 0;
     if (ok == true && numCtrl.text.trim().isNotEmpty && amt > 0) {
-      final nowTs = DateTime.now().millisecondsSinceEpoch ~/ 1000;
-      await sl<AppDatabase>().customStatement(
-        'INSERT INTO cheques (cheque_number, bank_name, party_type, party_name, direction, amount, currency_code, due_date, status, created_at) '
-        'VALUES (?, ?, ?, ?, ?, ?, \'YER_OLD\', ?, \'pending\', ?);',
-        [
-          numCtrl.text.trim(),
-          bankCtrl.text.trim(),
-          dir == 'outgoing' ? 'supplier' : 'customer',
-          partyCtrl.text.trim(),
-          dir,
-          amt,
-          DateFormat('yyyy-MM-dd').format(due),
-          nowTs,
-        ],
+      await ErpChequesQuotationsService().registerCheque(
+        chequeNumber: numCtrl.text.trim(),
+        bankName: bankCtrl.text.trim(),
+        direction: dir,
+        partyName: partyCtrl.text.trim(),
+        amount: amt,
+        dueDate: DateFormat('yyyy-MM-dd').format(due),
       );
       await _loadAll();
     }
@@ -703,6 +697,230 @@ class _ErpAdvancedModulesScreenState extends State<ErpAdvancedModulesScreen> wit
     bankCtrl.dispose();
     partyCtrl.dispose();
     amtCtrl.dispose();
+  }
+
+  /// نافذة صرف/تحصيل الشيك وربطه فعلياً بسند قبض/صرف وتحديث رصيد الصندوق أو المحفظة والمورد/العميل
+  Future<void> _openClearChequeDialog(Map<String, dynamic> c) async {
+    final db = sl<AppDatabase>();
+    final wallets = await db.customSelect('SELECT id, name FROM wallets ORDER BY id ASC;').get();
+    if (!mounted) return;
+
+    final isOutgoing = (c['direction'] ?? 'outgoing').toString() == 'outgoing';
+    String method = 'نقدي';
+    int? selectedWalletId;
+    final notesCtrl = TextEditingController();
+
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setD) => Directionality(
+          textDirection: TextDirection.rtl,
+          child: AlertDialog(
+            title: Text(isOutgoing
+                ? 'صرف شيك صادر #${c['cheque_number']} (سند صرف للمورد)'
+                : 'تحصيل شيك وارد #${c['cheque_number']} (سند قبض من العميل)'),
+            content: SizedBox(
+              width: 440,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'الطرف: ${c['party_name']} • المبلغ: ${_fmt.format((c['amount'] as num?)?.toDouble() ?? 0)} ر.ي',
+                    style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.teal),
+                  ),
+                  const SizedBox(height: 12),
+                  DropdownButtonFormField<String>(
+                    value: method,
+                    decoration: const InputDecoration(
+                      labelText: 'طريقة الصرف / التحصيل (تحديث الصندوق أو المحفظة)',
+                      border: OutlineInputBorder(),
+                    ),
+                    items: [
+                      const DropdownMenuItem(value: 'نقدي', child: Text('نقدي (درج الصندوق)')),
+                      if (wallets.isNotEmpty)
+                        const DropdownMenuItem(value: 'محفظة', child: Text('محفظة إلكترونية / حساب بنكي')),
+                      if (isOutgoing)
+                        const DropdownMenuItem(value: 'تمويل المدير', child: Text('تمويل المدير (من خارج الدرج)')),
+                    ],
+                    onChanged: (v) => setD(() {
+                      method = v ?? 'نقدي';
+                      if (method == 'محفظة' && selectedWalletId == null && wallets.isNotEmpty) {
+                        selectedWalletId = wallets.first.read<int>('id');
+                      } else if (method != 'محفظة') {
+                        selectedWalletId = null;
+                      }
+                    }),
+                  ),
+                  if (method == 'محفظة' && wallets.isNotEmpty) ...[
+                    const SizedBox(height: 10),
+                    DropdownButtonFormField<int>(
+                      value: selectedWalletId,
+                      decoration: const InputDecoration(labelText: 'اختر المحفظة / الحساب البنكي', border: OutlineInputBorder()),
+                      items: wallets
+                          .map((w) => DropdownMenuItem(value: w.read<int>('id'), child: Text(w.read<String>('name'))))
+                          .toList(),
+                      onChanged: (v) => setD(() => selectedWalletId = v),
+                    ),
+                  ],
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: notesCtrl,
+                    decoration: const InputDecoration(labelText: 'ملاحظات السند (اختياري)', border: OutlineInputBorder()),
+                  ),
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('إلغاء')),
+              FilledButton.icon(
+                style: FilledButton.styleFrom(backgroundColor: const Color(0xFF059669)),
+                icon: const Icon(Icons.check_circle_outline),
+                label: Text(isOutgoing ? 'تأكيد الصرف وإنشاء سند صرف' : 'تأكيد التحصيل وإنشاء سند قبض'),
+                onPressed: () => Navigator.pop(ctx, true),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+
+    if (ok == true) {
+      try {
+        final cleared = await ErpChequesQuotationsService().clearCheque(
+          chequeId: (c['id'] as num).toInt(),
+          settlementMethod: method,
+          walletId: selectedWalletId,
+          notes: notesCtrl.text.trim(),
+        );
+        await _loadAll();
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(
+                'تم ${isOutgoing ? 'صرف' : 'تحصيل'} الشيك #${cleared.chequeNumber} وإنشاء سند #${cleared.voucherId} وتحديث الأرصدة والقيود بنجاح ✓',
+              ),
+              backgroundColor: const Color(0xFF059669),
+            ),
+          );
+        }
+      } catch (e) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text('$e'), backgroundColor: Colors.red),
+          );
+        }
+      }
+    }
+    notesCtrl.dispose();
+  }
+
+  /// نافذة تحويل عرض السعر مباشرة إلى فاتورة مبيعات حقيقية (مع حفظ المرجع في قاعدة البيانات)
+  Future<void> _openConvertQuotationDialog(Map<String, dynamic> q) async {
+    final db = sl<AppDatabase>();
+    final wallets = await db.customSelect('SELECT id, name FROM wallets ORDER BY id ASC;').get();
+    if (!mounted) return;
+
+    String paymentMethod = 'نقدي';
+    int? selectedWalletId;
+    final discountCtrl = TextEditingController(text: '0');
+
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setD) => Directionality(
+          textDirection: TextDirection.rtl,
+          child: AlertDialog(
+            title: Text('تحويل عرض السعر ${q['quotation_number']} إلى فاتورة مبيعات'),
+            content: SizedBox(
+              width: 440,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'العميل: ${q['customer_name']} • الإجمالي: ${_fmt.format((q['total_amount'] as num?)?.toDouble() ?? 0)} ر.ي',
+                    style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.teal),
+                  ),
+                  const SizedBox(height: 12),
+                  DropdownButtonFormField<String>(
+                    value: paymentMethod,
+                    decoration: const InputDecoration(labelText: 'طريقة الدفع للفاتورة', border: OutlineInputBorder()),
+                    items: [
+                      const DropdownMenuItem(value: 'نقدي', child: Text('نقدي (درج الصندوق)')),
+                      const DropdownMenuItem(value: 'آجل', child: Text('آجل (على حساب العميل)')),
+                      if (wallets.isNotEmpty)
+                        const DropdownMenuItem(value: 'محفظة', child: Text('محفظة إلكترونية')),
+                    ],
+                    onChanged: (v) => setD(() {
+                      paymentMethod = v ?? 'نقدي';
+                      if (paymentMethod == 'محفظة' && selectedWalletId == null && wallets.isNotEmpty) {
+                        selectedWalletId = wallets.first.read<int>('id');
+                      } else if (paymentMethod != 'محفظة') {
+                        selectedWalletId = null;
+                      }
+                    }),
+                  ),
+                  if (paymentMethod == 'محفظة' && wallets.isNotEmpty) ...[
+                    const SizedBox(height: 10),
+                    DropdownButtonFormField<int>(
+                      value: selectedWalletId,
+                      decoration: const InputDecoration(labelText: 'اختر المحفظة', border: OutlineInputBorder()),
+                      items: wallets
+                          .map((w) => DropdownMenuItem(value: w.read<int>('id'), child: Text(w.read<String>('name'))))
+                          .toList(),
+                      onChanged: (v) => setD(() => selectedWalletId = v),
+                    ),
+                  ],
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: discountCtrl,
+                    keyboardType: TextInputType.number,
+                    decoration: const InputDecoration(labelText: 'خصم إضافي (ر.ي)', border: OutlineInputBorder()),
+                  ),
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('إلغاء')),
+              FilledButton.icon(
+                style: FilledButton.styleFrom(backgroundColor: const Color(0xFF059669)),
+                icon: const Icon(Icons.receipt_long_rounded),
+                label: const Text('اعتماد وتحويل لفاتورة مبيعات'),
+                onPressed: () => Navigator.pop(ctx, true),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+
+    if (ok == true) {
+      try {
+        final conv = await ErpChequesQuotationsService().convertQuotationToSale(
+          quotationId: (q['id'] as num).toInt(),
+          paymentMethod: paymentMethod,
+          walletId: selectedWalletId,
+          discount: double.tryParse(discountCtrl.text.trim()) ?? 0.0,
+        );
+        await _loadAll();
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text('تم تحويل العرض إلى فاتورة مبيعات #${conv.invoiceNumber} (${_fmt.format(conv.totalAmount)} ر.ي) بنجاح ✓'),
+              backgroundColor: const Color(0xFF059669),
+            ),
+          );
+        }
+      } catch (e) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text('$e'), backgroundColor: Colors.red),
+          );
+        }
+      }
+    }
+    discountCtrl.dispose();
   }
 
   Future<void> _addQuotationDialog() async {
@@ -734,12 +952,10 @@ class _ErpAdvancedModulesScreenState extends State<ErpAdvancedModulesScreen> wit
     );
     final amt = double.tryParse(amtCtrl.text.trim()) ?? 0;
     if (ok == true && custCtrl.text.trim().isNotEmpty && amt > 0) {
-      final nowTs = DateTime.now().millisecondsSinceEpoch ~/ 1000;
-      final qNum = 'QT-${DateTime.now().millisecondsSinceEpoch.toString().substring(7)}';
-      await sl<AppDatabase>().customStatement(
-        'INSERT INTO quotations (quotation_number, customer_name, total_amount, currency_code, status, notes, created_at) '
-        'VALUES (?, ?, ?, \'YER_OLD\', \'draft\', ?, ?);',
-        [qNum, custCtrl.text.trim(), amt, noteCtrl.text.trim(), nowTs],
+      await ErpChequesQuotationsService().createQuotation(
+        customerName: custCtrl.text.trim(),
+        manualTotal: amt,
+        notes: noteCtrl.text.trim(),
       );
       await _loadAll();
     }
@@ -861,23 +1077,47 @@ class _ErpAdvancedModulesScreenState extends State<ErpAdvancedModulesScreen> wit
                                   itemBuilder: (_, i) {
                                     final c = _cheques[i];
                                     final st = c['status']?.toString() ?? 'pending';
+                                    final isOut = (c['direction'] ?? 'outgoing').toString() == 'outgoing';
+                                    final vId = c['voucher_id'];
+                                    final stLabel = st == 'cleared'
+                                        ? (isOut ? 'مصروف ✓ (سند صرف #$vId)' : 'محصّل ✓ (سند قبض #$vId)')
+                                        : (st == 'bounced' ? 'مرتجع / مرفوض ✗' : 'قيد الانتظار');
                                     return Card(
                                       child: ListTile(
-                                        leading: Icon(Icons.payments_rounded, color: st == 'cleared' ? Colors.green : Colors.orange),
-                                        title: Text('شيك #${c['cheque_number']} — ${c['party_name']}', style: const TextStyle(fontWeight: FontWeight.bold)),
-                                        subtitle: Text('البنك: ${c['bank_name']} • الاستحقاق: ${c['due_date']} • الحالة: ${st == 'cleared' ? 'مصروف ✓' : 'قيد الانتظار'}'),
+                                        leading: Icon(
+                                          Icons.payments_rounded,
+                                          color: st == 'cleared'
+                                              ? Colors.green
+                                              : (st == 'bounced' ? Colors.red : Colors.orange),
+                                        ),
+                                        title: Text(
+                                          '${isOut ? 'شيك صادر' : 'شيك وارد'} #${c['cheque_number']} — ${c['party_name']}',
+                                          style: const TextStyle(fontWeight: FontWeight.bold),
+                                        ),
+                                        subtitle: Text(
+                                          'البنك: ${c['bank_name']} • الاستحقاق: ${c['due_date']} • $stLabel',
+                                        ),
                                         trailing: Row(
                                           mainAxisSize: MainAxisSize.min,
                                           children: [
                                             Text('${_fmt.format((c['amount'] as num?)?.toDouble() ?? 0)} ر.ي', style: const TextStyle(fontWeight: FontWeight.bold)),
-                                            if (st == 'pending')
-                                              TextButton(
+                                            if (st == 'pending') ...[
+                                              const SizedBox(width: 8),
+                                              FilledButton.tonal(
+                                                onPressed: () => _openClearChequeDialog(c),
+                                                child: Text(isOut ? 'صرف + سند ✓' : 'تحصيل + سند ✓'),
+                                              ),
+                                              IconButton(
+                                                tooltip: 'تسجيل كمرتجع/مرفوض',
+                                                icon: const Icon(Icons.cancel_outlined, color: Colors.redAccent, size: 20),
                                                 onPressed: () async {
-                                                  await sl<AppDatabase>().customStatement('UPDATE cheques SET status = \'cleared\' WHERE id = ?;', [c['id']]);
+                                                  await ErpChequesQuotationsService().markChequeBounced(
+                                                    chequeId: (c['id'] as num).toInt(),
+                                                  );
                                                   await _loadAll();
                                                 },
-                                                child: const Text('تم الصرف ✓'),
                                               ),
+                                            ],
                                           ],
                                         ),
                                       ),
@@ -910,23 +1150,32 @@ class _ErpAdvancedModulesScreenState extends State<ErpAdvancedModulesScreen> wit
                                   itemBuilder: (_, i) {
                                     final q = _quotations[i];
                                     final converted = q['status'] == 'converted';
+                                    final invRef = (q['converted_invoice_number'] ?? '').toString();
                                     return Card(
                                       child: ListTile(
                                         leading: Icon(Icons.request_quote_rounded, color: converted ? Colors.green : Colors.blue),
                                         title: Text('${q['quotation_number']} — ${q['customer_name']}', style: const TextStyle(fontWeight: FontWeight.bold)),
-                                        subtitle: Text('${q['notes'] ?? ''} • الحالة: ${converted ? 'تم التحويل لفاتورة ✓' : 'مسودة'}'),
+                                        subtitle: Text(
+                                          '${q['notes'] ?? ''} • الحالة: ${converted ? 'تم التحويل لفاتورة $invRef ✓' : 'مسودة'}',
+                                        ),
                                         trailing: Row(
                                           mainAxisSize: MainAxisSize.min,
                                           children: [
                                             Text('${_fmt.format((q['total_amount'] as num?)?.toDouble() ?? 0)} ر.ي', style: const TextStyle(fontWeight: FontWeight.bold)),
-                                            if (!converted)
-                                              TextButton(
-                                                onPressed: () async {
-                                                  await sl<AppDatabase>().customStatement('UPDATE quotations SET status = \'converted\' WHERE id = ?;', [q['id']]);
-                                                  await _loadAll();
-                                                },
-                                                child: const Text('تحويل لفاتورة'),
+                                            if (!converted) ...[
+                                              const SizedBox(width: 8),
+                                              FilledButton.tonalIcon(
+                                                icon: const Icon(Icons.receipt_long_rounded, size: 16),
+                                                label: const Text('تحويل لفاتورة مبيعات'),
+                                                onPressed: () => _openConvertQuotationDialog(q),
                                               ),
+                                              const SizedBox(width: 4),
+                                              OutlinedButton.icon(
+                                                icon: const Icon(Icons.point_of_sale, size: 16),
+                                                label: const Text('POS'),
+                                                onPressed: () => context.push('/pos'),
+                                              ),
+                                            ],
                                           ],
                                         ),
                                       ),

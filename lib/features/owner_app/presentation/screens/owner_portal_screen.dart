@@ -1,5 +1,4 @@
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:intl/intl.dart' as intl;
 import '../../../../core/services/tele_pharmacy_service.dart';
 import '../../../../core/services/license_service.dart';

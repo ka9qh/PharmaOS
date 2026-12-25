@@ -83,7 +83,7 @@ Future<void> main(List<String> args) async {
     final digest = await sha256.bind(zipFile.openRead()).first;
     stdout.writeln('   Desktop ZIP: ${(sizeBytes / (1024 * 1024)).toStringAsFixed(2)} MB | SHA256=${digest.toString().substring(0, 12)}...');
 
-    final storagePath = 'desktop/latest.zip';
+    const storagePath = 'desktop/latest.zip';
     final ok = await _uploadToStorage(zipFile, storagePath, 'application/zip');
     if (!ok) {
       exitCode = 1;
@@ -121,7 +121,7 @@ Future<void> main(List<String> args) async {
     final digest = await sha256.bind(apkFile.openRead()).first;
     stdout.writeln('📱 Uploading Mobile APK (${(sizeBytes / (1024 * 1024)).toStringAsFixed(2)} MB)...');
 
-    final storagePath = 'mobile/latest.apk';
+    const storagePath = 'mobile/latest.apk';
     final ok = await _uploadToStorage(
       apkFile,
       storagePath,

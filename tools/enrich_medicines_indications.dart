@@ -3,7 +3,7 @@ import 'package:csv/csv.dart';
 import 'package:sqlite3/sqlite3.dart';
 
 void main() {
-  final dbPath = 'C:\\Users\\hp\\AppData\\Roaming\\com.example\\pharmaos\\pharmaos_secure.db';
+  const dbPath = 'C:\\Users\\hp\\AppData\\Roaming\\com.example\\pharmaos\\pharmaos_secure.db';
   final db = sqlite3.open(dbPath);
   db.execute("PRAGMA key = 'PharmaOS-Seed-2026-CHANGE-ME';");
 
@@ -33,9 +33,9 @@ void main() {
   print('Loaded ${sciUses.length} scientific uses.');
 
   // Update medicines where reserve_field1 is generic or empty
-  final stmt = db.prepare("UPDATE medicines SET reserve_field1 = ? WHERE id = ?;");
+  final stmt = db.prepare('UPDATE medicines SET reserve_field1 = ? WHERE id = ?;');
 
-  final meds = db.select("SELECT id, name_ar, name_en, name_scientific, reserve_field1 FROM medicines;");
+  final meds = db.select('SELECT id, name_ar, name_en, name_scientific, reserve_field1 FROM medicines;');
   int updatedCount = 0;
 
   for (final m in meds) {

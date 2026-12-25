@@ -5,17 +5,12 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:intl/intl.dart' hide TextDirection;
-import 'package:drift/drift.dart' as drift;
 
 import '../providers/pharmacy_debts_provider.dart';
 import '../../../purchases/presentation/screens/vendor_payments_screen.dart';
-import '../../../wallets/presentation/providers/wallets_provider.dart';
-import '../../../../core/di/service_locator.dart';
-import '../../../../core/database/app_database.dart';
 import '../screens/supplier_ledger_screen.dart';
 import '../screens/supplier_profile_screen.dart';
 import '../../domain/entities/suppliers_entity.dart';
-import '../../domain/repositories/suppliers_repository.dart';
 import '../../../../core/services/app_refresh_bus.dart';
 import '../../../../core/services/partnered_entities_service.dart';
 import '../../../../core/widgets/section_help_button.dart';
@@ -38,7 +33,9 @@ class _PharmacyDebtsScreenState extends ConsumerState<PharmacyDebtsScreen>
   String _searchQuery = '';
   List<ExternalDebtItem> _externalDebts = [];
   bool _isLoadingExternal = true;
-  String _dateFilter = 'all'; // all, today, this_week, this_month, custom
+  // ignore: unused_field
+  final String _dateFilter = 'all'; // all, today, this_week, this_month, custom
+  // ignore: unused_field
   DateTimeRange? _customDateRange;
 
   void _onBusRefresh() {

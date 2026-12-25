@@ -1,7 +1,6 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../../core/di/service_locator.dart';
 import '../../domain/repositories/purchases_repository.dart';
-import '../../domain/usecases/purchases_usecase.dart';
 import '../../../invoices/domain/repositories/invoices_repository.dart';
 import '../../../invoices/domain/entities/invoice_entity.dart';
 

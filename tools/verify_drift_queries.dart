@@ -1,4 +1,3 @@
-import 'dart:io';
 import 'package:pharmaos/core/database/app_database.dart';
 
 void main() async {

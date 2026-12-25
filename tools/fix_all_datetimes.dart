@@ -1,7 +1,7 @@
 import 'package:sqlite3/sqlite3.dart';
 
 void main() {
-  final dbPath = 'C:\\Users\\hp\\AppData\\Roaming\\com.example\\pharmaos\\pharmaos_secure.db';
+  const dbPath = 'C:\\Users\\hp\\AppData\\Roaming\\com.example\\pharmaos\\pharmaos_secure.db';
   final db = sqlite3.open(dbPath);
   db.execute("PRAGMA key = 'PharmaOS-Seed-2026-CHANGE-ME';");
 
@@ -44,17 +44,17 @@ void main() {
   print('Conversion done!');
 
   // Verify
-  final medTest = db.select("SELECT id, created_at, updated_at, typeof(created_at), typeof(updated_at) FROM medicines LIMIT 3;");
+  final medTest = db.select('SELECT id, created_at, updated_at, typeof(created_at), typeof(updated_at) FROM medicines LIMIT 3;');
   for (final r in medTest) {
     print('MED: ${r['id']} | created: ${r['created_at']} (${r['typeof(created_at)']}) | updated: ${r['updated_at']} (${r['typeof(updated_at)']})');
   }
 
-  final catTest = db.select("SELECT id, created_at, typeof(created_at) FROM categories LIMIT 3;");
+  final catTest = db.select('SELECT id, created_at, typeof(created_at) FROM categories LIMIT 3;');
   for (final r in catTest) {
     print('CAT: ${r['id']} | created: ${r['created_at']} (${r['typeof(created_at)']})');
   }
 
-  final compTest = db.select("SELECT id, created_at, typeof(created_at) FROM companies LIMIT 3;");
+  final compTest = db.select('SELECT id, created_at, typeof(created_at) FROM companies LIMIT 3;');
   for (final r in compTest) {
     print('COMP: ${r['id']} | created: ${r['created_at']} (${r['typeof(created_at)']})');
   }

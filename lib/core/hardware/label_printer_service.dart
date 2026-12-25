@@ -28,7 +28,7 @@ class LabelPrinterService {
 
     doc.addPage(
       pw.Page(
-        pageFormat: PdfPageFormat(
+        pageFormat: const PdfPageFormat(
           50 * PdfPageFormat.mm,
           30 * PdfPageFormat.mm,
           marginAll: 2 * PdfPageFormat.mm,

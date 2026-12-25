@@ -3,7 +3,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../providers/companies_provider.dart';
-import '../../../../core/services/medicine_translation_service.dart';
 import '../../../../core/widgets/searchable_entity_picker.dart';
 
 class CompaniesScreen extends ConsumerStatefulWidget {

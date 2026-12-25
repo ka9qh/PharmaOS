@@ -132,8 +132,8 @@ class _CsvImportScreenState extends State<CsvImportScreen> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Row(
-                        children: const [
+                      const Row(
+                        children: [
                           Icon(Icons.check_circle_outline, color: Colors.green),
                           SizedBox(width: 8),
                           Text('تمت عملية الاستيراد بنجاح!', style: TextStyle(color: Colors.green, fontWeight: FontWeight.bold, fontSize: 18)),

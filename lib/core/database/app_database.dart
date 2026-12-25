@@ -130,10 +130,10 @@ class AppDatabase extends _$AppDatabase {
       : super(_openConnection(encryptionKey));
 
   /// يُستخدم فقط في الاختبارات (Unit Tests) لفتح قاعدة بيانات في الذاكرة بدون تشفير.
-  AppDatabase.forTesting(QueryExecutor executor) : super(executor);
+  AppDatabase.forTesting(super.executor);
 
   @override
-  int get schemaVersion => 26;
+  int get schemaVersion => 27;
 
   Future<void> _safeAddColumn(Migrator m, TableInfo table, GeneratedColumn col) async {
     try {
@@ -161,6 +161,8 @@ class AppDatabase extends _$AppDatabase {
           await _selfHealSchema();
           await _createErpUpgradeTables();
           await _createPerformanceIndexes();
+          // تفعيل القيود المرجعية بأمان على جميع الاتصالات (الإنتاج والاختبارات)
+          await customStatement('PRAGMA foreign_keys = ON;');
         },
         onUpgrade: (Migrator m, int from, int to) async {
           if (from < 2) {
@@ -291,102 +293,102 @@ class AppDatabase extends _$AppDatabase {
   Future<void> _selfHealSchema() async {
     final queries = [
       // Medicines
-      "ALTER TABLE medicines ADD COLUMN name_en TEXT;",
-      "ALTER TABLE medicines ADD COLUMN name_scientific TEXT;",
-      "ALTER TABLE medicines ADD COLUMN category_id INTEGER;",
-      "ALTER TABLE medicines ADD COLUMN company_id INTEGER;",
-      "ALTER TABLE medicines ADD COLUMN supplier_id INTEGER;",
-      "ALTER TABLE medicines ADD COLUMN medicine_type INTEGER DEFAULT 0;",
-      "ALTER TABLE medicines ADD COLUMN qty_per_strip INTEGER;",
-      "ALTER TABLE medicines ADD COLUMN strip_purchase_price REAL;",
-      "ALTER TABLE medicines ADD COLUMN strip_selling_price REAL;",
-      "ALTER TABLE medicines ADD COLUMN qty_per_pack INTEGER;",
-      "ALTER TABLE medicines ADD COLUMN pack_purchase_price REAL;",
-      "ALTER TABLE medicines ADD COLUMN pack_selling_price REAL;",
-      "ALTER TABLE medicines ADD COLUMN qty_per_carton INTEGER;",
-      "ALTER TABLE medicines ADD COLUMN carton_purchase_price REAL;",
-      "ALTER TABLE medicines ADD COLUMN carton_selling_price REAL;",
-      "ALTER TABLE medicines ADD COLUMN reserve_field1 TEXT;",
-      "ALTER TABLE medicines ADD COLUMN reserve_field2 TEXT;",
-      "ALTER TABLE medicines ADD COLUMN reserve_field3 TEXT;",
-      "ALTER TABLE medicines ADD COLUMN is_taxable INTEGER DEFAULT 1;",
-      "ALTER TABLE medicines ADD COLUMN tax_rate REAL DEFAULT 0.0;",
-      "ALTER TABLE medicines ADD COLUMN is_active INTEGER DEFAULT 1;",
+      'ALTER TABLE medicines ADD COLUMN name_en TEXT;',
+      'ALTER TABLE medicines ADD COLUMN name_scientific TEXT;',
+      'ALTER TABLE medicines ADD COLUMN category_id INTEGER;',
+      'ALTER TABLE medicines ADD COLUMN company_id INTEGER;',
+      'ALTER TABLE medicines ADD COLUMN supplier_id INTEGER;',
+      'ALTER TABLE medicines ADD COLUMN medicine_type INTEGER DEFAULT 0;',
+      'ALTER TABLE medicines ADD COLUMN qty_per_strip INTEGER;',
+      'ALTER TABLE medicines ADD COLUMN strip_purchase_price REAL;',
+      'ALTER TABLE medicines ADD COLUMN strip_selling_price REAL;',
+      'ALTER TABLE medicines ADD COLUMN qty_per_pack INTEGER;',
+      'ALTER TABLE medicines ADD COLUMN pack_purchase_price REAL;',
+      'ALTER TABLE medicines ADD COLUMN pack_selling_price REAL;',
+      'ALTER TABLE medicines ADD COLUMN qty_per_carton INTEGER;',
+      'ALTER TABLE medicines ADD COLUMN carton_purchase_price REAL;',
+      'ALTER TABLE medicines ADD COLUMN carton_selling_price REAL;',
+      'ALTER TABLE medicines ADD COLUMN reserve_field1 TEXT;',
+      'ALTER TABLE medicines ADD COLUMN reserve_field2 TEXT;',
+      'ALTER TABLE medicines ADD COLUMN reserve_field3 TEXT;',
+      'ALTER TABLE medicines ADD COLUMN is_taxable INTEGER DEFAULT 1;',
+      'ALTER TABLE medicines ADD COLUMN tax_rate REAL DEFAULT 0.0;',
+      'ALTER TABLE medicines ADD COLUMN is_active INTEGER DEFAULT 1;',
 
       // Purchases
-      "ALTER TABLE purchases ADD COLUMN supplier_invoice_ref TEXT;",
-      "ALTER TABLE purchases ADD COLUMN sub_total REAL DEFAULT 0.0;",
-      "ALTER TABLE purchases ADD COLUMN tax_amount REAL DEFAULT 0.0;",
-      "ALTER TABLE purchases ADD COLUMN paid_amount REAL DEFAULT 0.0;",
+      'ALTER TABLE purchases ADD COLUMN supplier_invoice_ref TEXT;',
+      'ALTER TABLE purchases ADD COLUMN sub_total REAL DEFAULT 0.0;',
+      'ALTER TABLE purchases ADD COLUMN tax_amount REAL DEFAULT 0.0;',
+      'ALTER TABLE purchases ADD COLUMN paid_amount REAL DEFAULT 0.0;',
       "ALTER TABLE purchases ADD COLUMN payment_method TEXT DEFAULT 'نقدي';",
-      "ALTER TABLE purchases ADD COLUMN wallet_id INTEGER;",
-      "ALTER TABLE purchases ADD COLUMN invoice_image_path TEXT;",
+      'ALTER TABLE purchases ADD COLUMN wallet_id INTEGER;',
+      'ALTER TABLE purchases ADD COLUMN invoice_image_path TEXT;',
 
       // Purchase Items
-      "ALTER TABLE purchase_items ADD COLUMN subtotal REAL DEFAULT 0.0;",
-      "ALTER TABLE purchase_items ADD COLUMN tax_rate REAL DEFAULT 0.0;",
-      "ALTER TABLE purchase_items ADD COLUMN tax_amount REAL DEFAULT 0.0;",
-      "ALTER TABLE purchase_items ADD COLUMN total REAL DEFAULT 0.0;",
-      "ALTER TABLE purchase_items ADD COLUMN unit_name TEXT;",
-      "ALTER TABLE purchase_items ADD COLUMN conversion_factor INTEGER DEFAULT 1;",
-      "ALTER TABLE purchase_items ADD COLUMN selected_quantity INTEGER;",
-      "ALTER TABLE purchase_items ADD COLUMN qty_carton INTEGER DEFAULT 0;",
-      "ALTER TABLE purchase_items ADD COLUMN qty_pack INTEGER DEFAULT 0;",
-      "ALTER TABLE purchase_items ADD COLUMN qty_strip INTEGER DEFAULT 0;",
-      "ALTER TABLE purchase_items ADD COLUMN qty_pill INTEGER DEFAULT 0;",
+      'ALTER TABLE purchase_items ADD COLUMN subtotal REAL DEFAULT 0.0;',
+      'ALTER TABLE purchase_items ADD COLUMN tax_rate REAL DEFAULT 0.0;',
+      'ALTER TABLE purchase_items ADD COLUMN tax_amount REAL DEFAULT 0.0;',
+      'ALTER TABLE purchase_items ADD COLUMN total REAL DEFAULT 0.0;',
+      'ALTER TABLE purchase_items ADD COLUMN unit_name TEXT;',
+      'ALTER TABLE purchase_items ADD COLUMN conversion_factor INTEGER DEFAULT 1;',
+      'ALTER TABLE purchase_items ADD COLUMN selected_quantity INTEGER;',
+      'ALTER TABLE purchase_items ADD COLUMN qty_carton INTEGER DEFAULT 0;',
+      'ALTER TABLE purchase_items ADD COLUMN qty_pack INTEGER DEFAULT 0;',
+      'ALTER TABLE purchase_items ADD COLUMN qty_strip INTEGER DEFAULT 0;',
+      'ALTER TABLE purchase_items ADD COLUMN qty_pill INTEGER DEFAULT 0;',
 
       // Sales
-      "ALTER TABLE sales ADD COLUMN customer_id INTEGER;",
-      "ALTER TABLE sales ADD COLUMN doctor_id INTEGER;",
-      "ALTER TABLE sales ADD COLUMN prescription_id INTEGER;",
-      "ALTER TABLE sales ADD COLUMN sub_total REAL DEFAULT 0.0;",
-      "ALTER TABLE sales ADD COLUMN tax_amount REAL DEFAULT 0.0;",
-      "ALTER TABLE sales ADD COLUMN discount REAL DEFAULT 0.0;",
+      'ALTER TABLE sales ADD COLUMN customer_id INTEGER;',
+      'ALTER TABLE sales ADD COLUMN doctor_id INTEGER;',
+      'ALTER TABLE sales ADD COLUMN prescription_id INTEGER;',
+      'ALTER TABLE sales ADD COLUMN sub_total REAL DEFAULT 0.0;',
+      'ALTER TABLE sales ADD COLUMN tax_amount REAL DEFAULT 0.0;',
+      'ALTER TABLE sales ADD COLUMN discount REAL DEFAULT 0.0;',
       "ALTER TABLE sales ADD COLUMN payment_method TEXT DEFAULT 'نقدي';",
-      "ALTER TABLE sales ADD COLUMN wallet_id INTEGER;",
+      'ALTER TABLE sales ADD COLUMN wallet_id INTEGER;',
       "ALTER TABLE sales ADD COLUMN status TEXT DEFAULT 'completed';",
 
       // Sale Items
-      "ALTER TABLE sale_items ADD COLUMN batch_id INTEGER;",
-      "ALTER TABLE sale_items ADD COLUMN subtotal REAL DEFAULT 0.0;",
-      "ALTER TABLE sale_items ADD COLUMN tax_rate REAL DEFAULT 0.0;",
-      "ALTER TABLE sale_items ADD COLUMN tax_amount REAL DEFAULT 0.0;",
-      "ALTER TABLE sale_items ADD COLUMN total REAL DEFAULT 0.0;",
-      "ALTER TABLE sale_items ADD COLUMN unit_name TEXT;",
-      "ALTER TABLE sale_items ADD COLUMN conversion_factor INTEGER DEFAULT 1;",
-      "ALTER TABLE sale_items ADD COLUMN selected_quantity INTEGER;",
+      'ALTER TABLE sale_items ADD COLUMN batch_id INTEGER;',
+      'ALTER TABLE sale_items ADD COLUMN subtotal REAL DEFAULT 0.0;',
+      'ALTER TABLE sale_items ADD COLUMN tax_rate REAL DEFAULT 0.0;',
+      'ALTER TABLE sale_items ADD COLUMN tax_amount REAL DEFAULT 0.0;',
+      'ALTER TABLE sale_items ADD COLUMN total REAL DEFAULT 0.0;',
+      'ALTER TABLE sale_items ADD COLUMN unit_name TEXT;',
+      'ALTER TABLE sale_items ADD COLUMN conversion_factor INTEGER DEFAULT 1;',
+      'ALTER TABLE sale_items ADD COLUMN selected_quantity INTEGER;',
 
       // Returns
-      "ALTER TABLE returns ADD COLUMN total_amount REAL DEFAULT 0.0;",
+      'ALTER TABLE returns ADD COLUMN total_amount REAL DEFAULT 0.0;',
       "ALTER TABLE returns ADD COLUMN settlement_method TEXT DEFAULT 'refund';",
       "ALTER TABLE returns ADD COLUMN payment_method TEXT DEFAULT 'نقدي';",
-      "ALTER TABLE returns ADD COLUMN wallet_id INTEGER;",
-      "ALTER TABLE returns ADD COLUMN reason TEXT;",
-      "ALTER TABLE returns ADD COLUMN processed_by INTEGER;",
+      'ALTER TABLE returns ADD COLUMN wallet_id INTEGER;',
+      'ALTER TABLE returns ADD COLUMN reason TEXT;',
+      'ALTER TABLE returns ADD COLUMN processed_by INTEGER;',
 
       // Return Items
-      "ALTER TABLE return_items ADD COLUMN subtotal REAL DEFAULT 0.0;",
-      "ALTER TABLE return_items ADD COLUMN original_sale_item_id INTEGER;",
-      "ALTER TABLE return_items ADD COLUMN original_purchase_item_id INTEGER;",
-      "ALTER TABLE return_items ADD COLUMN qty_carton INTEGER DEFAULT 0;",
-      "ALTER TABLE return_items ADD COLUMN qty_pack INTEGER DEFAULT 0;",
-      "ALTER TABLE return_items ADD COLUMN qty_strip INTEGER DEFAULT 0;",
-      "ALTER TABLE return_items ADD COLUMN qty_pill INTEGER DEFAULT 0;",
+      'ALTER TABLE return_items ADD COLUMN subtotal REAL DEFAULT 0.0;',
+      'ALTER TABLE return_items ADD COLUMN original_sale_item_id INTEGER;',
+      'ALTER TABLE return_items ADD COLUMN original_purchase_item_id INTEGER;',
+      'ALTER TABLE return_items ADD COLUMN qty_carton INTEGER DEFAULT 0;',
+      'ALTER TABLE return_items ADD COLUMN qty_pack INTEGER DEFAULT 0;',
+      'ALTER TABLE return_items ADD COLUMN qty_strip INTEGER DEFAULT 0;',
+      'ALTER TABLE return_items ADD COLUMN qty_pill INTEGER DEFAULT 0;',
 
       // Batches
-      "ALTER TABLE batches ADD COLUMN warehouse_id INTEGER;",
+      'ALTER TABLE batches ADD COLUMN warehouse_id INTEGER;',
 
       // ERP v19 columns (Multi-Currency, Bonus, Smart Pricing, Reference Invoice)
       "ALTER TABLE purchases ADD COLUMN currency_code TEXT DEFAULT 'YER_OLD';",
-      "ALTER TABLE purchases ADD COLUMN exchange_rate REAL DEFAULT 1.0;",
-      "ALTER TABLE purchases ADD COLUMN reference_invoice_id INTEGER;",
+      'ALTER TABLE purchases ADD COLUMN exchange_rate REAL DEFAULT 1.0;',
+      'ALTER TABLE purchases ADD COLUMN reference_invoice_id INTEGER;',
       "ALTER TABLE purchases ADD COLUMN doc_type TEXT DEFAULT 'purchase';",
-      "ALTER TABLE purchases ADD COLUMN archived_image_path TEXT;",
-      "ALTER TABLE purchase_items ADD COLUMN bonus_qty INTEGER DEFAULT 0;",
-      "ALTER TABLE purchase_items ADD COLUMN discount_pct REAL DEFAULT 0.0;",
-      "ALTER TABLE purchase_items ADD COLUMN selling_price REAL DEFAULT 0.0;",
-      "ALTER TABLE purchase_items ADD COLUMN profit_margin_pct REAL DEFAULT 0.0;",
-      "ALTER TABLE returns ADD COLUMN reference_invoice_id INTEGER;",
+      'ALTER TABLE purchases ADD COLUMN archived_image_path TEXT;',
+      'ALTER TABLE purchase_items ADD COLUMN bonus_qty INTEGER DEFAULT 0;',
+      'ALTER TABLE purchase_items ADD COLUMN discount_pct REAL DEFAULT 0.0;',
+      'ALTER TABLE purchase_items ADD COLUMN selling_price REAL DEFAULT 0.0;',
+      'ALTER TABLE purchase_items ADD COLUMN profit_margin_pct REAL DEFAULT 0.0;',
+      'ALTER TABLE returns ADD COLUMN reference_invoice_id INTEGER;',
       "ALTER TABLE returns ADD COLUMN doc_type TEXT DEFAULT 'return';",
     ];
 
@@ -750,6 +752,15 @@ class AppDatabase extends _$AppDatabase {
       ''',
       'CREATE INDEX IF NOT EXISTS idx_fiscal_years_status ON fiscal_years (status, is_locked);',
       'CREATE INDEX IF NOT EXISTS idx_fiscal_snapshots_year ON fiscal_year_snapshots (year_code);',
+      // ربط الشيكات بسندات القبض/الصرف والقيود المحاسبية + ربط عروض الأسعار بفواتير المبيعات (schemaVersion 27)
+      'ALTER TABLE cheques ADD COLUMN cleared_at INTEGER;',
+      'ALTER TABLE cheques ADD COLUMN settlement_method TEXT;',
+      'ALTER TABLE cheques ADD COLUMN wallet_id INTEGER;',
+      'ALTER TABLE cheques ADD COLUMN voucher_id INTEGER;',
+      'ALTER TABLE cheques ADD COLUMN journal_entry_id INTEGER;',
+      'ALTER TABLE quotations ADD COLUMN converted_sale_id INTEGER;',
+      'ALTER TABLE quotations ADD COLUMN converted_invoice_number TEXT;',
+      'ALTER TABLE quotations ADD COLUMN converted_at INTEGER;',
     ];
     for (final alt in v20Alters) {
       try {
@@ -786,10 +797,10 @@ class AppDatabase extends _$AppDatabase {
     // زراعة العملات الافتراضية للسوق اليمني إذا لم تكن موجودة
     final nowTs = DateTime.now().millisecondsSinceEpoch ~/ 1000;
     final defaultCurrencies = [
-      ("YER_OLD", "ريال يمني قديم", "ر.ي", 1.0, 1),
-      ("YER_NEW", "ريال يمني جديد", "ر.ي.ج", 1.0, 0),
-      ("SAR", "ريال سعودي", "ر.س", 140.0, 0),
-      ("USD", "دولار أمريكي", "\$", 530.0, 0),
+      ('YER_OLD', 'ريال يمني قديم', 'ر.ي', 1.0, 1),
+      ('YER_NEW', 'ريال يمني جديد', 'ر.ي.ج', 1.0, 0),
+      ('SAR', 'ريال سعودي', 'ر.س', 140.0, 0),
+      ('USD', 'دولار أمريكي', '\$', 530.0, 0),
     ];
     for (final c in defaultCurrencies) {
       try {
@@ -829,6 +840,20 @@ class AppDatabase extends _$AppDatabase {
         FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
       );
     ''');
+  }
+
+  /// التحقق الآمن من وجود معرّف المستخدم في جدول users قبل إدراجه في عمود FK اختياري (لضمان التوافق التام مع PRAGMA foreign_keys = ON)
+  Future<int?> resolveValidUserId(int? requestedUserId) async {
+    if (requestedUserId == null) return null;
+    try {
+      final row = await customSelect(
+        'SELECT id FROM users WHERE id = ? LIMIT 1;',
+        variables: [Variable.withInt(requestedUserId)],
+      ).getSingleOrNull();
+      return row != null ? requestedUserId : null;
+    } catch (_) {
+      return null;
+    }
   }
 
   /// بحث سريع في الأدوية عبر FTS5 إن وُجد، مع fallback فارغ إن لم يكن متاحًا.

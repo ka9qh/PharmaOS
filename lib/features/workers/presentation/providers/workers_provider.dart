@@ -59,7 +59,7 @@ class WorkersNotifier extends AutoDisposeNotifier<WorkersState> {
   List<WorkerEntity> get filteredWorkers {
     final q = state.searchQuery.trim().toLowerCase();
     if (q.isEmpty) return state.workers;
-    return state.workers.where((w) => w.name.toLowerCase().contains(q) || (w.phone?.contains(q) ?? false)).toList();
+    return state.workers.where((w) => w.name.toLowerCase().contains(q) || w.phone.contains(q)).toList();
   }
 
   Future<bool> createWorker({

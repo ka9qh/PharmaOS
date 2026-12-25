@@ -2,7 +2,7 @@ import 'dart:io';
 import 'package:sqlite3/sqlite3.dart';
 
 void main() {
-  final dbPath = 'C:\\Users\\hp\\AppData\\Roaming\\com.example\\pharmaos\\pharmaos_secure.db';
+  const dbPath = 'C:\\Users\\hp\\AppData\\Roaming\\com.example\\pharmaos\\pharmaos_secure.db';
   final db = sqlite3.open(dbPath);
   db.execute("PRAGMA key = 'PharmaOS-Seed-2026-CHANGE-ME';");
 
@@ -39,7 +39,7 @@ void main() {
 
   // Check matching against medicines in DB
   int matched = 0;
-  final allMeds = db.select("SELECT id, name_ar, name_en, name_scientific FROM medicines;");
+  final allMeds = db.select('SELECT id, name_ar, name_en, name_scientific FROM medicines;');
   for (final m in allMeds) {
     final sci = (m['name_scientific'] as String? ?? '').trim().toLowerCase();
     final nameAr = (m['name_ar'] as String? ?? '').trim();

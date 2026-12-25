@@ -75,7 +75,7 @@ final companyTranslations = {
 };
 
 void main() {
-  final dbPath = Platform.environment['APPDATA']! + '\\com.example\\pharmaos\\pharmaos_secure.db';
+  final dbPath = '${Platform.environment['APPDATA']!}\\com.example\\pharmaos\\pharmaos_secure.db';
   final db = sqlite3.open(dbPath);
   db.execute("PRAGMA key = 'PharmaOS-Seed-2026-CHANGE-ME';");
 
@@ -97,18 +97,18 @@ void main() {
     }
 
     if (translation != null) {
-      final newName = '${translation} (${englishPart})';
+      final newName = '$translation ($englishPart)';
       try {
           db.execute('UPDATE categories SET name = ? WHERE id = ?', [newName, r['id']]);
-          print('Updated category: ${name} -> ${newName}');
+          print('Updated category: $name -> $newName');
           catUpdated++;
       } catch (e) {
-          print('Skipping due to error (might be duplicate): ${newName}');
+          print('Skipping due to error (might be duplicate): $newName');
       }
     } else {
         // Just title case the english part if we don't have a translation
         final titleCased = englishPart.split(' ').map((w) => w.isNotEmpty ? w[0].toUpperCase() + w.substring(1) : w).join(' ');
-        final fallback = '${titleCased}';
+        final fallback = titleCased;
         // db.execute('UPDATE categories SET name = ? WHERE id = ?', [fallback, r['id']]);
     }
   }
@@ -134,19 +134,19 @@ void main() {
     try {
         if (translation != null) {
           db.execute('UPDATE companies SET name = ? WHERE id = ?', [translation, r['id']]);
-          print('Updated company: ${name} -> ${translation}');
+          print('Updated company: $name -> $translation');
           compUpdated++;
         } else if (cleanName != name) {
           // Just update to clean name if it had weird chars
           db.execute('UPDATE companies SET name = ? WHERE id = ?', [cleanName, r['id']]);
-          print('Cleaned company: ${name} -> ${cleanName}');
+          print('Cleaned company: $name -> $cleanName');
           compUpdated++;
         }
     } catch (e) {
-         print('Skipping company due to error: ${name}');
+         print('Skipping company due to error: $name');
     }
   }
 
-  print('Done! Categories updated: ${catUpdated} | Companies updated: ${compUpdated}');
+  print('Done! Categories updated: $catUpdated | Companies updated: $compUpdated');
   db.dispose();
 }

@@ -83,7 +83,7 @@ class _DoctorsScreenState extends ConsumerState<DoctorsScreen> {
                     decoration: const InputDecoration(
                       labelText: 'التخصص (مثال: باطنية، أطفال، عظام)',
                       border: OutlineInputBorder(),
-                      prefixIcon: const Icon(Icons.medical_services_outlined),
+                      prefixIcon: Icon(Icons.medical_services_outlined),
                     ),
                   ),
                   const SizedBox(height: 12),
@@ -93,7 +93,7 @@ class _DoctorsScreenState extends ConsumerState<DoctorsScreen> {
                     decoration: const InputDecoration(
                       labelText: 'رقم الهاتف / الجوال',
                       border: OutlineInputBorder(),
-                      prefixIcon: const Icon(Icons.phone),
+                      prefixIcon: Icon(Icons.phone),
                     ),
                   ),
                   const SizedBox(height: 12),
@@ -102,7 +102,7 @@ class _DoctorsScreenState extends ConsumerState<DoctorsScreen> {
                     decoration: const InputDecoration(
                       labelText: 'عنوان العيادة / المشفى',
                       border: OutlineInputBorder(),
-                      prefixIcon: const Icon(Icons.location_on_outlined),
+                      prefixIcon: Icon(Icons.location_on_outlined),
                     ),
                   ),
                 ],

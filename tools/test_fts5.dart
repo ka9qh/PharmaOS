@@ -1,12 +1,11 @@
 import 'dart:io';
 import 'package:drift/native.dart';
-import 'package:path_provider/path_provider.dart';
 import 'package:path/path.dart' as p;
 import 'package:pharmaos/core/database/app_database.dart';
 
 void main() async {
   // Mock path provider for Dart CLI
-  final dbFolder = Directory(Platform.environment['APPDATA']! + '\\com.example\\pharmaos');
+  final dbFolder = Directory('${Platform.environment['APPDATA']!}\\com.example\\pharmaos');
   final file = File(p.join(dbFolder.path, 'pharmaos_secure.db'));
 
   final db = AppDatabase.forTesting(NativeDatabase(

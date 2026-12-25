@@ -143,7 +143,7 @@ class DebtsListScreen extends ConsumerWidget {
           Navigator.push(
             context,
             MaterialPageRoute(
-              builder: (_) => AccountingScreen(),
+              builder: (_) => const AccountingScreen(),
             ),
           );
         },

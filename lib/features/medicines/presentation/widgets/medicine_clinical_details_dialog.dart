@@ -2,7 +2,6 @@
 
 import 'package:flutter/material.dart';
 import '../../../../core/di/service_locator.dart';
-import '../../../../core/database/app_database.dart';
 import '../../../../core/services/medicine_clinical_helper.dart';
 import '../../../../core/utils/product_catalog_profiles.dart';
 import '../../domain/entities/medicines_entity.dart';

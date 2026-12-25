@@ -274,7 +274,7 @@ class _WalletsManagementWidgetState extends ConsumerState<WalletsManagementWidge
                 } catch (e) {
                   if (ctx.mounted) {
                     ScaffoldMessenger.of(ctx).showSnackBar(
-                      SnackBar(content: Text('لا يمكن الحذف (قد تكون المحفظة مستخدمة)'), backgroundColor: Colors.red),
+                      const SnackBar(content: Text('لا يمكن الحذف (قد تكون المحفظة مستخدمة)'), backgroundColor: Colors.red),
                     );
                     Navigator.pop(ctx);
                   }

@@ -132,17 +132,17 @@ class _UpdateCheckerCardState extends State<UpdateCheckerCard> {
                 child: Icon(Icons.cloud_sync_rounded, color: Colors.indigo.shade800),
               ),
               const SizedBox(width: 12),
-              Expanded(
+              const Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    const Text(
+                    Text(
                       'تحديثات النظام التلقائية من GitHub (OTA Updates)',
                       style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
                     ),
                     Text(
                       'الإصدار المثبت حالياً: v${UpdateService.currentVersion} (Build ${UpdateService.currentBuildNumber})',
-                      style: const TextStyle(fontSize: 12, color: Colors.blueGrey),
+                      style: TextStyle(fontSize: 12, color: Colors.blueGrey),
                     ),
                   ],
                 ),

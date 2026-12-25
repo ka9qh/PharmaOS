@@ -46,7 +46,7 @@ Future<void> showManualAddToCartDialog(
   bool isSearching = false;
   bool isAiSearching = false;
   String? aiResponseText;
-  Timer? _debounceTimer;
+  Timer? debounceTimer;
 
   void buildUnitOptions(MedicineEntity med) {
     unitOptions.clear();
@@ -109,7 +109,7 @@ Future<void> showManualAddToCartDialog(
       // حقن وإبر
       unitOptions.add(_UnitOption(
         name: 'باكت',
-        label: 'باكت كامل (${qtyPerPack} إبرة)',
+        label: 'باكت كامل ($qtyPerPack إبرة)',
         icon: Icons.inventory_2_outlined,
         unitPrice: packPrice,
         multiplier: qtyPerPack,
@@ -126,7 +126,7 @@ Future<void> showManualAddToCartDialog(
       if (med.qtyPerCarton != null && med.qtyPerCarton! > 1) {
         unitOptions.add(_UnitOption(
           name: 'كرتون',
-          label: 'كرتون (${qtyPerCarton} باكت)',
+          label: 'كرتون ($qtyPerCarton باكت)',
           icon: Icons.archive_outlined,
           unitPrice: cartonPrice,
           multiplier: qtyPerCarton * qtyPerPack,
@@ -146,7 +146,7 @@ Future<void> showManualAddToCartDialog(
       if (med.medicineType == 1 || qtyPerPack > 1) {
         unitOptions.add(_UnitOption(
           name: 'شريط',
-          label: 'شريط مفرد (${qtyPerStrip} حبة)',
+          label: 'شريط مفرد ($qtyPerStrip حبة)',
           icon: Icons.view_headline,
           unitPrice: stripPrice,
           multiplier: qtyPerStrip,
@@ -164,7 +164,7 @@ Future<void> showManualAddToCartDialog(
       if (med.qtyPerCarton != null && med.qtyPerCarton! > 1) {
         unitOptions.add(_UnitOption(
           name: 'كرتون',
-          label: 'كرتون (${qtyPerCarton} باكت)',
+          label: 'كرتون ($qtyPerCarton باكت)',
           icon: Icons.archive_outlined,
           unitPrice: cartonPrice,
           multiplier: qtyPerCarton * qtyPerPack * qtyPerStrip,
@@ -231,8 +231,8 @@ Future<void> showManualAddToCartDialog(
                           aiResponseText = null;
                         });
 
-                        _debounceTimer?.cancel();
-                        _debounceTimer = Timer(const Duration(milliseconds: 300), () async {
+                        debounceTimer?.cancel();
+                        debounceTimer = Timer(const Duration(milliseconds: 300), () async {
                           if (!context.mounted) return;
                           
                           final found = await sl<MedicinesRepository>().getAll(searchQuery: q);
@@ -821,6 +821,6 @@ Future<void> showManualAddToCartDialog(
       ),
     ),
   );
-  _debounceTimer?.cancel();
+  debounceTimer?.cancel();
   Future.delayed(const Duration(milliseconds: 300), () => searchController.dispose());
 }

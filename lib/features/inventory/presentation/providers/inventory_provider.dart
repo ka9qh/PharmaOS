@@ -1,7 +1,6 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../../core/di/service_locator.dart';
-import '../../../../core/security/role_guard.dart';
 import '../../../auth/presentation/providers/auth_provider.dart';
 import '../../domain/entities/inventory_entity.dart';
 import '../../domain/repositories/inventory_repository.dart';

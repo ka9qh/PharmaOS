@@ -138,10 +138,10 @@ class SuppliersDataSourceImpl implements SuppliersDataSource {
     // 3. خصم مرتجعات الموردين (supplier_returns + purchase_returns) ليتطابق مع الحساب الموحّد
     try {
       final srRows = await _db.customSelect(
-        "SELECT supplier_id, settlement_method, "
+        'SELECT supplier_id, settlement_method, '
         "CASE WHEN currency_code = 'YER_OLD' THEN total_amount ELSE total_amount * exchange_rate END AS base_amt, "
         "CASE WHEN currency_code = 'YER_OLD' THEN COALESCE(replacement_total, 0) ELSE COALESCE(replacement_total, 0) * exchange_rate END AS base_rep "
-        "FROM supplier_returns;",
+        'FROM supplier_returns;',
       ).get();
       for (final r in srRows) {
         final sid = r.read<int>('supplier_id');

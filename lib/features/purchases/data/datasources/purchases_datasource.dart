@@ -48,6 +48,7 @@ class PurchasesDataSourceImpl implements PurchasesDataSource {
     return 'PUR-$datePart-$seq';
   }
 
+  @override
   Future<PurchaseRow> createPurchaseTransactional({
     required int supplierId,
     String? supplierInvoiceRef,

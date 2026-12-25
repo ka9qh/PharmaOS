@@ -76,17 +76,17 @@ class UsersRepositoryImpl implements UsersRepository {
   }) async {
     final actor = await dataSource.getUserById(actingUserId);
     if (actor == null || !actor.isActive || !RoleGuard.isAdminRoleName(actor.role)) {
-      throw AppException('مرفوض أمنياً: تغيير كلمات مرور المستخدمين متاح للمدير فقط.');
+      throw const AppException('مرفوض أمنياً: تغيير كلمات مرور المستخدمين متاح للمدير فقط.');
     }
 
     final cleanPass = newPassword.trim();
     if (cleanPass.length < 4) {
-      throw AppException('كلمة المرور الجديدة يجب أن تكون 4 أحرف على الأقل.');
+      throw const AppException('كلمة المرور الجديدة يجب أن تكون 4 أحرف على الأقل.');
     }
 
     final target = await dataSource.getUserById(targetUserId);
     if (target == null) {
-      throw AppException('المستخدم المطلوب غير موجود في النظام.');
+      throw const AppException('المستخدم المطلوب غير موجود في النظام.');
     }
 
     await dataSource.resetPassword(targetUserId, PasswordHasher.hash(cleanPass));
@@ -110,11 +110,11 @@ class UsersRepositoryImpl implements UsersRepository {
   }) async {
     final actor = await dataSource.getUserById(actingUserId);
     if (actor == null || !actor.isActive || !RoleGuard.isAdminRoleName(actor.role)) {
-      throw AppException('مرفوض أمنياً: تعديل بيانات دخول المدير متاح للمدير فقط.');
+      throw const AppException('مرفوض أمنياً: تعديل بيانات دخول المدير متاح للمدير فقط.');
     }
 
     if (currentPassword.isEmpty || !PasswordHasher.verify(currentPassword, actor.passwordHash)) {
-      throw AppException('كلمة المرور الحالية غير صحيحة.');
+      throw const AppException('كلمة المرور الحالية غير صحيحة.');
     }
 
     final trimmedUser = newUsername?.trim();
@@ -124,14 +124,14 @@ class UsersRepositoryImpl implements UsersRepository {
     final passwordChanged = trimmedPass != null && trimmedPass.isNotEmpty;
 
     if (trimmedUser != null && trimmedUser.isEmpty) {
-      throw AppException('اسم المستخدم لا يمكن أن يكون فارغاً.');
+      throw const AppException('اسم المستخدم لا يمكن أن يكون فارغاً.');
     }
     if (!usernameChanged && !passwordChanged) {
-      throw AppException('لم يتم إجراء أي تغيير — أدخل اسم مستخدم جديد أو كلمة مرور جديدة.');
+      throw const AppException('لم يتم إجراء أي تغيير — أدخل اسم مستخدم جديد أو كلمة مرور جديدة.');
     }
     if (usernameChanged) {
       if (trimmedUser.length < 3) {
-        throw AppException('اسم المستخدم يجب أن يكون 3 أحرف على الأقل.');
+        throw const AppException('اسم المستخدم يجب أن يكون 3 أحرف على الأقل.');
       }
       final dup = await dataSource.usernameExistsExcluding(trimmedUser, actingUserId);
       if (dup) {
@@ -139,7 +139,7 @@ class UsersRepositoryImpl implements UsersRepository {
       }
     }
     if (passwordChanged && trimmedPass.length < 4) {
-      throw AppException('كلمة المرور الجديدة يجب أن تكون 4 أحرف على الأقل.');
+      throw const AppException('كلمة المرور الجديدة يجب أن تكون 4 أحرف على الأقل.');
     }
 
     final updatedRow = await dataSource.updateCredentials(

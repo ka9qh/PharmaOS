@@ -4,7 +4,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../providers/suppliers_provider.dart';
 import 'supplier_profile_screen.dart';
-import '../../../../core/services/medicine_translation_service.dart';
 import '../../../../core/widgets/searchable_entity_picker.dart';
 
 import '../../../../core/widgets/section_help_button.dart';
@@ -203,7 +202,7 @@ class _SuppliersScreenState extends ConsumerState<SuppliersScreen> {
           ),
           SizedBox(
             width: 150,
-            child: Text(supplier.contactInfo ?? "غير محدد", style: const TextStyle(fontSize: 14, color: Colors.black54)),
+            child: Text(supplier.contactInfo ?? 'غير محدد', style: const TextStyle(fontSize: 14, color: Colors.black54)),
           ),
           Expanded(
             child: Row(

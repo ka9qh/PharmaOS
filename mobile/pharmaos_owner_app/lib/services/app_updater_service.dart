@@ -524,9 +524,9 @@ class AppUpdaterService {
                       child: Row(
                         mainAxisAlignment: MainAxisAlignment.spaceBetween,
                         children: [
-                          Text(
+                          const Text(
                             'إصدارك الحالي: v$currentVersion',
-                            style: const TextStyle(color: Color(0xFF64748B), fontSize: 12),
+                            style: TextStyle(color: Color(0xFF64748B), fontSize: 12),
                           ),
                           Container(
                             padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),

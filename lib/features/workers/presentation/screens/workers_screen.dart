@@ -1,6 +1,5 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:intl/intl.dart' hide TextDirection;
 
 import '../providers/workers_provider.dart';
 import '../../domain/entities/workers_entity.dart';
@@ -164,6 +163,7 @@ class WorkersScreen extends ConsumerWidget {
                   return;
                 }
                 
+                // ignore: unused_local_variable
                 final worker = WorkerEntity(
                   name: name,
                   role: role,

@@ -3,7 +3,6 @@
 // الإجراءات السريعة، البطاقات الإحصائية، وعناوين العرض.
 
 import 'package:flutter/material.dart';
-import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../../core/services/section_customization_service.dart';
 
 class SectionInspectorScreen extends StatefulWidget {

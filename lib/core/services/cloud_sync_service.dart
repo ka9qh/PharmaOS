@@ -577,7 +577,7 @@ class CloudSyncService {
                 'purchase_number': purNum,
                 'medicine_id': pi.medicineId,
                 'medicine_name': med?.nameAr ?? 'صنف #${pi.medicineId}',
-                'batch_number': pi.batchId != null ? 'B-${pi.batchId}' : '-',
+                'batch_number': 'B-${pi.batchId}',
                 'expiry_date': '-',
                 'quantity': pi.selectedQuantity ?? pi.quantity,
                 'unit_cost': pi.unitCost,
@@ -862,7 +862,7 @@ class CloudSyncService {
           "SELECT rs.customer_id AS cid, SUM(r.total_amount) AS ret FROM returns r JOIN sales rs ON rs.id = r.sale_id WHERE rs.payment_method = 'آجل' AND rs.customer_id IS NOT NULL GROUP BY rs.customer_id",
         ).get();
         final payCustRows = await db.customSelect(
-          "SELECT customer_id AS cid, SUM(amount) AS paid FROM customer_payments GROUP BY customer_id",
+          'SELECT customer_id AS cid, SUM(amount) AS paid FROM customer_payments GROUP BY customer_id',
         ).get();
 
         final grossMap = {for (final r in creditRows) r.read<int>('cid'): r.read<double>('gross')};

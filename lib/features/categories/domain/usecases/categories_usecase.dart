@@ -14,16 +14,19 @@ class CreateCategoryUseCase {
 }
 
 class UpdateCategoryUseCase {
+  // ignore: unused_field
   final CategoriesRepository _repo;
   const UpdateCategoryUseCase(this._repo);
   Future<void> call(int id, String newName) async {}
 }
 class ArchiveCategoryUseCase {
+  // ignore: unused_field
   final CategoriesRepository _repo;
   const ArchiveCategoryUseCase(this._repo);
   Future<void> call(int id) async {}
 }
 class UpdateCategoriesOrderUseCase {
+  // ignore: unused_field
   final CategoriesRepository _repo;
   const UpdateCategoriesOrderUseCase(this._repo);
   Future<void> call(List<int> ids) async {}

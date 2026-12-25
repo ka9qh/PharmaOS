@@ -1,7 +1,6 @@
 // خدمة تهيئة وزراعة قاعدة البيانات الشاملة الموحدة للأدوية والشركات والموردين - PharmaOS
 // تدعم زراعة أكثر من 30,000 دواء بدون تكرار مع كافة التفاصيل والترجمات ودواعي الاستعمال.
 
-import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart' show rootBundle;
 import 'package:csv/csv.dart';
@@ -15,8 +14,11 @@ import '../../features/wallets/domain/repositories/wallets_repository.dart';
 
 class DatabaseSeederService {
   final AppDatabase _db;
+  // ignore: unused_field
   final MedicinesRepository _medicinesRepo;
+  // ignore: unused_field
   final CompaniesRepository _companiesRepo;
+  // ignore: unused_field
   final SuppliersRepository _suppliersRepo;
   final WalletsRepository _walletsRepo;
 

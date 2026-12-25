@@ -1,8 +1,7 @@
-import 'dart:io';
 import 'package:sqlite3/sqlite3.dart';
 
 void main() {
-  final dbPath = 'C:\\Users\\hp\\AppData\\Roaming\\com.example\\pharmaos\\pharmaos_secure.db';
+  const dbPath = 'C:\\Users\\hp\\AppData\\Roaming\\com.example\\pharmaos\\pharmaos_secure.db';
   print('Inspecting database: $dbPath');
 
   final db = sqlite3.open(dbPath);
@@ -14,7 +13,7 @@ void main() {
     if (tableName.startsWith('sqlite_') || tableName.contains('fts')) continue;
 
     try {
-      final pragmaResult = db.select("PRAGMA table_info($tableName);");
+      final pragmaResult = db.select('PRAGMA table_info($tableName);');
       for (final col in pragmaResult) {
         final colName = col['name'] as String;
         final colType = col['type'] as String;

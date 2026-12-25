@@ -9,7 +9,6 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
 import '../providers/pos_provider.dart';
-import '../controllers/pos_controller.dart';
 import '../widgets/pos_widget.dart';
 import '../widgets/manual_add_dialog.dart';
 import '../widgets/pos_returns_dialog.dart';
@@ -1722,13 +1721,13 @@ class _PosScreenState extends ConsumerState<PosScreen> {
                               FloatingAiDialog.show(context);
                             }
                           },
-                          child: Tooltip(
+                          child: const Tooltip(
                             message: 'اضغط لفتح المساعد الصيدلاني (AI) — اسحب لتحريك الزر في أي مكان',
                             child: Padding(
-                              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+                              padding: EdgeInsets.symmetric(horizontal: 14, vertical: 11),
                               child: Row(
                                 mainAxisSize: MainAxisSize.min,
-                                children: const [
+                                children: [
                                   Icon(Icons.drag_indicator_rounded, color: Colors.white70, size: 18),
                                   SizedBox(width: 4),
                                   Icon(Icons.auto_awesome, color: Colors.white, size: 19),
@@ -1787,10 +1786,10 @@ class _PosScreenState extends ConsumerState<PosScreen> {
         children: [
           Container(
             width: 45,
-            padding: EdgeInsets.symmetric(vertical: 10, horizontal: 4),
-            decoration: BoxDecoration(border: headerBorder),
+            padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 4),
+            decoration: const BoxDecoration(border: headerBorder),
             alignment: Alignment.center,
-            child: Text('#', style: TextStyle(fontWeight: FontWeight.bold, color: Colors.white, fontSize: 12)),
+            child: const Text('#', style: TextStyle(fontWeight: FontWeight.bold, color: Colors.white, fontSize: 12)),
           ),
           Container(
             width: 240,
@@ -1815,51 +1814,51 @@ class _PosScreenState extends ConsumerState<PosScreen> {
           ),
           Container(
             width: 100,
-            padding: EdgeInsets.symmetric(vertical: 10, horizontal: 6),
-            decoration: BoxDecoration(border: headerBorder),
+            padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 6),
+            decoration: const BoxDecoration(border: headerBorder),
             alignment: Alignment.center,
-            child: Text('الوحدة', textAlign: TextAlign.center, style: TextStyle(fontWeight: FontWeight.bold, color: Colors.white, fontSize: 12)),
+            child: const Text('الوحدة', textAlign: TextAlign.center, style: TextStyle(fontWeight: FontWeight.bold, color: Colors.white, fontSize: 12)),
           ),
           Container(
             width: 110,
-            padding: EdgeInsets.symmetric(vertical: 10, horizontal: 6),
-            decoration: BoxDecoration(border: headerBorder),
+            padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 6),
+            decoration: const BoxDecoration(border: headerBorder),
             alignment: Alignment.center,
-            child: Text('سعر الوحدة ✏️', textAlign: TextAlign.center, style: TextStyle(fontWeight: FontWeight.bold, color: Colors.white, fontSize: 12)),
+            child: const Text('سعر الوحدة ✏️', textAlign: TextAlign.center, style: TextStyle(fontWeight: FontWeight.bold, color: Colors.white, fontSize: 12)),
           ),
           Container(
             width: 135,
-            padding: EdgeInsets.symmetric(vertical: 10, horizontal: 6),
-            decoration: BoxDecoration(border: headerBorder),
+            padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 6),
+            decoration: const BoxDecoration(border: headerBorder),
             alignment: Alignment.center,
-            child: Text('الكمية (+/-)', textAlign: TextAlign.center, style: TextStyle(fontWeight: FontWeight.bold, color: Colors.white, fontSize: 12)),
+            child: const Text('الكمية (+/-)', textAlign: TextAlign.center, style: TextStyle(fontWeight: FontWeight.bold, color: Colors.white, fontSize: 12)),
           ),
           Container(
             width: 135,
-            padding: EdgeInsets.symmetric(vertical: 10, horizontal: 6),
-            decoration: BoxDecoration(border: headerBorder),
+            padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 6),
+            decoration: const BoxDecoration(border: headerBorder),
             alignment: Alignment.center,
-            child: Text('الانتهاء / الدفعة 📅', textAlign: TextAlign.center, style: TextStyle(fontWeight: FontWeight.bold, color: Colors.white, fontSize: 12)),
+            child: const Text('الانتهاء / الدفعة 📅', textAlign: TextAlign.center, style: TextStyle(fontWeight: FontWeight.bold, color: Colors.white, fontSize: 12)),
           ),
           Container(
             width: 115,
-            padding: EdgeInsets.symmetric(vertical: 10, horizontal: 6),
-            decoration: BoxDecoration(border: headerBorder),
+            padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 6),
+            decoration: const BoxDecoration(border: headerBorder),
             alignment: Alignment.center,
-            child: Text('الإجمالي', textAlign: TextAlign.center, style: TextStyle(fontWeight: FontWeight.bold, color: Colors.white, fontSize: 12)),
+            child: const Text('الإجمالي', textAlign: TextAlign.center, style: TextStyle(fontWeight: FontWeight.bold, color: Colors.white, fontSize: 12)),
           ),
           Container(
             width: 110,
-            padding: EdgeInsets.symmetric(vertical: 10, horizontal: 4),
-            decoration: BoxDecoration(border: headerBorder),
+            padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 4),
+            decoration: const BoxDecoration(border: headerBorder),
             alignment: Alignment.center,
-            child: Text('تكرار بوحدة ➕', textAlign: TextAlign.center, style: TextStyle(fontWeight: FontWeight.bold, color: Color(0xFF818CF8), fontSize: 12)),
+            child: const Text('تكرار بوحدة ➕', textAlign: TextAlign.center, style: TextStyle(fontWeight: FontWeight.bold, color: Color(0xFF818CF8), fontSize: 12)),
           ),
           Container(
             width: 110,
-            padding: EdgeInsets.symmetric(vertical: 10, horizontal: 4),
+            padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 4),
             alignment: Alignment.center,
-            child: Text('الإجراءات والبدائل', textAlign: TextAlign.center, style: TextStyle(fontWeight: FontWeight.bold, color: Colors.white, fontSize: 12)),
+            child: const Text('الإجراءات والبدائل', textAlign: TextAlign.center, style: TextStyle(fontWeight: FontWeight.bold, color: Colors.white, fontSize: 12)),
           ),
         ],
       ),
@@ -2034,8 +2033,8 @@ class _PosScreenState extends ConsumerState<PosScreen> {
                             searchHint: 'ابحث عن وصفة...',
                             itemLabelBuilder: (p) => 'وصفة ${p.prescriptionNumber ?? p.id} - ${p.diagnosis ?? ""}',
                             searchFilter: (p, query) =>
-                                (p.prescriptionNumber ?? "").toLowerCase().contains(query.toLowerCase()) ||
-                                (p.diagnosis ?? "").toLowerCase().contains(query.toLowerCase()),
+                                (p.prescriptionNumber ?? '').toLowerCase().contains(query.toLowerCase()) ||
+                                (p.diagnosis ?? '').toLowerCase().contains(query.toLowerCase()),
                           );
                           if (selected != null) {
                             ref.read(posNotifierProvider.notifier).copyWithState(

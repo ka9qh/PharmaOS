@@ -97,9 +97,9 @@ void main() {
 
     // --- حسابات الوردية (التحقق من الإغلاق) ---
     print('\\n--- تقرير الإغلاق المالي (محاكاة) ---');
-    final salesRow = db.select("SELECT IFNULL(SUM(total_amount),0) as s FROM sales").first['s'] as num;
-    final expRow = db.select("SELECT IFNULL(SUM(amount),0) as e FROM expenses").first['e'] as num;
-    final vpRow = db.select("SELECT IFNULL(SUM(amount),0) as v FROM vendor_payments").first['v'] as num;
+    final salesRow = db.select('SELECT IFNULL(SUM(total_amount),0) as s FROM sales').first['s'] as num;
+    final expRow = db.select('SELECT IFNULL(SUM(amount),0) as e FROM expenses').first['e'] as num;
+    final vpRow = db.select('SELECT IFNULL(SUM(amount),0) as v FROM vendor_payments').first['v'] as num;
     
     // Cost of goods sold (10 units * 500 purchase price = 5000)
     final cogsRow = db.select('''

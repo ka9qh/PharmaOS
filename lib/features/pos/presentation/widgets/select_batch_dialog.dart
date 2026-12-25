@@ -40,7 +40,6 @@ class _SelectBatchDialogContent extends StatelessWidget {
   final void Function(int? batchId, DateTime? expiryDate) onSelect;
 
   const _SelectBatchDialogContent({
-    super.key,
     required this.medicineName,
     required this.batches,
     required this.onSelect,

@@ -1,7 +1,5 @@
 import 'dart:io';
 import 'package:csv/csv.dart';
-import '../../../../core/di/service_locator.dart';
-import '../../../medicines/domain/entities/medicines_entity.dart';
 import '../../../medicines/domain/repositories/medicines_repository.dart';
 import '../../../companies/domain/repositories/companies_repository.dart';
 import '../../../suppliers/domain/repositories/suppliers_repository.dart';

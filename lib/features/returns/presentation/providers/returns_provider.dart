@@ -5,7 +5,6 @@ import '../../../../core/errors/app_exceptions.dart';
 import '../../domain/entities/returns_entity.dart';
 import '../../domain/repositories/returns_repository.dart';
 import '../../domain/usecases/returns_usecase.dart';
-import '../../../auth/presentation/providers/auth_provider.dart';
 
 class ReturnsState {
   final bool isSearching;
@@ -95,7 +94,6 @@ class ReturnsNotifier extends AutoDisposeNotifier<ReturnsState> {
   }) async {
     state = state.copyWith(isProcessing: true, clearError: true, clearSuccess: true);
     try {
-      final processedBy = ref.read(authNotifierProvider).user?.id;
       await CreateCustomerReturnUseCase(sl<ReturnsRepository>()).call(
         saleItemId: saleItemId,
         quantity: quantity,
@@ -135,7 +133,6 @@ class ReturnsNotifier extends AutoDisposeNotifier<ReturnsState> {
   }) async {
     state = state.copyWith(isProcessing: true, clearError: true, clearSuccess: true);
     try {
-      final processedBy = ref.read(authNotifierProvider).user?.id;
       await CreateVendorReturnUseCase(sl<ReturnsRepository>()).call(
         purchaseItemId: purchaseItemId,
         quantity: quantity,

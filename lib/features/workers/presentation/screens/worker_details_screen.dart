@@ -57,7 +57,7 @@ class _WorkerDetailsScreenState extends ConsumerState<WorkerDetailsScreen> {
     final totalAdvances = _advances.fold<double>(0, (sum, a) => sum + a.amount);
     final remainingSalary = widget.worker.salary - totalAdvances;
 
-    final fontData = await rootBundle.load("assets/fonts/Cairo-Regular.ttf");
+    final fontData = await rootBundle.load('assets/fonts/Cairo-Regular.ttf');
     final ttf = pw.Font.ttf(fontData);
 
     final pdf = pw.Document();
@@ -76,7 +76,7 @@ class _WorkerDetailsScreenState extends ConsumerState<WorkerDetailsScreen> {
               pw.SizedBox(height: 16),
               pw.Text('اسم الموظف: ${widget.worker.name}', style: const pw.TextStyle(fontSize: 14)),
               pw.Text('الوظيفة / الدور: ${widget.worker.role}', style: const pw.TextStyle(fontSize: 14)),
-              pw.Text('رقم الهاتف: ${widget.worker.phone ?? "غير مسجل"}', style: const pw.TextStyle(fontSize: 14)),
+              pw.Text('رقم الهاتف: ${widget.worker.phone.isNotEmpty ? widget.worker.phone : "غير مسجل"}', style: const pw.TextStyle(fontSize: 14)),
               pw.Text('الراتب الشهري الأساسي: ${currencyFormat.format(widget.worker.salary)}', style: const pw.TextStyle(fontSize: 14)),
               pw.SizedBox(height: 8),
               pw.Divider(),
@@ -157,7 +157,7 @@ class _WorkerDetailsScreenState extends ConsumerState<WorkerDetailsScreen> {
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             Text(widget.worker.name, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 18)),
-                            Text('الوظيفة: ${widget.worker.role} | الهاتف: ${widget.worker.phone ?? "غير محدد"}', style: const TextStyle(color: Colors.grey, fontSize: 12)),
+                            Text('الوظيفة: ${widget.worker.role} | الهاتف: ${widget.worker.phone.isNotEmpty ? widget.worker.phone : "غير محدد"}', style: const TextStyle(color: Colors.grey, fontSize: 12)),
                           ],
                         ),
                       ),

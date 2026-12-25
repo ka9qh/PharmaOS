@@ -4,7 +4,6 @@ import '../../../../core/database/app_database.dart';
 
 import '../../domain/entities/workers_entity.dart';
 
-import '../../domain/entities/workers_entity.dart';
 
 
 
@@ -68,7 +67,7 @@ class WorkersDataSourceImpl implements WorkersDataSource {
 
       name: row.name,
 
-      phone: row.phone ?? "",
+      phone: row.phone ?? '',
 
       salary: row.salary,
 // 

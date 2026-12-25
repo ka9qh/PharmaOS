@@ -202,10 +202,10 @@ class ErpReportsService {
         : const <drift.Variable<Object>>[];
 
     final salesRow = await _db.customSelect(
-      "SELECT "
-      "COALESCE(SUM(CASE WHEN sub_total > 0 THEN sub_total ELSE total_amount + discount END), 0.0) AS gross_s, "
-      "COALESCE(SUM(discount), 0.0) AS disc_s, "
-      "COALESCE(SUM(total_amount), 0.0) AS tot_s "
+      'SELECT '
+      'COALESCE(SUM(CASE WHEN sub_total > 0 THEN sub_total ELSE total_amount + discount END), 0.0) AS gross_s, '
+      'COALESCE(SUM(discount), 0.0) AS disc_s, '
+      'COALESCE(SUM(total_amount), 0.0) AS tot_s '
       "FROM sales WHERE status NOT IN ('cancelled', 'void')"
       "${hasRange ? ' AND created_at >= ? AND created_at <= ?' : ''};",
       variables: rangeVars,
@@ -216,18 +216,18 @@ class ErpReportsService {
     final salesTotal = (salesRow.data['tot_s'] as num?)?.toDouble() ?? 0.0;
 
     final returnsRow = await _db.customSelect(
-      "SELECT COALESCE(SUM(total_amount), 0.0) AS v FROM returns WHERE sale_id IS NOT NULL"
+      'SELECT COALESCE(SUM(total_amount), 0.0) AS v FROM returns WHERE sale_id IS NOT NULL'
       "${hasRange ? ' AND created_at >= ? AND created_at <= ?' : ''};",
       variables: rangeVars,
     ).getSingle();
     final returnsTotal = (returnsRow.data['v'] as num?)?.toDouble() ?? 0.0;
 
     final grossCogsRow = await _db.customSelect(
-      "SELECT COALESCE(SUM(si.quantity * COALESCE(b.purchase_price, m.purchase_price, 0.0)), 0.0) AS v "
-      "FROM sale_items si "
-      "JOIN sales s ON s.id = si.sale_id "
-      "LEFT JOIN batches b ON b.id = si.batch_id "
-      "LEFT JOIN medicines m ON m.id = si.medicine_id "
+      'SELECT COALESCE(SUM(si.quantity * COALESCE(b.purchase_price, m.purchase_price, 0.0)), 0.0) AS v '
+      'FROM sale_items si '
+      'JOIN sales s ON s.id = si.sale_id '
+      'LEFT JOIN batches b ON b.id = si.batch_id '
+      'LEFT JOIN medicines m ON m.id = si.medicine_id '
       "WHERE s.status NOT IN ('cancelled', 'void')"
       "${hasRange ? ' AND s.created_at >= ? AND s.created_at <= ?' : ''};",
       variables: rangeVars,
@@ -235,13 +235,13 @@ class ErpReportsService {
     final grossCogs = (grossCogsRow.data['v'] as num?)?.toDouble() ?? 0.0;
 
     final retCogsRow = await _db.customSelect(
-      "SELECT COALESCE(SUM(ri.quantity * COALESCE(b.purchase_price, m.purchase_price, 0.0)), 0.0) AS v "
-      "FROM return_items ri "
-      "JOIN returns r ON r.id = ri.return_id "
-      "LEFT JOIN sale_items si ON si.id = ri.original_sale_item_id "
-      "LEFT JOIN batches b ON b.id = si.batch_id "
-      "LEFT JOIN medicines m ON m.id = ri.medicine_id "
-      "WHERE r.sale_id IS NOT NULL"
+      'SELECT COALESCE(SUM(ri.quantity * COALESCE(b.purchase_price, m.purchase_price, 0.0)), 0.0) AS v '
+      'FROM return_items ri '
+      'JOIN returns r ON r.id = ri.return_id '
+      'LEFT JOIN sale_items si ON si.id = ri.original_sale_item_id '
+      'LEFT JOIN batches b ON b.id = si.batch_id '
+      'LEFT JOIN medicines m ON m.id = ri.medicine_id '
+      'WHERE r.sale_id IS NOT NULL'
       "${hasRange ? ' AND r.created_at >= ? AND r.created_at <= ?' : ''};",
       variables: rangeVars,
     ).getSingle();
@@ -250,7 +250,7 @@ class ErpReportsService {
 
     // استبعاد سندات تصفير الدرج وتوريد النقدية للخزنة (تحويل أصل نقدي وليس مصروفاً تشغيلياً)
     final expRow = await _db.customSelect(
-      "SELECT COALESCE(SUM(amount), 0.0) AS v FROM expenses "
+      'SELECT COALESCE(SUM(amount), 0.0) AS v FROM expenses '
       "WHERE COALESCE(category, '') != 'تصفير الدرج وتوريد للخزنة'"
       "${hasRange ? ' AND created_at >= ? AND created_at <= ?' : ''};",
       variables: rangeVars,

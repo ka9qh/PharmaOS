@@ -756,6 +756,7 @@ class _InvoiceDetailsScreenState extends ConsumerState<InvoiceDetailsScreen> {
     }
   }
 
+  // ignore: unused_element
   Future<void> _editInvoice(InvoiceEntity inv) async {
     final confirmed = await showDialog<bool>(
       context: context,

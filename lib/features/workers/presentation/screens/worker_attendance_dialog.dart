@@ -27,7 +27,6 @@ class _WorkerAttendanceDialogState extends State<WorkerAttendanceDialog> {
 
   Future<void> _loadAttendance() async {
     setState(() => _isLoading = true);
-    final repository = widget.ref.read(workersNotifierProvider.notifier);
     try {
       // _repository is private in notifier, we need to access it or add a method.
       // Wait, we can't access _repository from Notifier if it's private.
@@ -55,7 +54,6 @@ class _WorkerAttendanceDialogState extends State<WorkerAttendanceDialog> {
       _attendanceMap[date] = isAttended;
     });
 
-    final repository = widget.ref.read(workersNotifierProvider.notifier);
     try {
       await Future.delayed(Duration.zero); // placeholder
       // Refresh the workers list to update the balance

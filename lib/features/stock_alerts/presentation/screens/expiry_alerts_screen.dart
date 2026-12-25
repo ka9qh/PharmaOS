@@ -5,7 +5,7 @@ import 'package:intl/intl.dart';
 import '../providers/expiry_alerts_provider.dart';
 
 class ExpiryAlertsScreen extends ConsumerWidget {
-  const ExpiryAlertsScreen({Key? key}) : super(key: key);
+  const ExpiryAlertsScreen({super.key});
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -40,7 +40,7 @@ class ExpiryAlertsScreen extends ConsumerWidget {
                     child: ListView(
                       children: [
                         DataTable(
-                          headingRowColor: MaterialStateProperty.all(theme.colorScheme.surfaceVariant),
+                          headingRowColor: WidgetStateProperty.all(theme.colorScheme.surfaceContainerHighest),
                           columns: const [
                             DataColumn(label: Text('اسم الدواء', style: TextStyle(fontWeight: FontWeight.bold))),
                             DataColumn(label: Text('رقم التشغيلة (Batch)', style: TextStyle(fontWeight: FontWeight.bold))),
@@ -68,7 +68,7 @@ class ExpiryAlertsScreen extends ConsumerWidget {
                             }
 
                             return DataRow(
-                              color: MaterialStateProperty.all(rowColor),
+                              color: WidgetStateProperty.all(rowColor),
                               cells: [
                                 DataCell(Text(item.medicineName)),
                                 DataCell(Text(item.batchNumber)),

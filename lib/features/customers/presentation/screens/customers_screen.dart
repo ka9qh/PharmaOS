@@ -4,7 +4,6 @@
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:intl/intl.dart' hide TextDirection;
 
 import '../providers/customers_provider.dart';
 import '../controllers/customers_controller.dart';
@@ -78,7 +77,7 @@ class _CustomersScreenState extends ConsumerState<CustomersScreen>
                     keyboardType: TextInputType.phone,
                     decoration: const InputDecoration(
                       labelText: 'رقم الهاتف',
-                      border: const OutlineInputBorder(),
+                      border: OutlineInputBorder(),
                     ),
                   ),
                   const SizedBox(height: 12),
@@ -86,7 +85,7 @@ class _CustomersScreenState extends ConsumerState<CustomersScreen>
                     controller: addressController,
                     decoration: const InputDecoration(
                       labelText: 'العنوان / الملاحظات',
-                      border: const OutlineInputBorder(),
+                      border: OutlineInputBorder(),
                     ),
                   ),
                 ],
@@ -570,7 +569,7 @@ class CustomerMedicalHistoryDialog extends ConsumerWidget {
                         child: Icon(Icons.receipt_long, color: Colors.white),
                       ),
                       title: Text(p.diagnosis ?? 'تشخيص غير محدد', style: const TextStyle(fontWeight: FontWeight.bold)),
-                      subtitle: Text('رقم الوصفة: ${p.prescriptionNumber ?? "-"} | التاريخ: ${p.createdAt?.toIso8601String().split('T')[0] ?? "-"}'),
+                      subtitle: Text('رقم الوصفة: ${p.prescriptionNumber ?? "-"} | التاريخ: ${p.createdAt.toIso8601String().split('T')[0]}'),
                       isThreeLine: (p.notes?.isNotEmpty == true),
                       trailing: p.notes?.isNotEmpty == true 
                           ? Tooltip(message: p.notes, child: const Icon(Icons.info_outline, color: Colors.amber)) 

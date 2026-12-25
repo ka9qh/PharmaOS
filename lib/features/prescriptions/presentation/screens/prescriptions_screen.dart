@@ -507,7 +507,7 @@ class _PrescriptionsScreenState extends ConsumerState<PrescriptionsScreen> {
                       final pre = filtered[index];
                       final customerName = pre.customerId != null ? (customersMap[pre.customerId] ?? 'عميل #${pre.customerId}') : 'بدون عميل محدد';
                       final doctor = pre.doctorId != null ? doctorsMap[pre.doctorId] : null;
-                      final dateStr = pre.createdAt != null ? '${pre.createdAt!.year}-${pre.createdAt!.month.toString().padLeft(2, '0')}-${pre.createdAt!.day.toString().padLeft(2, '0')}' : '-';
+                      final dateStr = '${pre.createdAt.year}-${pre.createdAt.month.toString().padLeft(2, '0')}-${pre.createdAt.day.toString().padLeft(2, '0')}';
 
                       return Card(
                         margin: const EdgeInsets.only(bottom: 10),

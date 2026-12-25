@@ -33,7 +33,6 @@ Future<bool> showAddPartyLegacyBalanceDialog(
   final notesCtrl = TextEditingController();
 
   File? attachedFile;
-  bool analyzing = false;
   bool saving = false;
   String? aiStatus;
   bool savedOk = false;
@@ -107,29 +106,23 @@ Future<bool> showAddPartyLegacyBalanceDialog(
                               OutlinedButton.icon(
                                 icon: const Icon(Icons.attach_file_rounded, size: 17),
                                 label: Text(attachedFile == null ? 'إرفاق صورة الفاتورة (اختياري)' : 'تغيير الصورة المرفقة'),
-                                onPressed: analyzing
-                                    ? null
-                                    : () async {
-                                        final picked = await FilePicker.platform.pickFiles(
-                                          type: FileType.custom,
-                                          allowedExtensions: ['jpg', 'jpeg', 'png', 'webp'],
-                                        );
-                                        if (picked != null && picked.files.single.path != null) {
-                                          setDlg(() {
-                                            attachedFile = File(picked.files.single.path!);
-                                            aiStatus = 'تم إرفاق الصورة — ستُحفظ تلقائياً داخل سجل الفاتورة والأرشيف.';
-                                          });
-                                        }
-                                      },
+                                onPressed: () async {
+                                  final picked = await FilePicker.platform.pickFiles(
+                                    type: FileType.custom,
+                                    allowedExtensions: ['jpg', 'jpeg', 'png', 'webp'],
+                                  );
+                                  if (picked != null && picked.files.single.path != null) {
+                                    setDlg(() {
+                                      attachedFile = File(picked.files.single.path!);
+                                      aiStatus = 'تم إرفاق الصورة — ستُحفظ تلقائياً داخل سجل الفاتورة والأرشيف.';
+                                    });
+                                  }
+                                },
                               ),
                               FilledButton.tonalIcon(
-                                icon: analyzing
-                                    ? const SizedBox(width: 15, height: 15, child: CircularProgressIndicator(strokeWidth: 2))
-                                    : const Icon(Icons.auto_awesome, size: 17),
+                                icon: const Icon(Icons.auto_awesome, size: 17),
                                 label: const Text('تحليل كامل بجدول وتفاصيل الصورة (AI)'),
-                                onPressed: analyzing
-                                    ? null
-                                    : () async {
+                                onPressed: () async {
                                         // فتح شاشة المراجعة والتحرير الكاملة بجانب الصورة الأصلية لضمان استخراج كافة أسطر الكشف والجداول والتفقيد بالحروف بدون اختصار!
                                         Navigator.pop(ctx);
                                         if (!context.mounted) return;

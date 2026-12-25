@@ -148,13 +148,14 @@ class GeneralLedgerRepositoryImpl implements GeneralLedgerRepository {
     int? createdBy,
     required List<JournalEntryLineEntity> lines,
   }) async {
+    final safeCreatedBy = await _db.resolveValidUserId(createdBy);
     final jeId = await _db.into(_db.journalEntries).insert(JournalEntriesCompanion.insert(
       referenceNumber: referenceNumber,
       date: date,
       description: description,
       source: Value(source),
       sourceId: Value(sourceId),
-      createdBy: Value(createdBy),
+      createdBy: Value(safeCreatedBy),
     ));
 
       for (var line in lines) {

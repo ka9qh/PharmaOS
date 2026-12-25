@@ -133,12 +133,13 @@ class PayrollRepositoryImpl implements PayrollRepository {
       final row = await (_db.select(_db.payroll)..where((p) => p.id.equals(payrollId))).getSingle();
       if (row.status == 'paid') throw Exception('هذا الراتب مصروف مسبقاً');
 
+      final safePaidBy = await _db.resolveValidUserId(paidBy);
       // تحديث حالة الكشف
       await (_db.update(_db.payroll)..where((p) => p.id.equals(payrollId))).write(
         PayrollCompanion(
           status: const Value('paid'),
           paymentMethod: Value(paymentMethod),
-          paidBy: Value(paidBy),
+          paidBy: Value(safePaidBy),
           paidAt: Value(DateTime.now()),
         ),
       );
@@ -176,7 +177,7 @@ class PayrollRepositoryImpl implements PayrollRepository {
             workerId: Value(row.workerId),
             paymentMethod: Value(paymentMethod),
             notes: Value('صرف راتب ${worker.name} - شهر ${row.month}/${row.year}'),
-            recordedBy: Value(paidBy),
+            recordedBy: Value(safePaidBy),
             createdAt: Value(DateTime.now()),
           ),
         );
@@ -191,14 +192,12 @@ class PayrollRepositoryImpl implements PayrollRepository {
           creditAccId = await _glRepo.addAccount(code: '3101', name: 'تمويل المالك ورأس المال', type: 'Equity');
         }
 
-        if (salaryExpAccId == null) {
-          salaryExpAccId = await _glRepo.addAccount(
+        salaryExpAccId ??= await _glRepo.addAccount(
             code: '5202',
             name: 'الرواتب والأجور',
             type: 'Expense',
             isHeader: false,
           );
-        }
 
         final expAccId = salaryExpAccId;
         if (creditAccId != null) {

@@ -124,10 +124,11 @@ class SalesDataSourceImpl implements SalesDataSource {
       
       final invoiceNumber = await _generateInvoiceNumber();
 
+      final safeCashierId = await _db.resolveValidUserId(cashierId);
       final saleId = await _db.into(_db.sales).insert(
             SalesCompanion.insert(
               invoiceNumber: invoiceNumber,
-              cashierId: Value(cashierId),
+              cashierId: Value(safeCashierId),
               customerId: Value(customerId),
               subTotal: Value(subtotal),
               taxAmount: Value(taxAmount),
@@ -297,7 +298,7 @@ class SalesDataSourceImpl implements SalesDataSource {
            if (si.batchId != null) {
                final batch = await (_db.select(_db.batches)..where((b) => b.id.equals(si.batchId!))).getSingleOrNull();
                if (batch != null) {
-                 totalCost += (batch.purchasePrice ?? 0) * si.quantity;
+                 totalCost += batch.purchasePrice * si.quantity;
                }
            }
         }

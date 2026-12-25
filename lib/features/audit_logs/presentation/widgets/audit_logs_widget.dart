@@ -6,7 +6,7 @@ class AuditLogTile extends StatelessWidget {
   const AuditLogTile({super.key, required this.entry});
 
   String _formatTime(DateTime dt) {
-    final two = (int v) => v.toString().padLeft(2, '0');
+    String two(int v) => v.toString().padLeft(2, '0');
     return '${two(dt.hour)}:${two(dt.minute)}  ${dt.year}-${two(dt.month)}-${two(dt.day)}';
   }
 

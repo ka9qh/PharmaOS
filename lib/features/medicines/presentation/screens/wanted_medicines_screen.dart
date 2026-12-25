@@ -6,7 +6,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:intl/intl.dart' hide TextDirection;
 import '../../../../core/services/wanted_medicines_service.dart';
-import '../../../../core/services/supplier_catalog_mapping_service.dart';
 import '../../../../core/widgets/live_medicine_search_field.dart';
 import '../../../suppliers/presentation/screens/medicine_supplier_finder_screen.dart';
 import '../../domain/entities/medicines_entity.dart';

@@ -8,7 +8,7 @@ import '../../domain/entities/suppliers_entity.dart';
 class SupplierLedgerScreen extends ConsumerStatefulWidget {
   final SupplierEntity supplier;
 
-  const SupplierLedgerScreen({Key? key, required this.supplier}) : super(key: key);
+  const SupplierLedgerScreen({super.key, required this.supplier});
 
   @override
   ConsumerState<SupplierLedgerScreen> createState() => _SupplierLedgerScreenState();

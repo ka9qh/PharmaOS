@@ -502,6 +502,7 @@ class InventoryDataSourceImpl implements InventoryDataSource {
         throw Exception('الكمية المتوفرة لا تكفي للإتلاف.');
       }
 
+      final safeRecordedBy = await _db.resolveValidUserId(recordedBy);
       // تسجيل حركة الإتلاف
       final writeOffId = await _db.into(_db.inventoryWriteOffs).insert(
             InventoryWriteOffsCompanion.insert(
@@ -509,7 +510,7 @@ class InventoryDataSourceImpl implements InventoryDataSource {
               quantity: quantity.toDouble(), // Assuming schema expects RealColumn
               reason: reason,
               notes: Value(notes),
-              recordedBy: Value(recordedBy),
+              recordedBy: Value(safeRecordedBy),
             ),
           );
 
@@ -574,6 +575,7 @@ class InventoryDataSourceImpl implements InventoryDataSource {
     double surplusTotalCost = 0.0;
 
     await _db.transaction(() async {
+      final safeUserId = await _db.resolveValidUserId(userId);
       // 1. تسجيل عملية الجرد الفعلي
       recId = await _db.into(_db.inventoryReconciliations).insert(
             InventoryReconciliationsCompanion.insert(
@@ -582,7 +584,7 @@ class InventoryDataSourceImpl implements InventoryDataSource {
               systemQuantity: systemQuantity,
               difference: difference,
               note: Value(note),
-              userId: Value(userId),
+              userId: Value(safeUserId),
             ),
           );
 
@@ -693,6 +695,7 @@ class InventoryDataSourceImpl implements InventoryDataSource {
       );
 
       if (newQuantity != null && newQuantity != existing.quantity) {
+        final safeEditUserId = await _db.resolveValidUserId(userId);
         await _db.into(_db.inventoryReconciliations).insert(
               InventoryReconciliationsCompanion.insert(
                 medicineId: medicineId,
@@ -700,7 +703,7 @@ class InventoryDataSourceImpl implements InventoryDataSource {
                 systemQuantity: existing.quantity.toDouble(),
                 difference: (newQuantity - existing.quantity).toDouble(),
                 note: const Value('تعديل يدوي من شاشة تعديل الدواء في المخزون'),
-                userId: Value(userId),
+                userId: Value(safeEditUserId),
               ),
             );
       }

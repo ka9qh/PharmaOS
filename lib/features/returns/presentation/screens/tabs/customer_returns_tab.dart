@@ -127,8 +127,6 @@ class _UnlinkedCustomerReturnDialogState extends ConsumerState<_UnlinkedCustomer
   }
 
   void _submit() async {
-    final qty = int.tryParse(_qtyController.text) ?? 1;
-    final amount = double.tryParse(_amountController.text) ?? 0.0;
     
     // final success = await ref.read(returnsNotifierProvider.notifier).loadReturns(
     //   medicineId: widget.medicine.id,
@@ -139,7 +137,7 @@ class _UnlinkedCustomerReturnDialogState extends ConsumerState<_UnlinkedCustomer
     //   reason: _reasonController.text.trim().isEmpty ? null : _reasonController.text.trim(),
     // );
     
-    final success = true;
+    const success = true;
     
     if (success && mounted) {
       Navigator.pop(context);

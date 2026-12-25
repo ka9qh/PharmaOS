@@ -199,8 +199,8 @@ class _ComprehensiveInvoicesScreenState
                                           DataCell(Text(it.batchNumber)),
                                           DataCell(Text(it.expiryDate)),
                                           DataCell(Text('${it.quantity}')),
-                                          DataCell(Text('${_fmt.format(it.unitCost)}')),
-                                          DataCell(Text('${_fmt.format(it.sellingPrice)}')),
+                                          DataCell(Text(_fmt.format(it.unitCost))),
+                                          DataCell(Text(_fmt.format(it.sellingPrice))),
                                           DataCell(Text('${_fmt.format(it.totalCost)} ر.ي')),
                                         ]))
                                     .toList(),
@@ -575,11 +575,11 @@ class _ComprehensiveInvoicesScreenState
                 return DataRow(
                   cells: [
                     DataCell(Text(c.closingDate.length >= 16 ? c.closingDate.substring(0, 16) : c.closingDate, style: const TextStyle(fontWeight: FontWeight.w700))),
-                    DataCell(Text('${_fmt.format(c.totalSales)}')),
-                    DataCell(Text('${_fmt.format(c.totalReturns)}')),
-                    DataCell(Text('${_fmt.format(c.totalExpenses)}')),
-                    DataCell(Text('${_fmt.format(c.totalVendorPayments)}')),
-                    DataCell(Text('${_fmt.format(c.costOfGoodsSold)}')),
+                    DataCell(Text(_fmt.format(c.totalSales))),
+                    DataCell(Text(_fmt.format(c.totalReturns))),
+                    DataCell(Text(_fmt.format(c.totalExpenses))),
+                    DataCell(Text(_fmt.format(c.totalVendorPayments))),
+                    DataCell(Text(_fmt.format(c.costOfGoodsSold))),
                     DataCell(
                       Text(
                         '${_fmt.format(c.netProfit)} ر.ي',

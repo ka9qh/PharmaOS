@@ -2,7 +2,7 @@ import 'dart:io';
 import 'package:sqlite3/sqlite3.dart';
 
 void main() {
-  final dbPath = 'C:\\Users\\hp\\AppData\\Roaming\\com.example\\pharmaos\\pharmaos_secure.db';
+  const dbPath = 'C:\\Users\\hp\\AppData\\Roaming\\com.example\\pharmaos\\pharmaos_secure.db';
   final file = File(dbPath);
   if (!file.existsSync()) {
     print('Database file does not exist at: $dbPath');
@@ -49,7 +49,7 @@ void main() {
 
   // Check active batches
   try {
-    final batchRes = db.select("SELECT COUNT(*) as cnt FROM batches WHERE quantity > 0");
+    final batchRes = db.select('SELECT COUNT(*) as cnt FROM batches WHERE quantity > 0');
     print('📦 Active Batches in Stock (FEFO ready): ${batchRes.first['cnt']}');
   } catch (_) {}
 

@@ -3,7 +3,6 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../../core/di/service_locator.dart';
 import '../../../returns/domain/repositories/returns_repository.dart';
 import '../../../returns/domain/entities/returns_entity.dart';
-import 'package:intl/intl.dart' hide TextDirection;
 
 class POSReturnsDialog extends ConsumerStatefulWidget {
   const POSReturnsDialog({super.key});

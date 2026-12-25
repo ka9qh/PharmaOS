@@ -89,7 +89,7 @@ void main() {
     for (String w in words) {
       String lw = w.toLowerCase();
       if (rules.containsKey(lw)) {
-        result += rules[lw]! + ' ';
+        result += '${rules[lw]!} ';
       } else {
         // Just keep it as is if we can't map it, or use the first letter mapping
         // Actually since it's just a few companies, we can just do a very basic phonetic
@@ -104,7 +104,7 @@ void main() {
             mappedWord += lw[i];
           }
         }
-        result += mappedWord + ' ';
+        result += '$mappedWord ';
       }
     }
     

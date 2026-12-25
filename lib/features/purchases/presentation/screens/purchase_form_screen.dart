@@ -365,7 +365,7 @@ class _PurchaseFormScreenState extends ConsumerState<PurchaseFormScreen> {
         qtyPack: line.qtyPack,
         qtyStrip: line.qtyStrip,
         qtyPill: line.qtyPill,
-        unitName: "Pill",
+        unitName: 'Pill',
         unitCost: unitCost,
         sellingPrice: sellingPrice,
         batchNumber:

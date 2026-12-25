@@ -1,6 +1,5 @@
 // حزمة التقارير المالية والمخزنية الشاملة (Single Source of Truth + التسديد المباشر + عرض صور الفواتير + تذكير واتساب) - PharmaOS
 import 'dart:io';
-import 'package:drift/drift.dart' as drift;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:intl/intl.dart' hide TextDirection;
@@ -13,12 +12,8 @@ import 'package:printing/printing.dart';
 import '../../../../core/database/app_database.dart';
 import '../../../../core/di/service_locator.dart';
 import '../../../../core/services/app_refresh_bus.dart';
-import '../../../../core/services/cloud_sync_service.dart';
-import '../../../../core/services/shift_manager_service.dart';
 import '../../../../core/utils/unit_converter.dart';
 import '../../../../core/widgets/original_document_viewer_dialog.dart';
-import '../../../accounting/domain/entities/accounting_entities.dart';
-import '../../../accounting/domain/repositories/general_ledger_repository.dart';
 import '../../../customers/domain/entities/customers_entity.dart';
 import '../../../customers/domain/repositories/customers_repository.dart';
 import '../../../messaging/data/messaging_service.dart';

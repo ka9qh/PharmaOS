@@ -2,7 +2,6 @@
 // يمتلك قاعدة معرفة طبية وصيدلانية سريرية واسعة تعمل محلياً وفورياً
 // للأدوية، البدائل، الجرعات، الحمل، التفاعلات، والاستعلامات الإدارية.
 
-import '../../features/medicines/domain/entities/medicines_entity.dart';
 import '../../features/medicines/domain/repositories/medicines_repository.dart';
 import '../../features/inventory/domain/repositories/inventory_repository.dart';
 import '../../features/reports/domain/repositories/reports_repository.dart';

@@ -43,7 +43,7 @@ class _AiInvoiceScannerScreenState extends State<AiInvoiceScannerScreen> {
       final bytes = await file.readAsBytes();
       final base64Image = base64Encode(bytes);
 
-      final systemInstruction = '''
+      const systemInstruction = '''
 أنت نظام خبير في استخراج البيانات من فواتير الشراء الصيدلانية.
 قم بتحليل الصورة المرفقة واستخراج البيانات التالية بصيغة JSON فقط، بدون أي نصوص إضافية.
 يجب أن يحتوي الـ JSON على المفاتيح التالية:
@@ -67,7 +67,7 @@ class _AiInvoiceScannerScreenState extends State<AiInvoiceScannerScreen> {
 إذا لم تجد بعض البيانات، ضعها كقيمة فارغة أو 0.
 ''';
 
-      final prompt = 'استخرج بيانات الفاتورة المرفقة.';
+      const prompt = 'استخرج بيانات الفاتورة المرفقة.';
       
       final result = await GeminiOnlineAiService.askAi(
         prompt: prompt,

@@ -68,28 +68,28 @@ void main() {
     test('Onyx deficit resolution options always preserve non-negative drawer and balanced GL', () {
       const double drawerBefore = 5000.0;
       const double purchaseTotal = 18000.0;
-      final double deficit = purchaseTotal - drawerBefore;
+      const double deficit = purchaseTotal - drawerBefore;
       expect(deficit, 13000.0);
 
       // Option 1: Pay available cash (5,000) & record remainder (13,000) as Supplier Payable (2101)
-      final double opt1Paid = drawerBefore;
-      final double opt1Debt = purchaseTotal - opt1Paid;
-      final double opt1DrawerAfter = drawerBefore - opt1Paid;
+      const double opt1Paid = drawerBefore;
+      const double opt1Debt = purchaseTotal - opt1Paid;
+      const double opt1DrawerAfter = drawerBefore - opt1Paid;
       expect(opt1DrawerAfter, 0.0);
       // GL: Debit 1102 (18,000) == Credit 1101 (5,000) + Credit 2101 (13,000)
       expect(purchaseTotal - (opt1Paid + opt1Debt), 0.0);
 
       // Option 2: Owner funds deficit (13,000) via 3101 -> pays full 18,000 cash
       // Injection GL: Debit 1101 (13,000) == Credit 3101 (13,000)
-      final double drawerAfterInjection = drawerBefore + deficit;
+      const double drawerAfterInjection = drawerBefore + deficit;
       expect(drawerAfterInjection, 18000.0);
-      final double opt2DrawerAfterPayment = drawerAfterInjection - purchaseTotal;
+      const double opt2DrawerAfterPayment = drawerAfterInjection - purchaseTotal;
       expect(opt2DrawerAfterPayment, 0.0);
       expect(opt2DrawerAfterPayment >= 0.0, isTrue);
 
       // Option 3: Full Credit (0 paid, 18,000 payable)
       const double opt3Paid = 0.0;
-      final double opt3Debt = purchaseTotal - opt3Paid;
+      const double opt3Debt = purchaseTotal - opt3Paid;
       expect(drawerBefore - opt3Paid, 5000.0);
       expect(opt3Debt, 18000.0);
     });

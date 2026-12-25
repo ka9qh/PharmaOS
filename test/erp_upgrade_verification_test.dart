@@ -71,7 +71,7 @@ void main() {
 
   group('POS Onyx-Grade Percentage & Amount Discount Math', () {
     test('computes exact % discount, fixed discount, total, and net profit after discount', () {
-      final med = MedicineEntity(
+      const med = MedicineEntity(
         id: 1,
         sku: 'SKU-1',
         barcode: '629001',
@@ -87,7 +87,7 @@ void main() {
         reorderLevel: 5,
         isActive: true,
       );
-      final cartItem = CartItem(
+      const cartItem = CartItem(
         medicineId: 1,
         medicineName: 'أمول حبوب',
         unitPrice: 2000,
@@ -98,7 +98,7 @@ void main() {
       );
 
       // 15% discount => 600 discount, 3400 net total, 1400 net profit
-      final pctState = PosCartState(
+      const pctState = PosCartState(
         items: [cartItem],
         discount: 15,
         discountIsPercent: true,
@@ -158,13 +158,13 @@ void main() {
 
     test('Single sale immediately updates AppRefreshBus, DayClosingService summary, and saves shift_id + discount %', () async {
       await db.customStatement(
-        "INSERT INTO medicines (sku, barcode, name_ar, name_en, medicine_type, qty_per_pack, qty_per_strip, selling_price, purchase_price) "
+        'INSERT INTO medicines (sku, barcode, name_ar, name_en, medicine_type, qty_per_pack, qty_per_strip, selling_price, purchase_price) '
         "VALUES ('SKU-SALE-1', '629220001', 'بنادول إكسترا', 'Panadol Extra', 1, 2, 10, 100, 60);",
       );
       final medId = (await db.customSelect("SELECT id FROM medicines WHERE sku = 'SKU-SALE-1';").getSingle()).read<int>('id');
       final nowTs = DateTime.now().millisecondsSinceEpoch ~/ 1000;
       await db.customStatement(
-        "INSERT INTO batches (medicine_id, batch_number, expiry_date, quantity, purchase_price, received_at) "
+        'INSERT INTO batches (medicine_id, batch_number, expiry_date, quantity, purchase_price, received_at) '
         "VALUES (?, 'B-101', ?, 100, 60.0, ?);",
         [medId, nowTs + 86400 * 365, nowTs],
       );
@@ -218,7 +218,7 @@ void main() {
 
     test('Stocktake allows same medicine with TWO different MM/YYYY expiry dates as independent batches + updates packaging', () async {
       await db.customStatement(
-        "INSERT INTO medicines (sku, barcode, name_ar, name_en, medicine_type, qty_per_pack, qty_per_strip, selling_price, purchase_price) "
+        'INSERT INTO medicines (sku, barcode, name_ar, name_en, medicine_type, qty_per_pack, qty_per_strip, selling_price, purchase_price) '
         "VALUES ('SKU-EXP-1', '629330001', 'أوجمنتين 1 جم', 'Augmentin 1g', 1, 2, 7, 200, 150);",
       );
       final medId = (await db.customSelect("SELECT id FROM medicines WHERE sku = 'SKU-EXP-1';").getSingle()).read<int>('id');
@@ -230,8 +230,8 @@ void main() {
       expect(medRow.read<int>('qty_per_strip'), 10);
 
       // Parse MM/YYYY format
-      final exp1 = '2027-08-31';
-      final exp2 = '2028-11-30';
+      const exp1 = '2027-08-31';
+      const exp2 = '2028-11-30';
       expect(StocktakeScreen, isNotNull);
 
       final sessionId = await stocktakeRepo.createDraftSession(type: 'opening', notes: 'جرد متعدد التواريخ');

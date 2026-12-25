@@ -17,9 +17,9 @@ class CategoryListTile extends StatelessWidget {
               color: Colors.blue.withOpacity(0.1),
               borderRadius: BorderRadius.circular(4),
             ),
-            child: Text(
+            child: const Text(
               'رقم: ',
-              style: const TextStyle(fontSize: 12, color: Colors.blue),
+              style: TextStyle(fontSize: 12, color: Colors.blue),
             ),
           ),
           const SizedBox(width: 8),

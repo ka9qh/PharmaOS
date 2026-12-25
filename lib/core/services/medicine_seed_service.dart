@@ -5,6 +5,7 @@
 /// 2. يُنشئ التصنيفات والشركات والموردين تلقائياً.
 /// 3. يدخل الأدوية بالاسمين العربي والإنجليزي، المادة الفعالة، دواعي الاستعمال، الشركة، والمورد.
 /// 4. يتم الإدخال عبر دفعات سريعة (Batched Transaction) خلال ثوانٍ معدودة.
+library;
 
 import 'dart:convert';
 import 'dart:typed_data';
@@ -104,6 +105,7 @@ class MedicineSeedService {
 
       final List<MedicinesCompanion> insertBatch = [];
       int added = 0;
+      // ignore: unused_local_variable
       int skipped = 0;
 
       for (final row in dataRows) {

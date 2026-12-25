@@ -1080,6 +1080,7 @@ class OpeningBalancesRepository {
             ? 'تمويل المدير'
             : (slice.isCash ? 'نقدي' : 'محفظة');
 
+        final safeUserId = await _db.resolveValidUserId(userId);
         if (partyType == 'supplier') {
           final payId = await _db.into(_db.vendorPayments).insert(
                 VendorPaymentsCompanion.insert(
@@ -1088,7 +1089,7 @@ class OpeningBalancesRepository {
                   paymentMethod: drift.Value(sliceMethod),
                   walletId: drift.Value(slice.isWallet ? slice.walletId : null),
                   notes: drift.Value('سند صرف تسديد دين$refLabel$extraNote'),
-                  recordedBy: drift.Value(userId),
+                  recordedBy: drift.Value(safeUserId),
                   createdAt: drift.Value(sliceTime),
                 ),
               );
@@ -1169,7 +1170,7 @@ class OpeningBalancesRepository {
                   paymentMethod: drift.Value(sliceMethod),
                   walletId: drift.Value(slice.isWallet ? slice.walletId : null),
                   notes: drift.Value('سند قبض تسديد دين$refLabel$extraNote'),
-                  recordedBy: drift.Value(userId),
+                  recordedBy: drift.Value(safeUserId),
                   createdAt: drift.Value(sliceTime),
                 ),
               );

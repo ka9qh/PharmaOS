@@ -10,7 +10,6 @@ import '../providers/suppliers_provider.dart';
 import '../../domain/entities/suppliers_entity.dart';
 import '../../../../core/services/supplier_catalog_mapping_service.dart';
 import '../../../../core/services/partnered_entities_service.dart';
-import '../../../../core/services/medicine_translation_service.dart';
 import '../../../purchases/presentation/screens/purchase_form_screen.dart';
 
 class MedicineSupplierFinderScreen extends ConsumerStatefulWidget {
@@ -27,6 +26,7 @@ class _MedicineSupplierFinderScreenState extends ConsumerState<MedicineSupplierF
   MedicineEntity? _selectedMedicine;
   Map<int, SupplierDistributionProfile> _profiles = {};
   List<int> _partneredSupplierIds = [];
+  // ignore: unused_field
   bool _isLoading = true;
 
   @override

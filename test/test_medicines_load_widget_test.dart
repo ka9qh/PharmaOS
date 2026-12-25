@@ -1,8 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pharmaos/core/database/app_database.dart';
-import 'package:pharmaos/core/di/service_locator.dart';
-import 'package:pharmaos/features/medicines/domain/usecases/medicines_usecase.dart';
-import 'package:pharmaos/features/medicines/domain/repositories/medicines_repository.dart';
 import 'package:drift/native.dart';
 
 void main() {

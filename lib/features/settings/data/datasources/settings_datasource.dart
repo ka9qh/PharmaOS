@@ -1,4 +1,3 @@
-import 'package:drift/drift.dart';
 import '../../../../core/database/app_database.dart';
 import '../../../../core/utils/currency_formatter.dart';
 import '../../domain/entities/settings_entity.dart';

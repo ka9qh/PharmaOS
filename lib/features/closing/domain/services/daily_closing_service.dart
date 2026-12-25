@@ -519,7 +519,7 @@ class DailyClosingService {
           savedFilePath = file.path;
         }
       } else {
-        final fontData = await rootBundle.load("assets/fonts/Cairo-Regular.ttf");
+        final fontData = await rootBundle.load('assets/fonts/Cairo-Regular.ttf');
         final ttf = pw.Font.ttf(fontData);
         final pdf = pw.Document();
 
@@ -607,7 +607,7 @@ class DailyClosingService {
   static Future<void> printShiftZReport(ShiftHandoverSummary summary) async {
     try {
       final settings = await sl<SettingsRepository>().load();
-      final fontData = await rootBundle.load("assets/fonts/Cairo-Regular.ttf");
+      final fontData = await rootBundle.load('assets/fonts/Cairo-Regular.ttf');
       final ttf = pw.Font.ttf(fontData);
       final pdf = pw.Document();
 
@@ -750,7 +750,7 @@ class DailyClosingService {
   static Future<void> printPeriodFinancialReport(FinancialPeriodSummary summary) async {
     try {
       final settings = await sl<SettingsRepository>().load();
-      final fontData = await rootBundle.load("assets/fonts/Cairo-Regular.ttf");
+      final fontData = await rootBundle.load('assets/fonts/Cairo-Regular.ttf');
       final ttf = pw.Font.ttf(fontData);
       final pdf = pw.Document();
 
