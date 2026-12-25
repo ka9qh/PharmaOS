@@ -135,7 +135,7 @@ class AppDatabase extends _$AppDatabase {
   AppDatabase.forTesting(QueryExecutor executor) : super(executor);
 
   @override
-  int get schemaVersion => 25;
+  int get schemaVersion => 26;
 
   @override
   Future<void> _safeAddColumn(Migrator m, TableInfo table, GeneratedColumn col) async {
@@ -283,6 +283,9 @@ class AppDatabase extends _$AppDatabase {
             await _createErpUpgradeTables();
           }
           if (from < 25) {
+            await _createErpUpgradeTables();
+          }
+          if (from < 26) {
             await _createErpUpgradeTables();
           }
         },
@@ -705,6 +708,51 @@ class AppDatabase extends _$AppDatabase {
       // حقول استبدال مرتجعات الموردين (schemaVersion 25)
       'ALTER TABLE supplier_returns ADD COLUMN replacement_total REAL NOT NULL DEFAULT 0.0;',
       'ALTER TABLE supplier_returns ADD COLUMN net_difference REAL NOT NULL DEFAULT 0.0;',
+      // جداول إقفال وترحيل السنة المالية (Year-End Fiscal Rollover - schemaVersion 26)
+      '''
+      CREATE TABLE IF NOT EXISTS fiscal_years (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        year_code TEXT NOT NULL UNIQUE,
+        label TEXT NOT NULL,
+        start_date TEXT NOT NULL,
+        end_date TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'open',
+        is_locked INTEGER NOT NULL DEFAULT 0,
+        net_profit REAL NOT NULL DEFAULT 0.0,
+        retained_earnings_posted REAL NOT NULL DEFAULT 0.0,
+        backup_file_path TEXT,
+        closing_journal_entry_id INTEGER,
+        closed_by INTEGER,
+        closed_by_name TEXT,
+        closed_at INTEGER,
+        created_at INTEGER NOT NULL
+      );
+      ''',
+      '''
+      CREATE TABLE IF NOT EXISTS fiscal_year_snapshots (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        fiscal_year_id INTEGER NOT NULL,
+        year_code TEXT NOT NULL,
+        next_year_code TEXT NOT NULL,
+        inventory_cost_value REAL NOT NULL DEFAULT 0.0,
+        inventory_batches_count INTEGER NOT NULL DEFAULT 0,
+        inventory_total_qty INTEGER NOT NULL DEFAULT 0,
+        customer_receivables REAL NOT NULL DEFAULT 0.0,
+        customer_credits REAL NOT NULL DEFAULT 0.0,
+        supplier_payables REAL NOT NULL DEFAULT 0.0,
+        cash_in_drawer REAL NOT NULL DEFAULT 0.0,
+        wallets_total REAL NOT NULL DEFAULT 0.0,
+        fixed_assets_value REAL NOT NULL DEFAULT 0.0,
+        owner_capital_before REAL NOT NULL DEFAULT 0.0,
+        net_profit_closed REAL NOT NULL DEFAULT 0.0,
+        owner_capital_after REAL NOT NULL DEFAULT 0.0,
+        details_json TEXT,
+        created_at INTEGER NOT NULL,
+        FOREIGN KEY (fiscal_year_id) REFERENCES fiscal_years(id) ON DELETE CASCADE
+      );
+      ''',
+      'CREATE INDEX IF NOT EXISTS idx_fiscal_years_status ON fiscal_years (status, is_locked);',
+      'CREATE INDEX IF NOT EXISTS idx_fiscal_snapshots_year ON fiscal_year_snapshots (year_code);',
     ];
     for (final alt in v20Alters) {
       try {

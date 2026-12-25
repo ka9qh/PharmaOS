@@ -63,6 +63,7 @@ import 'package:pharmaos/features/inventory/data/repositories/inventory_reposito
 import 'package:pharmaos/features/messaging/data/messaging_service.dart';
 import 'package:pharmaos/features/opening_balances/data/opening_balances_repository.dart';
 import 'package:pharmaos/features/purchases/data/datasources/purchases_datasource.dart';
+import 'package:pharmaos/features/fiscal_year/data/fiscal_year_closing_service.dart';
 import 'package:pharmaos/features/reports/data/erp_reports_service.dart';
 import 'package:pharmaos/features/returns/data/datasources/returns_datasource.dart';
 import 'package:pharmaos/features/workers/data/repositories/payroll_repository_impl.dart';
@@ -1742,9 +1743,18 @@ void main() {
       expect(beforeClosing.totalSales, 15000.0);
       expect(beforeClosing.netProfit, 5000.0);
 
+      final adminId = await db.into(db.users).insert(
+        UsersCompanion.insert(
+          username: 'owner_zero_legacy',
+          passwordHash: PasswordHasher.hash('Admin#123'),
+          fullName: 'المدير العام',
+          role: 'owner',
+        ),
+      );
       final zeroRes = await ShiftManagerService.zeroCashDrawer(
-        actingUserId: 1,
+        actingUserId: adminId,
         actingUserName: 'المدير العام',
+        actingRole: AppRole.owner,
         reason: 'توريد نقدية الدرج للخزنة',
       );
       expect(zeroRes.previousBalance, 15000.0);
@@ -2882,6 +2892,448 @@ void main() {
           reason: 'يجب إطلاق AppRefreshBus فور نجاح تعديل المخزون');
 
       print('BATCH1_AUDIT_22_OK: unifiedDiff=0.00 | agingOpenOnly=OK | netProfit=${income.netProfit} | walletsInBS=${bs.walletsTotal} | fastReturns=OK');
+    });
+
+    test('Pre-Batch 2 Audit #23: Drawer Zeroing Strictly Admin-Only + Admin Password Override + Mandatory Audit Log', () async {
+      final auditLogger = AuditLogger(db);
+      final permSvc = PermissionsService(db, auditLogger);
+      final reportsSvc = ErpReportsService(db, openingRepo);
+
+      // 1. إنشاء مستخدم مدير ومستخدم كاشير
+      final adminId = await db.into(db.users).insert(
+        UsersCompanion.insert(
+          username: 'owner_zero_23',
+          passwordHash: PasswordHasher.hash('OwnerSecret#23'),
+          fullName: 'المدير عباد السويدي',
+          role: 'owner',
+        ),
+      );
+      final cashierId = await db.into(db.users).insert(
+        UsersCompanion.insert(
+          username: 'cashier_zero_23',
+          passwordHash: PasswordHasher.hash('Cashier#23'),
+          fullName: 'كاشير الصالة',
+          role: 'cashier',
+        ),
+      );
+
+      // التحقق من قفل صلاحية zeroCashDrawer في RoleGuard و PermissionsService
+      expect(RoleGuard.can(AppRole.owner, AppPermission.zeroCashDrawer), isTrue);
+      expect(RoleGuard.can(AppRole.cashier, AppPermission.zeroCashDrawer), isFalse);
+      expect(RoleGuard.can(AppRole.manager, AppPermission.zeroCashDrawer), isFalse);
+      await expectLater(
+        () => permSvc.setOverride(
+          userId: cashierId,
+          permission: AppPermission.zeroCashDrawer,
+          granted: true,
+          changedByUserId: adminId,
+        ),
+        throwsA(isA<StateError>()),
+      );
+
+      // فتح وردية + تنفيذ مبيعات نقدية حقيقية بقيمة 12,000 ر.ي في الدرج
+      final shift = await ShiftManagerService.startNewShift(
+        expectedOpeningCash: 0.0,
+        countedOpeningCash: 0.0,
+        cashierName: 'كاشير الصالة',
+      );
+      final medZeroId = await db.into(db.medicines).insert(
+        MedicinesCompanion.insert(
+          sku: 'ZERO-23',
+          barcode: '6280000230',
+          nameAr: 'دواء تصفير 23',
+          purchasePrice: 500,
+          sellingPrice: 1000,
+        ),
+      );
+      await db.into(db.batches).insert(
+        BatchesCompanion.insert(
+          medicineId: medZeroId,
+          quantity: 50,
+          purchasePrice: 500,
+        ),
+      );
+      await salesDs.createSaleTransactional(
+        items: [
+          CartLineInput(
+            medicineId: medZeroId,
+            medicineName: 'دواء تصفير 23',
+            quantity: 12,
+            unitPrice: 1000,
+            unitName: 'علبة',
+            conversionFactor: 1,
+            selectedQuantity: 12,
+          ),
+        ],
+        discount: 0,
+        paymentMethod: 'نقدي',
+      );
+
+      // 2. رفض تصفير الدرج من الكاشير بدون كلمة مرور المدير
+      await expectLater(
+        () => ShiftManagerService.zeroCashDrawer(
+          actingUserId: cashierId,
+          actingUserName: 'كاشير الصالة',
+          actingRole: AppRole.cashier,
+        ),
+        throwsA(isA<AppException>()),
+      );
+
+      // 3. رفض تصفير الدرج من الكاشير بكلمة مرور مدير خاطئة
+      await expectLater(
+        () => ShiftManagerService.zeroCashDrawer(
+          actingUserId: cashierId,
+          actingUserName: 'كاشير الصالة',
+          actingRole: AppRole.cashier,
+          approvingAdminPassword: 'WrongAdminPassword!',
+        ),
+        throwsA(isA<AppException>()),
+      );
+      expect((await ShiftManagerService.calculateTodayFullStats()).expectedCashInDrawer, closeTo(12000.0, 0.01));
+
+      // 4. نجاح التصفير من شاشة الكاشير بعد إدخال كلمة مرور المدير شخصياً + توثيق إلزامي في audit_logs
+      final overrideRes = await ShiftManagerService.zeroCashDrawer(
+        actingUserId: cashierId,
+        actingUserName: 'كاشير الصالة',
+        actingRole: AppRole.cashier,
+        approvingAdminPassword: 'OwnerSecret#23',
+        reason: 'توريد منتصف اليوم للخزنة',
+      );
+      expect(overrideRes.withdrawnAmount, closeTo(12000.0, 0.01));
+      expect(overrideRes.newBalance, equals(0.0));
+      expect(overrideRes.approvedByAdminId, equals(adminId));
+      expect(overrideRes.approvedByAdminName, equals('المدير عباد السويدي'));
+      expect((await ShiftManagerService.calculateTodayFullStats()).expectedCashInDrawer, closeTo(0.0, 0.01));
+
+      // التحقق من التوثيق الإلزامي في audit_logs (اسم المدير، المبلغ، الوقت، والوردية)
+      final zeroLogs = (await db.select(db.auditLogs).get())
+          .where((l) => l.actionType == 'CASH_DRAWER_ZEROED')
+          .toList();
+      expect(zeroLogs.length, equals(1));
+      final payload = jsonDecode(zeroLogs.first.newValue!) as Map<String, dynamic>;
+      expect(payload['approvedByAdminName'], equals('المدير عباد السويدي'));
+      expect((payload['withdrawnAmount'] as num).toDouble(), closeTo(12000.0, 0.01));
+      expect(payload['shiftId'], equals(shift.id));
+      expect(payload['viaAdminPasswordOverride'], isTrue);
+      expect((payload['timestamp'] as String).isNotEmpty, isTrue);
+
+      // 5. نجاح التصفير المباشر من المدير شخصياً بعد مبيعات 5,000 ر.ي + التأكد أن التصفير لا يُحتسب مصروفاً في قائمة الدخل
+      await salesDs.createSaleTransactional(
+        items: [
+          CartLineInput(
+            medicineId: medZeroId,
+            medicineName: 'دواء تصفير 23',
+            quantity: 5,
+            unitPrice: 1000,
+            unitName: 'علبة',
+            conversionFactor: 1,
+            selectedQuantity: 5,
+          ),
+        ],
+        discount: 0,
+        paymentMethod: 'نقدي',
+      );
+      final directRes = await ShiftManagerService.zeroCashDrawer(
+        actingUserId: adminId,
+        actingUserName: 'المدير عباد السويدي',
+        actingRole: AppRole.owner,
+        reason: 'توريد نهاية اليوم المباشر',
+      );
+      expect(directRes.withdrawnAmount, closeTo(5000.0, 0.01));
+      expect(directRes.newBalance, equals(0.0));
+
+      final income = await reportsSvc.buildIncomeStatement();
+      expect(income.operatingExpenses, equals(0.0),
+          reason: 'سندات تصفير الدرج تحويل داخلي للخزنة ولا يجوز احتسابها مصروفاً في قائمة الدخل');
+
+      print('DRAWER_ZERO_LOCK_23_OK: cashierBlocked=OK | wrongPwdBlocked=OK | adminOverride=OK | directAdmin=OK | auditLogged=2 | opExpenses=0.0');
+    });
+
+    test('Batch 2 Audit #24: Year-End Fiscal Rollover (Admin-Only, Mandatory Backup, Balanced GL, Zero Duplication & Closed-Year Lock)', () async {
+      final fiscalSvc = FiscalYearClosingService(db, glRepo);
+      final reportsSvc = ErpReportsService(db, openingRepo);
+      final purchasesDs = PurchasesDataSourceImpl(db, glRepo);
+      final cashDs = CashRegisterDataSourceImpl(db);
+      final editor = AdminInvoiceEditorService(db);
+
+      // 1. إعداد المستخدمين (مدير + كاشير) وبيانات سنة مالية 2026 كاملة
+      final adminId = await db.into(db.users).insert(
+        UsersCompanion.insert(
+          username: 'owner_fy26',
+          passwordHash: PasswordHasher.hash('FYAdmin#2026'),
+          fullName: 'المدير محمد الصلوي',
+          role: 'owner',
+        ),
+      );
+      final cashierId = await db.into(db.users).insert(
+        UsersCompanion.insert(
+          username: 'cashier_fy26',
+          passwordHash: PasswordHasher.hash('FYCash#2026'),
+          fullName: 'كاشير',
+          role: 'cashier',
+        ),
+      );
+
+      // رصيد افتتاحي لضمار المحل = 100,000 + عهدة درج 20,000 + محفظة 10,000
+      await db.customStatement(
+        "INSERT INTO owner_capital_entries (entry_type, inventory_total, receivables_total, payables_total, opening_cash, net_capital, currency_code, notes, created_at) "
+        "VALUES ('opening_capital', 0, 0, 0, 20000, 100000, 'YER_OLD', 'رأس مال افتتاحي 2026', ?);",
+        [DateTime(2026, 1, 1).millisecondsSinceEpoch ~/ 1000],
+      );
+      await ShiftManagerService.startNewShift(
+        expectedOpeningCash: 20000.0,
+        countedOpeningCash: 20000.0,
+        cashierName: 'المدير محمد الصلوي',
+      );
+      await cashDs.addWallet('بنك الكريمي');
+      final walletId = (await cashDs.getWallets()).first.id;
+
+      final supId = await db.into(db.suppliers).insert(SuppliersCompanion.insert(name: 'شركة الدواء اليمنية'));
+      final custId = await db.into(db.customers).insert(CustomersCompanion.insert(name: 'مستوصف الأمل'));
+      final medId = await db.into(db.medicines).insert(
+        MedicinesCompanion.insert(
+          sku: 'FY26-MED',
+          barcode: '6282026001',
+          nameAr: 'دواء إقفال سنوي',
+          purchasePrice: 500.0,
+          sellingPrice: 800.0,
+          qtyPerPack: const drift.Value(1),
+          qtyPerStrip: const drift.Value(1),
+        ),
+      );
+
+      // شراء آجل 100 وحدة × 500 = 50,000 (ذمة مورد 50,000، مخزون 50,000)
+      final pur = await purchasesDs.createPurchaseTransactional(
+        supplierId: supId,
+        supplierInvoiceRef: 'PUR-FY26-1',
+        paidAmount: 0,
+        items: [
+          (
+            medicineId: medId,
+            quantity: 100,
+            unitCost: 500.0,
+            sellingPrice: 800.0,
+            batchNumber: 'FY26-B1',
+            expiryDate: DateTime(2028, 12, 31),
+            qtyCarton: 0,
+            qtyPack: 100,
+            qtyStrip: 0,
+            qtyPill: 0,
+          ),
+        ],
+      );
+      // بيع آجل للعميل: 20 وحدة × 800 = 16,000 (COGS = 10,000، ذمة عميل 16,000)
+      final saleCredit = await salesDs.createSaleTransactional(
+        customerId: custId,
+        items: [
+          CartLineInput(
+            medicineId: medId,
+            medicineName: 'دواء إقفال سنوي',
+            quantity: 20,
+            unitPrice: 800.0,
+            unitName: 'علبة',
+            conversionFactor: 1,
+            selectedQuantity: 20,
+          ),
+        ],
+        discount: 0,
+        paymentMethod: 'آجل',
+      );
+      // بيع بالمحفظة: 10 وحدات × 800 = 8,000 (COGS = 5,000، رصيد المحفظة = 8,000)
+      await salesDs.createSaleTransactional(
+        items: [
+          CartLineInput(
+            medicineId: medId,
+            medicineName: 'دواء إقفال سنوي',
+            quantity: 10,
+            unitPrice: 800.0,
+            unitName: 'علبة',
+            conversionFactor: 1,
+            selectedQuantity: 10,
+          ),
+        ],
+        discount: 0,
+        paymentMethod: 'محفظة',
+        walletId: walletId,
+        walletName: 'بنك الكريمي',
+      );
+      // مصروف تشغيلي 1,000 -> إجمالي المبيعات 24,000 - COGS 15,000 - مصروف 1,000 = صافي ربح 8,000!
+      await db.into(db.expenses).insert(
+        ExpensesCompanion.insert(
+          category: 'إيجار ومرافق',
+          amount: 1000.0,
+          paymentMethod: const drift.Value('نقدي'),
+          notes: const drift.Value('مصروف 2026'),
+        ),
+      );
+      final legId = await openingRepo.addLegacyBalance(
+        partyType: 'supplier',
+        partyId: supId,
+        partyName: 'شركة الدواء اليمنية',
+        invoiceNumber: 'OLD-FY26',
+        direction: 'credit_payable',
+        amount: 10000,
+        currencyCode: 'YER_OLD',
+        docDate: '2026-06-15',
+      );
+
+      // لقطة الأرصدة قبل الإقفال (للمقارنة الدقيقة بعد الترحيل: صفر مضاعفة وصفر ضياع)
+      final preSupBal = (await openingRepo.getUnifiedPartyAccount(partyType: 'supplier', partyId: supId)).netBaseBalance;
+      final preCustBal = (await openingRepo.getUnifiedPartyAccount(partyType: 'customer', partyId: custId)).netBaseBalance;
+      final preBatchQty = (await (db.select(db.batches)..where((b) => b.medicineId.equals(medId))).getSingle()).quantity;
+      final preBs = await reportsSvc.buildBalanceSheet();
+      expect(preSupBal, closeTo(60000.0, 0.01)); // 50,000 شراء + 10,000 قديم
+      expect(preCustBal, closeTo(16000.0, 0.01));
+      expect(preBatchQty, equals(70)); // 100 - 20 - 10 = 70
+      expect(preBs.walletsTotal, closeTo(8000.0, 0.01));
+
+      // 2. رفض الإقفال من غير المدير
+      await expectLater(
+        () => fiscalSvc.closeAndRolloverFiscalYear(
+          yearCode: '2026',
+          actingUserId: cashierId,
+          actingRole: AppRole.cashier,
+        ),
+        throwsA(isA<AppException>()),
+      );
+
+      // 3. رفض الإقفال عند فشل النسخة الاحتياطية الإلزامية (دون المساس بالبيانات)
+      await expectLater(
+        () => fiscalSvc.closeAndRolloverFiscalYear(
+          yearCode: '2026',
+          actingUserId: adminId,
+          actingRole: AppRole.owner,
+          backupProvider: () async => null,
+        ),
+        throwsA(isA<AppException>()),
+      );
+
+      // 4. تنفيذ الإقفال والترحيل السنوي بنجاح مع نسخة احتياطية فعلية مُتحقّق منها
+      final tmpDir = await Directory.systemTemp.createTemp('pharmaos_fy_bkp_');
+      try {
+        final bkpFile = File('${tmpDir.path}\\pre_close_2026.pharmaos_backup');
+        await bkpFile.writeAsBytes([0x1f, 0x8b, 0x08, 0x00, 0x41, 0x42, 0x43]);
+
+        final result = await fiscalSvc.closeAndRolloverFiscalYear(
+          yearCode: '2026',
+          actingUserId: adminId,
+          actingRole: AppRole.owner,
+          adminPassword: 'FYAdmin#2026',
+          requireAdminPassword: true,
+          backupProvider: () async => bkpFile.path,
+          notes: 'إقفال نهاية العام 2026',
+        );
+
+        expect(result.closedYear.yearCode, equals('2026'));
+        expect(result.closedYear.isClosed, isTrue);
+        expect(result.newOpenYear.yearCode, equals('2027'));
+        expect(result.newOpenYear.isClosed, isFalse);
+        expect(result.snapshot.netProfitClosed, closeTo(8000.0, 0.01));
+        expect(result.snapshot.ownerCapitalBefore, closeTo(100000.0, 0.01));
+        expect(result.snapshot.ownerCapitalAfter, closeTo(108000.0, 0.01));
+        expect(result.snapshot.inventoryCostValue, closeTo(35000.0, 0.01)); // 70 * 500
+        expect(result.snapshot.customerReceivables, closeTo(16000.0, 0.01));
+        expect(result.snapshot.supplierPayables, closeTo(60000.0, 0.01));
+        expect(result.snapshot.walletsTotal, closeTo(8000.0, 0.01));
+
+        // 5. التحقق من توازن قيد الإقفال الآلي في الأستاذ العام (SUM(debit) == SUM(credit)) وترحيله لحساب 3201
+        final entryLines = await (db.select(db.journalEntryLines)
+              ..where((l) => l.journalEntryId.equals(result.closingJournalEntryId)))
+            .get();
+        expect(entryLines.isNotEmpty, isTrue);
+        final sumD = entryLines.fold<double>(0.0, (s, l) => s + l.debit);
+        final sumC = entryLines.fold<double>(0.0, (s, l) => s + l.credit);
+        expect((sumD - sumC).abs(), lessThan(0.001), reason: 'قيد الإقفال السنوي يجب أن يكون متوازناً 100%');
+        final retainedId = await glRepo.getAccountIdByCode('3201');
+        expect((await glRepo.getAccount(retainedId!))!.balance, closeTo(8000.0, 0.01));
+
+        // 6. إثبات صفر مضاعفة وصفر ضياع بعد الترحيل السنوي!
+        final postSupBal = (await openingRepo.getUnifiedPartyAccount(partyType: 'supplier', partyId: supId)).netBaseBalance;
+        final postCustBal = (await openingRepo.getUnifiedPartyAccount(partyType: 'customer', partyId: custId)).netBaseBalance;
+        final postBatchQty = (await (db.select(db.batches)..where((b) => b.medicineId.equals(medId))).getSingle()).quantity;
+        final postBs = await reportsSvc.buildBalanceSheet();
+        expect(postSupBal, closeTo(preSupBal, 0.001), reason: 'صفر مضاعفة وضياع في رصيد المورد');
+        expect(postCustBal, closeTo(preCustBal, 0.001), reason: 'صفر مضاعفة وضياع في رصيد العميل');
+        expect(postBatchQty, equals(preBatchQty), reason: 'صفر مضاعفة وضياع في كمية المخزون');
+        expect(postBs.walletsTotal, closeTo(preBs.walletsTotal, 0.001), reason: 'صفر مضاعفة في المحافظ');
+        expect(postBs.ownerCapital, closeTo(108000.0, 0.01), reason: 'ضمار المحل زاد بصافي الربح المرحّل فقط (100k + 8k)');
+        expect(postBs.currentNetProfit, closeTo(0.0, 0.01), reason: 'صافي ربح الفترة الجديدة يبدأ من 0.00 بلا مضاعفة بعد الإقفال');
+        expect(postBs.totalEquity, closeTo(108000.0, 0.01), reason: 'إجمالي حقوق الملكية = 108,000 بلا أي مضاعفة');
+
+        // 7. منع إعادة إقفال السنة المقفلة مرة ثانية
+        await expectLater(
+          () => fiscalSvc.closeAndRolloverFiscalYear(
+            yearCode: '2026',
+            actingUserId: adminId,
+            actingRole: AppRole.owner,
+            backupProvider: () async => bkpFile.path,
+          ),
+          throwsA(isA<AppException>()),
+        );
+
+        // 8. منع تعديل أو حذف أي فاتورة أو دين قديم ضمن السنة المقفلة 2026 (حتى من المدير!)
+        final batch = await (db.select(db.batches)..where((b) => b.medicineId.equals(medId))).getSingle();
+        await expectLater(
+          () => editor.editSaleInvoice(
+            saleId: saleCredit.id,
+            updatedLines: [
+              EditableInvoiceLineInput(
+                lineId: 1,
+                medicineId: medId,
+                medicineName: 'دواء إقفال سنوي',
+                batchId: batch.id,
+                quantity: 19,
+                unitPrice: 800,
+              ),
+            ],
+            discount: 0,
+            paymentMethod: 'آجل',
+            editReason: 'محاولة تعديل فاتورة سنة مقفلة',
+            actingUserId: adminId,
+            actingRole: AppRole.owner,
+          ),
+          throwsA(isA<FiscalYearLockedException>()),
+        );
+        await expectLater(
+          () => editor.editPurchaseInvoice(
+            purchaseId: pur.id,
+            updatedLines: [
+              EditableInvoiceLineInput(
+                lineId: 1,
+                medicineId: medId,
+                medicineName: 'دواء إقفال سنوي',
+                batchId: batch.id,
+                quantity: 99,
+                unitPrice: 500,
+              ),
+            ],
+            paidAmount: 0,
+            paymentMethod: 'آجل',
+            editReason: 'محاولة تعديل شراء سنة مقفلة',
+            actingUserId: adminId,
+            actingRole: AppRole.owner,
+          ),
+          throwsA(isA<FiscalYearLockedException>()),
+        );
+        await expectLater(
+          () => openingRepo.deleteLegacyBalance(legId),
+          throwsA(isA<FiscalYearLockedException>()),
+        );
+
+        // 9. بقاء تقارير وأرشيف السنة المقفلة 2026 متاحة بالكامل للعرض والقراءة
+        final archivedSnap = await fiscalSvc.getSnapshotForYear('2026');
+        expect(archivedSnap, isNotNull);
+        expect(archivedSnap!.netProfitClosed, closeTo(8000.0, 0.01));
+        final archivedIncome = await reportsSvc.buildIncomeStatement(
+          from: DateTime(2026, 1, 1),
+          to: DateTime(2026, 12, 31, 23, 59, 59),
+        );
+        expect(archivedIncome.netProfit, closeTo(8000.0, 0.01));
+
+        print('FISCAL_ROLLOVER_24_OK: closed=2026->2027 | netProfit=8000.0 | glBalanced=${sumD.toStringAsFixed(2)}==${sumC.toStringAsFixed(2)} | zeroDuplication=OK | closedYearLocked=OK');
+      } finally {
+        if (tmpDir.existsSync()) tmpDir.deleteSync(recursive: true);
+      }
     });
   });
 }

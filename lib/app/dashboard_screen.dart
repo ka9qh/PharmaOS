@@ -61,6 +61,7 @@ import '../features/opening_balances/data/opening_balances_repository.dart';
 import '../features/stocktake/presentation/screens/stocktake_screen.dart';
 import '../features/opening_balances/presentation/screens/legacy_balances_screen.dart';
 import '../features/opening_balances/presentation/screens/capital_reconciliation_screen.dart';
+import '../features/fiscal_year/presentation/screens/fiscal_year_closing_screen.dart';
 import '../features/opening_balances/presentation/screens/exchange_rates_screen.dart';
 import '../features/ai_scanner/presentation/screens/ai_document_review_screen.dart';
 import '../features/messaging/presentation/screens/messaging_center_screen.dart';
@@ -616,6 +617,11 @@ class DashboardScreen extends ConsumerWidget {
                     icon: Icons.account_balance_rounded,
                     label: 'مطابقة الجرد وضمار المحل',
                     onTap: () => _navigate(context, const CapitalReconciliationScreen()),
+                  ),
+                  DashboardNavButton(
+                    icon: Icons.event_repeat_rounded,
+                    label: 'إقفال وترحيل السنة المالية',
+                    onTap: () => _navigate(context, const FiscalYearClosingScreen()),
                   ),
                   DashboardNavButton(
                     icon: Icons.domain_rounded,

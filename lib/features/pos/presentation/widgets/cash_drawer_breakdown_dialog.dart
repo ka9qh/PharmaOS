@@ -70,16 +70,17 @@ class _CashDrawerBreakdownDialogState extends ConsumerState<CashDrawerBreakdownD
 
   Future<void> _confirmAndZeroDrawer() async {
     final user = ref.read(authNotifierProvider).user;
-    if (user == null || !RoleGuard.isAdminRole(user.role)) {
+    if (user == null) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
-          content: Text('🔒 ميزة تصفير الدرج وتوريد النقدية متاحة للمدير (Admin/Owner) فقط.'),
+          content: Text('🔒 يرجى تسجيل الدخول أولاً لتنفيذ هذا الإجراء.'),
           backgroundColor: Colors.red,
         ),
       );
       return;
     }
 
+    final isDirectAdmin = RoleGuard.isAdminRole(user.role);
     final currentBal = _todayStats?.expectedCashInDrawer ?? 0.0;
     if (currentBal.abs() < 0.01) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -89,90 +90,159 @@ class _CashDrawerBreakdownDialogState extends ConsumerState<CashDrawerBreakdownD
     }
 
     final reasonCtrl = TextEditingController(text: 'توريد النقدية للخزنة الرئيسية (استلام المدير)');
+    final adminPassCtrl = TextEditingController();
+    bool obscurePass = true;
+    String? passError;
+
     final confirmed = await showDialog<bool>(
       context: context,
-      builder: (ctx) => Directionality(
-        textDirection: TextDirection.rtl,
-        child: AlertDialog(
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-          title: const Row(
-            children: [
-              Icon(Icons.cleaning_services_rounded, color: Color(0xFFDC2626)),
-              SizedBox(width: 8),
-              Text('تأكيد تصفير درج الصيدلية'),
-            ],
-          ),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Container(
-                width: double.infinity,
-                padding: const EdgeInsets.all(12),
-                decoration: BoxDecoration(
-                  color: const Color(0xFFFEF2F2),
-                  borderRadius: BorderRadius.circular(10),
-                  border: Border.all(color: const Color(0xFFFCA5A5)),
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) => Directionality(
+          textDirection: TextDirection.rtl,
+          child: AlertDialog(
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+            title: Row(
+              children: [
+                Icon(
+                  isDirectAdmin ? Icons.cleaning_services_rounded : Icons.admin_panel_settings_rounded,
+                  color: const Color(0xFFDC2626),
                 ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      'المبلغ الحالي بالدرج: ${currentBal.toStringAsFixed(0)} ر.ي',
-                      style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15, color: Color(0xFF991B1B)),
-                    ),
-                    const SizedBox(height: 4),
-                    const Text(
-                      'سيتم تصفير رصيد الدرج ليصبح 0 ر.ي مع تسجيل سند توريد للخزنة وتوثيقه في سجل الرقابة، دون أي مساس بمبيعات أو أرباح اليوم.',
-                      style: TextStyle(fontSize: 12, color: Color(0xFF475569)),
-                    ),
-                  ],
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    isDirectAdmin
+                        ? 'تأكيد تصفير درج الصيدلية'
+                        : 'تصفير الدرج — يتطلب موافقة المدير 🔐',
+                  ),
                 ),
-              ),
-              const SizedBox(height: 12),
-              TextField(
-                controller: reasonCtrl,
-                decoration: const InputDecoration(
-                  labelText: 'سبب التصفير / جهة التوريد',
-                  border: OutlineInputBorder(),
-                  isDense: true,
-                ),
-              ),
-            ],
-          ),
-          actions: [
-            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('إلغاء')),
-            FilledButton.icon(
-              style: FilledButton.styleFrom(backgroundColor: const Color(0xFFDC2626)),
-              icon: const Icon(Icons.check_circle_outline, size: 18),
-              label: const Text('تأكيد تصفير الدرج إلى 0 ر.ي'),
-              onPressed: () => Navigator.pop(ctx, true),
+              ],
             ),
-          ],
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFFEF2F2),
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(color: const Color(0xFFFCA5A5)),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'المبلغ الحالي بالدرج: ${currentBal.toStringAsFixed(0)} ر.ي',
+                        style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15, color: Color(0xFF991B1B)),
+                      ),
+                      const SizedBox(height: 4),
+                      const Text(
+                        'تحويل داخلي من الدرج للخزنة ليصبح 0 ر.ي دون احتسابه مصروفاً في قائمة الدخل، مع توثيق إلزامي في سجل الرقابة (Audit Log).',
+                        style: TextStyle(fontSize: 12, color: Color(0xFF475569)),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: reasonCtrl,
+                  decoration: const InputDecoration(
+                    labelText: 'سبب التصفير / جهة التوريد',
+                    border: OutlineInputBorder(),
+                    isDense: true,
+                  ),
+                ),
+                if (!isDirectAdmin) ...[
+                  const SizedBox(height: 12),
+                  Container(
+                    padding: const EdgeInsets.all(10),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFFFFBEB),
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(color: const Color(0xFFFCD34D)),
+                    ),
+                    child: const Text(
+                      '⚠️ هذه العملية محصورة بالمدير العام فقط. لإتمامها من شاشة الكاشير، يرجى إدخال كلمة مرور المدير شخصياً للموافقة:',
+                      style: TextStyle(fontSize: 11.5, color: Color(0xFF92400E), fontWeight: FontWeight.w600),
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: adminPassCtrl,
+                    obscureText: obscurePass,
+                    autofocus: true,
+                    decoration: InputDecoration(
+                      labelText: 'كلمة مرور المدير العام *',
+                      border: const OutlineInputBorder(),
+                      isDense: true,
+                      errorText: passError,
+                      prefixIcon: const Icon(Icons.lock_outline, size: 18),
+                      suffixIcon: IconButton(
+                        icon: Icon(obscurePass ? Icons.visibility : Icons.visibility_off, size: 18),
+                        onPressed: () => setDialogState(() => obscurePass = !obscurePass),
+                      ),
+                    ),
+                  ),
+                ],
+              ],
+            ),
+            actions: [
+              TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('إلغاء')),
+              FilledButton.icon(
+                style: FilledButton.styleFrom(backgroundColor: const Color(0xFFDC2626)),
+                icon: const Icon(Icons.check_circle_outline, size: 18),
+                label: Text(isDirectAdmin ? 'تأكيد تصفير الدرج إلى 0 ر.ي' : 'موافقة المدير وتصفير الدرج'),
+                onPressed: () {
+                  if (!isDirectAdmin && adminPassCtrl.text.trim().isEmpty) {
+                    setDialogState(() => passError = 'يرجى إدخال كلمة مرور المدير العام');
+                    return;
+                  }
+                  Navigator.pop(ctx, true);
+                },
+              ),
+            ],
+          ),
         ),
       ),
     );
 
     if (confirmed == true && mounted) {
-      final res = await ShiftManagerService.zeroCashDrawer(
-        actingUserId: user.id,
-        actingUserName: user.fullName,
-        reason: reasonCtrl.text.trim().isEmpty ? 'تصفير الدرج وتوريد للخزنة' : reasonCtrl.text.trim(),
-      );
-      await _loadData();
-      widget.onRefresh?.call();
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            backgroundColor: const Color(0xFF059669),
-            content: Text(
-              '✅ تم تصفير الدرج بنجاح (سُحب ${res.withdrawnAmount.toStringAsFixed(0)} ر.ي وأصبح الرصيد 0 ر.ي)',
-            ),
-          ),
+      try {
+        final res = await ShiftManagerService.zeroCashDrawer(
+          actingUserId: user.id,
+          actingUserName: user.fullName,
+          actingRole: user.role,
+          approvingAdminPassword: isDirectAdmin ? null : adminPassCtrl.text.trim(),
+          reason: reasonCtrl.text.trim().isEmpty ? 'تصفير الدرج وتوريد للخزنة' : reasonCtrl.text.trim(),
         );
+        await _loadData();
+        widget.onRefresh?.call();
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              backgroundColor: const Color(0xFF059669),
+              content: Text(
+                '✅ تم تصفير الدرج بموافقة المدير (${res.approvedByAdminName}) — سُحب ${res.withdrawnAmount.toStringAsFixed(0)} ر.ي وأصبح الرصيد 0 ر.ي',
+              ),
+            ),
+          );
+        }
+      } catch (e) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              backgroundColor: Colors.red.shade800,
+              content: Text(e.toString().replaceAll('Exception: ', '')),
+            ),
+          );
+        }
       }
     }
-    reasonCtrl.dispose();
+    Future.delayed(const Duration(milliseconds: 300), () {
+      reasonCtrl.dispose();
+      adminPassCtrl.dispose();
+    });
   }
 
   @override
@@ -499,15 +569,29 @@ class _CashDrawerBreakdownDialogState extends ConsumerState<CashDrawerBreakdownD
                       const SizedBox(height: 14),
                       Row(
                         children: [
-                          if (ref.watch(authNotifierProvider).user != null &&
-                              RoleGuard.isAdminRole(ref.watch(authNotifierProvider).user!.role))
+                          if (ref.watch(authNotifierProvider).user != null)
                             OutlinedButton.icon(
                               onPressed: _confirmAndZeroDrawer,
-                              icon: const Icon(Icons.cleaning_services_rounded, size: 17),
-                              label: const Text('تصفير الدرج (توريد للخزنة)'),
+                              icon: Icon(
+                                RoleGuard.isAdminRole(ref.watch(authNotifierProvider).user!.role)
+                                    ? Icons.cleaning_services_rounded
+                                    : Icons.lock_person_rounded,
+                                size: 17,
+                              ),
+                              label: Text(
+                                RoleGuard.isAdminRole(ref.watch(authNotifierProvider).user!.role)
+                                    ? 'تصفير الدرج (توريد للخزنة)'
+                                    : 'تصفير الدرج (بموافقة المدير 🔐)',
+                              ),
                               style: OutlinedButton.styleFrom(
-                                foregroundColor: const Color(0xFFDC2626),
-                                side: const BorderSide(color: Color(0xFFFCA5A5)),
+                                foregroundColor: RoleGuard.isAdminRole(ref.watch(authNotifierProvider).user!.role)
+                                    ? const Color(0xFFDC2626)
+                                    : const Color(0xFFB45309),
+                                side: BorderSide(
+                                  color: RoleGuard.isAdminRole(ref.watch(authNotifierProvider).user!.role)
+                                      ? const Color(0xFFFCA5A5)
+                                      : const Color(0xFFFCD34D),
+                                ),
                                 padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
                               ),
                             ),

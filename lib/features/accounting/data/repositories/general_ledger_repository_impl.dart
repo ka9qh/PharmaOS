@@ -115,6 +115,8 @@ class GeneralLedgerRepositoryImpl implements GeneralLedgerRepository {
       code: '3', name: 'حقوق الملكية', type: 'Equity', isHeader: true,
     );
     await _ensureAccount(code: '3101', name: 'جاري المالك / تمويل المدير', type: 'Equity', parentId: equityId);
+    await _ensureAccount(code: '3201', name: 'الأرباح المحتجزة / ضمار المحل المرحّل', type: 'Equity', parentId: equityId);
+    await _ensureAccount(code: '3999', name: 'ملخص الدخل (إقفال السنة المالية)', type: 'Equity', parentId: equityId);
 
     // الإيرادات (Revenues)
     final revenuesId = await _ensureAccount(

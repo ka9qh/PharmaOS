@@ -16,6 +16,7 @@ import '../../../../core/database/app_database.dart';
 import '../../../../core/security/role_guard.dart';
 import '../../../../core/services/app_refresh_bus.dart';
 import '../../../../core/services/cloud_sync_service.dart';
+import '../../../fiscal_year/data/fiscal_year_closing_service.dart';
 
 class AdminPermissionDeniedException implements Exception {
   final String message;
@@ -129,6 +130,7 @@ class AdminInvoiceEditorService {
     await _db.transaction(() async {
       final sale = await (_db.select(_db.sales)..where((s) => s.id.equals(saleId))).getSingleOrNull();
       if (sale == null) throw const FormatException('فاتورة المبيعات غير موجودة.');
+      await FiscalYearClosingService.assertDateNotInClosedYear(_db, sale.createdAt);
 
       final oldItems = await (_db.select(_db.saleItems)..where((i) => i.saleId.equals(saleId))).get();
       final oldSnapshot = {
@@ -264,6 +266,7 @@ class AdminInvoiceEditorService {
     await _db.transaction(() async {
       final purchase = await (_db.select(_db.purchases)..where((p) => p.id.equals(purchaseId))).getSingleOrNull();
       if (purchase == null) throw const FormatException('فاتورة المشتريات غير موجودة.');
+      await FiscalYearClosingService.assertDateNotInClosedYear(_db, purchase.createdAt);
 
       final oldItems = await (_db.select(_db.purchaseItems)..where((i) => i.purchaseId.equals(purchaseId))).get();
       final oldSnapshot = {
@@ -405,6 +408,7 @@ class AdminInvoiceEditorService {
     await _db.transaction(() async {
       final ret = await (_db.select(_db.returns)..where((r) => r.id.equals(returnId))).getSingleOrNull();
       if (ret == null) throw const FormatException('فاتورة المرتجع غير موجودة.');
+      await FiscalYearClosingService.assertDateNotInClosedYear(_db, ret.createdAt);
 
       final oldItems = await (_db.select(_db.returnItems)..where((i) => i.returnId.equals(returnId))).get();
       final oldSnapshot = {
@@ -532,6 +536,13 @@ class AdminInvoiceEditorService {
         variables: [drift.Variable.withInt(supplierReturnId)],
       ).getSingleOrNull();
       if (header == null) throw const FormatException('مرتجع المورد غير موجود.');
+      final srSec = (header.data['created_at'] as num?)?.toInt() ?? 0;
+      if (srSec > 0) {
+        await FiscalYearClosingService.assertDateNotInClosedYear(
+          _db,
+          DateTime.fromMillisecondsSinceEpoch(srSec * 1000),
+        );
+      }
 
       final oldItemRows = await _db.customSelect(
         'SELECT * FROM supplier_return_items WHERE supplier_return_id = ?;',
@@ -652,6 +663,11 @@ class AdminInvoiceEditorService {
         variables: [drift.Variable.withInt(legacyId)],
       ).getSingleOrNull();
       if (oldRow == null) throw const FormatException('سجل الدين القديم غير موجود.');
+      await FiscalYearClosingService.assertIsoDateNotInClosedYear(
+        _db,
+        oldRow.readNullable<String>('doc_date') ?? '',
+      );
+      await FiscalYearClosingService.assertIsoDateNotInClosedYear(_db, docDate);
 
       final rateRow = await _db.customSelect(
         'SELECT rate_to_base FROM exchange_rates WHERE code = ? LIMIT 1;',

@@ -21,6 +21,7 @@ import '../features/chat/presentation/screens/desktop_live_chat_screen.dart';
 import '../features/stocktake/presentation/screens/stocktake_screen.dart';
 import '../features/opening_balances/presentation/screens/legacy_balances_screen.dart';
 import '../features/opening_balances/presentation/screens/capital_reconciliation_screen.dart';
+import '../features/fiscal_year/presentation/screens/fiscal_year_closing_screen.dart';
 import '../features/opening_balances/presentation/screens/exchange_rates_screen.dart';
 import '../features/ai_scanner/presentation/screens/ai_document_review_screen.dart';
 import '../features/messaging/presentation/screens/messaging_center_screen.dart';
@@ -128,6 +129,10 @@ class AppRouter {
         GoRoute(
           path: '/capital-reconciliation',
           builder: (context, state) => const CapitalReconciliationScreen(),
+        ),
+        GoRoute(
+          path: '/fiscal-year-closing',
+          builder: (context, state) => const FiscalYearClosingScreen(),
         ),
         GoRoute(
           path: '/exchange-rates',

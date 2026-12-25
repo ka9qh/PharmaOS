@@ -1,4 +1,5 @@
 // محرك التقارير المحاسبية والمالية الموحد (مصدر الحقيقة الواحد - Zero Discrepancy) - PharmaOS
+import 'package:drift/drift.dart' as drift;
 import 'package:intl/intl.dart';
 import '../../../core/database/app_database.dart';
 import '../../../core/services/onyx_treasury_guard.dart';
@@ -185,17 +186,29 @@ class ErpReportsService {
     return rows;
   }
 
-  /// 3. قائمة الدخل والأرباح والخسائر الدقيقة:
+  /// 3. قائمة الدخل والأرباح والخسائر الدقيقة (تدعم التصفية بفترة زمنية للسنة المالية أو الإجمالي التراكمي):
   /// - تستثني الفواتير الملغاة/المبطلة من المبيعات وCOGS
   /// - تطرح تكلفة البضاعة المرتجعة (COGS المرتجعات)
   /// - تستبعد سندات «تصفير الدرج وتوريد للخزنة» من المصروفات التشغيلية
-  Future<IncomeStatementSnapshot> buildIncomeStatement() async {
+  Future<IncomeStatementSnapshot> buildIncomeStatement({
+    DateTime? from,
+    DateTime? to,
+  }) async {
+    final hasRange = from != null && to != null;
+    final fromSec = hasRange ? (from.millisecondsSinceEpoch ~/ 1000) : 0;
+    final toSec = hasRange ? (to.millisecondsSinceEpoch ~/ 1000) : 0;
+    final rangeVars = hasRange
+        ? [drift.Variable.withInt(fromSec), drift.Variable.withInt(toSec)]
+        : const <drift.Variable<Object>>[];
+
     final salesRow = await _db.customSelect(
       "SELECT "
       "COALESCE(SUM(CASE WHEN sub_total > 0 THEN sub_total ELSE total_amount + discount END), 0.0) AS gross_s, "
       "COALESCE(SUM(discount), 0.0) AS disc_s, "
       "COALESCE(SUM(total_amount), 0.0) AS tot_s "
-      "FROM sales WHERE status NOT IN ('cancelled', 'void');",
+      "FROM sales WHERE status NOT IN ('cancelled', 'void')"
+      "${hasRange ? ' AND created_at >= ? AND created_at <= ?' : ''};",
+      variables: rangeVars,
     ).getSingle();
 
     final grossSales = (salesRow.data['gross_s'] as num?)?.toDouble() ?? 0.0;
@@ -203,7 +216,9 @@ class ErpReportsService {
     final salesTotal = (salesRow.data['tot_s'] as num?)?.toDouble() ?? 0.0;
 
     final returnsRow = await _db.customSelect(
-      'SELECT COALESCE(SUM(total_amount), 0.0) AS v FROM returns WHERE sale_id IS NOT NULL;',
+      "SELECT COALESCE(SUM(total_amount), 0.0) AS v FROM returns WHERE sale_id IS NOT NULL"
+      "${hasRange ? ' AND created_at >= ? AND created_at <= ?' : ''};",
+      variables: rangeVars,
     ).getSingle();
     final returnsTotal = (returnsRow.data['v'] as num?)?.toDouble() ?? 0.0;
 
@@ -213,18 +228,22 @@ class ErpReportsService {
       "JOIN sales s ON s.id = si.sale_id "
       "LEFT JOIN batches b ON b.id = si.batch_id "
       "LEFT JOIN medicines m ON m.id = si.medicine_id "
-      "WHERE s.status NOT IN ('cancelled', 'void');",
+      "WHERE s.status NOT IN ('cancelled', 'void')"
+      "${hasRange ? ' AND s.created_at >= ? AND s.created_at <= ?' : ''};",
+      variables: rangeVars,
     ).getSingle();
     final grossCogs = (grossCogsRow.data['v'] as num?)?.toDouble() ?? 0.0;
 
     final retCogsRow = await _db.customSelect(
-      'SELECT COALESCE(SUM(ri.quantity * COALESCE(b.purchase_price, m.purchase_price, 0.0)), 0.0) AS v '
-      'FROM return_items ri '
-      'JOIN returns r ON r.id = ri.return_id '
-      'LEFT JOIN sale_items si ON si.id = ri.original_sale_item_id '
-      'LEFT JOIN batches b ON b.id = si.batch_id '
-      'LEFT JOIN medicines m ON m.id = ri.medicine_id '
-      'WHERE r.sale_id IS NOT NULL;',
+      "SELECT COALESCE(SUM(ri.quantity * COALESCE(b.purchase_price, m.purchase_price, 0.0)), 0.0) AS v "
+      "FROM return_items ri "
+      "JOIN returns r ON r.id = ri.return_id "
+      "LEFT JOIN sale_items si ON si.id = ri.original_sale_item_id "
+      "LEFT JOIN batches b ON b.id = si.batch_id "
+      "LEFT JOIN medicines m ON m.id = ri.medicine_id "
+      "WHERE r.sale_id IS NOT NULL"
+      "${hasRange ? ' AND r.created_at >= ? AND r.created_at <= ?' : ''};",
+      variables: rangeVars,
     ).getSingle();
     final returnedCogs = (retCogsRow.data['v'] as num?)?.toDouble() ?? 0.0;
     final netCogs = (grossCogs - returnedCogs) > 0 ? (grossCogs - returnedCogs) : 0.0;
@@ -232,7 +251,9 @@ class ErpReportsService {
     // استبعاد سندات تصفير الدرج وتوريد النقدية للخزنة (تحويل أصل نقدي وليس مصروفاً تشغيلياً)
     final expRow = await _db.customSelect(
       "SELECT COALESCE(SUM(amount), 0.0) AS v FROM expenses "
-      "WHERE COALESCE(category, '') != 'تصفير الدرج وتوريد للخزنة';",
+      "WHERE COALESCE(category, '') != 'تصفير الدرج وتوريد للخزنة'"
+      "${hasRange ? ' AND created_at >= ? AND created_at <= ?' : ''};",
+      variables: rangeVars,
     ).getSingle();
     final operatingExpenses = (expRow.data['v'] as num?)?.toDouble() ?? 0.0;
 
@@ -301,7 +322,32 @@ class ErpReportsService {
     }
 
     final ownerCap = await _openingRepo.getCurrentNetOwnerCapital();
-    final income = await buildIncomeStatement();
+
+    // احتساب صافي ربح الفترة المفتوحة فقط (بعد آخر سنة مالية مقفلة) لمنع مضاعفة الأرباح المرحّلة في حقوق الملكية!
+    DateTime? unclosedFrom;
+    try {
+      final lastClosed = await _db.customSelect(
+        "SELECT end_date FROM fiscal_years WHERE is_locked = 1 OR status = 'closed' ORDER BY end_date DESC LIMIT 1;",
+      ).getSingleOrNull();
+      final endIso = lastClosed?.readNullable<String>('end_date');
+      if (endIso != null && endIso.length >= 10) {
+        final parts = endIso.substring(0, 10).split('-');
+        if (parts.length == 3) {
+          unclosedFrom = DateTime(
+            int.parse(parts[0]),
+            int.parse(parts[1]),
+            int.parse(parts[2]),
+            23,
+            59,
+            59,
+          ).add(const Duration(seconds: 1));
+        }
+      }
+    } catch (_) {}
+
+    final income = unclosedFrom != null
+        ? await buildIncomeStatement(from: unclosedFrom, to: DateTime(2100, 12, 31, 23, 59, 59))
+        : await buildIncomeStatement();
 
     final totalAssets = double.parse(
       (cash + walletsTotal + invVal + customerReceivables + assetsVal).toStringAsFixed(2),

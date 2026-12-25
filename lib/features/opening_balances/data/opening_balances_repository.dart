@@ -10,6 +10,7 @@ import '../../../core/services/cloud_sync_service.dart';
 import '../../../core/services/onyx_treasury_guard.dart';
 import '../../accounting/domain/entities/accounting_entities.dart';
 import '../../accounting/domain/repositories/general_ledger_repository.dart';
+import '../../fiscal_year/data/fiscal_year_closing_service.dart';
 
 class ExchangeRateEntity {
   final String code; // YER_OLD | YER_NEW | SAR | USD
@@ -311,6 +312,7 @@ class OpeningBalancesRepository {
     String? attachmentImagePath,
     int? archivedDocumentId,
   }) async {
+    await FiscalYearClosingService.assertIsoDateNotInClosedYear(_db, docDate);
     final rate = exchangeRate ?? await getRateForCurrency(currencyCode);
     final baseAmount = double.parse((amount * rate).toStringAsFixed(2));
     final nowTs = DateTime.now().millisecondsSinceEpoch ~/ 1000;
@@ -443,6 +445,16 @@ class OpeningBalancesRepository {
   }
 
   Future<void> deleteLegacyBalance(int id) async {
+    final existing = await _db.customSelect(
+      'SELECT doc_date FROM legacy_balances WHERE id = ? LIMIT 1;',
+      variables: [drift.Variable.withInt(id)],
+    ).getSingleOrNull();
+    if (existing != null) {
+      await FiscalYearClosingService.assertIsoDateNotInClosedYear(
+        _db,
+        existing.readNullable<String>('doc_date') ?? '',
+      );
+    }
     await _db.customStatement('DELETE FROM legacy_balances WHERE id = ?;', [id]);
     CloudSyncService.scheduleSync(reason: 'legacy_balance_deleted');
     AppRefreshBus.notify('legacy_balance_deleted_$id');

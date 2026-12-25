@@ -293,6 +293,15 @@ class AppRouteRegistry {
       keywords: ['ضمار', 'ضمار المحل', 'راس المال', 'رأس المال', 'مطابقة', 'حقوق الملكية', 'capital'],
     ),
     AppRouteEntry(
+      key: 'fiscal_year_closing',
+      routePath: '/fiscal-year-closing',
+      titleAr: 'إقفال وترحيل السنة المالية',
+      sectionNumber: 6,
+      sectionTitleAr: 'المالية والتقارير الشاملة',
+      descriptionAr: 'إقفال السنة المالية بقيد متوازن وترحيل الأرصدة الافتتاحية للسنة الجديدة مع نسخة احتياطية إلزامية (للمدير فقط).',
+      keywords: ['اقفال', 'إقفال', 'سنة مالية', 'ترحيل سنوي', 'تدوير', 'fiscal', 'rollover'],
+    ),
+    AppRouteEntry(
       key: 'assets',
       routePath: '/assets',
       titleAr: 'الأصول الثابتة',

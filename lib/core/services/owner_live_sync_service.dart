@@ -13,6 +13,7 @@ import 'package:drift/drift.dart' as drift;
 import '../database/app_database.dart';
 import '../di/service_locator.dart';
 import '../models/live_remote_models.dart';
+import '../security/role_guard.dart';
 import '../widgets/owner_floating_notification.dart';
 import 'cloud_sync_service.dart';
 import 'license_service.dart';
@@ -758,6 +759,8 @@ class OwnerLiveSyncService {
           final zeroRes = await ShiftManagerService.zeroCashDrawer(
             actingUserId: 1,
             actingUserName: 'المدير العام (تطبيق الهاتف)',
+            actingRole: AppRole.owner,
+            verifiedRemoteOwner: true,
             reason: (reason != null && reason.isNotEmpty)
                 ? reason
                 : 'تصفير الدرج وتوريد النقدية للخزنة (بأمر المدير عبر الهاتف)',

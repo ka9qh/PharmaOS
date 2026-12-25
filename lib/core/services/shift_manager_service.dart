@@ -6,6 +6,9 @@ import 'package:drift/drift.dart' as drift;
 
 import '../di/service_locator.dart';
 import '../database/app_database.dart';
+import '../errors/app_exceptions.dart';
+import '../security/password_hasher.dart';
+import '../security/role_guard.dart';
 import 'cloud_sync_service.dart';
 import 'app_refresh_bus.dart';
 import 'multi_destination_backup_service.dart';
@@ -1132,46 +1135,141 @@ class ShiftManagerService {
     }
   }
 
-  /// تصفير درج الصيدلية وتوريد النقدية للخزنة الرئيسية (للمدير فقط — بدون مساس بالمبيعات أو صافي الأرباح!)
-  static Future<({double previousBalance, double withdrawnAmount, double newBalance})> zeroCashDrawer({
+  /// تصفير درج الصيدلية وتوريد النقدية للخزنة الرئيسية (للمدير شخصياً فقط — بدون مساس بالمبيعات أو صافي الأرباح!)
+  /// - قفل برمجي صارم: يرفض أي مستخدم غير المدير (owner/admin) ما لم يتم التحقق الصارم من كلمة مرور مدير فعّال في قاعدة البيانات.
+  /// - توثيق إلزامي في audit_logs (اسم المدير الموافق، المبلغ، الوقت، والوردية).
+  static Future<({
+    double previousBalance,
+    double withdrawnAmount,
+    double newBalance,
+    String approvedByAdminName,
+    int approvedByAdminId,
+    String? shiftId,
+  })> zeroCashDrawer({
     required int actingUserId,
     required String actingUserName,
+    AppRole? actingRole,
+    String? approvingAdminPassword,
+    bool verifiedRemoteOwner = false,
     String reason = 'توريد النقدية للخزنة الرئيسية (تصفير الدرج)',
   }) async {
     final db = sl<AppDatabase>();
+
+    // 1) القفل البرمجي الصارم في طبقة الخدمة (RoleGuard + التحقق من قاعدة البيانات)
+    int approvedByAdminId = actingUserId;
+    String approvedByAdminName = actingUserName;
+    bool viaAdminPasswordOverride = false;
+
+    if (verifiedRemoteOwner) {
+      final owners = await (db.select(db.users)..where((u) => u.isActive.equals(true))).get();
+      final activeAdmin = owners.where((u) => RoleGuard.isAdminRoleName(u.role)).firstOrNull;
+      if (activeAdmin != null) {
+        approvedByAdminId = activeAdmin.id;
+        approvedByAdminName = '${activeAdmin.fullName} (تطبيق المدير)';
+      }
+    } else {
+      final actingUser = actingUserId > 0
+          ? await (db.select(db.users)..where((u) => u.id.equals(actingUserId))).getSingleOrNull()
+          : null;
+      final isDirectAuthorizedAdmin =
+          (actingRole == null || RoleGuard.isAdminRole(actingRole)) &&
+          actingUser != null &&
+          actingUser.isActive &&
+          RoleGuard.isAdminRoleName(actingUser.role);
+
+      if (isDirectAuthorizedAdmin) {
+        approvedByAdminId = actingUser.id;
+        approvedByAdminName = actingUser.fullName;
+      } else {
+        // غير مدير -> يشترط إدخال كلمة مرور مدير فعّال شخصياً
+        final rawPwd = (approvingAdminPassword ?? '').trim();
+        if (rawPwd.isEmpty) {
+          throw const AppException(
+            'مرفوض أمنياً: تصفير درج الصيدلية وتوريد النقدية محصور بالمدير شخصياً فقط (Owner/Admin). '
+            'يرجى تأكيد كلمة مرور المدير لإتمام العملية.',
+          );
+        }
+        final activeUsers = await (db.select(db.users)..where((u) => u.isActive.equals(true))).get();
+        final admins = activeUsers.where((u) => RoleGuard.isAdminRoleName(u.role)).toList();
+        UserRow? matchedAdmin;
+        for (final adm in admins) {
+          if (PasswordHasher.verify(rawPwd, adm.passwordHash)) {
+            matchedAdmin = adm;
+            break;
+          }
+        }
+        if (matchedAdmin == null) {
+          throw const AppException(
+            'مرفوض أمنياً: كلمة مرور المدير غير صحيحة! لا يمكن تصفير درج الصيدلية بدون موافقة المدير شخصياً.',
+          );
+        }
+        approvedByAdminId = matchedAdmin.id;
+        approvedByAdminName = matchedAdmin.fullName;
+        viaAdminPasswordOverride = true;
+      }
+    }
+
     final todayStats = await calculateTodayFullStats();
     final currentBal = double.parse(todayStats.expectedCashInDrawer.toStringAsFixed(2));
+    final active = activeShiftNotifier.value ?? await getActiveShift();
 
     if (currentBal.abs() < 0.01) {
-      return (previousBalance: 0.0, withdrawnAmount: 0.0, newBalance: 0.0);
+      return (
+        previousBalance: 0.0,
+        withdrawnAmount: 0.0,
+        newBalance: 0.0,
+        approvedByAdminName: approvedByAdminName,
+        approvedByAdminId: approvedByAdminId,
+        shiftId: active?.id,
+      );
     }
 
     final now = DateTime.now();
-    if (currentBal > 0) {
-      // تسجيل سند توريد/تصفير درج ينقص رصيد الدرج إلى 0.0 دون التأثير على صافي الأرباح (مستثنى من المصروفات التشغيلية في DayClosingService)
-      await db.into(db.expenses).insert(
-        ExpensesCompanion.insert(
-          category: 'تصفير الدرج وتوريد للخزنة',
-          amount: currentBal,
-          paymentMethod: const drift.Value('نقدي'),
-          notes: drift.Value('$reason — بواسطة: $actingUserName'),
-          createdAt: drift.Value(now),
-        ),
-      );
-    } else {
-      // معالجة نادرة لو كان رصيد الدرج سالباً: تسوية افتتاحية موجبة تعيد الدرج للصفر
+    await db.transaction(() async {
+      if (currentBal > 0) {
+        // تسجيل سند توريد/تصفير درج ينقص رصيد الدرج إلى 0.0 دون التأثير على صافي الأرباح (تحويل داخلي مستثنى من المصروفات التشغيلية)
+        await db.into(db.expenses).insert(
+          ExpensesCompanion.insert(
+            category: 'تصفير الدرج وتوريد للخزنة',
+            amount: currentBal,
+            paymentMethod: const drift.Value('نقدي'),
+            notes: drift.Value(
+              '$reason — بموافقة المدير: $approvedByAdminName'
+              '${viaAdminPasswordOverride ? ' (من شاشة: $actingUserName)' : ''}',
+            ),
+            createdAt: drift.Value(now),
+          ),
+        );
+      }
+
+      // توثيق إلزامي في سجل الرقابة (audit_logs) داخل نفس المعاملة الذرية
       await db.into(db.auditLogs).insert(
         AuditLogsCompanion.insert(
-          userId: drift.Value(actingUserId),
-          actionType: 'CASH_DRAWER_NEGATIVE_ADJUST',
+          userId: drift.Value(approvedByAdminId),
+          actionType: 'CASH_DRAWER_ZEROED',
           targetTable: 'cash_drawer',
-          newValue: drift.Value('{"adjustedAmount":${currentBal.abs()},"by":"$actingUserName"}'),
+          recordId: drift.Value(active != null ? 'shift_${active.id}' : 'drawer_daily'),
+          oldValue: drift.Value(jsonEncode({'drawerBalance': currentBal})),
+          newValue: drift.Value(
+            jsonEncode({
+              'drawerBalance': 0.0,
+              'withdrawnAmount': currentBal > 0 ? currentBal : 0.0,
+              'approvedByAdminId': approvedByAdminId,
+              'approvedByAdminName': approvedByAdminName,
+              'requestedByUserId': actingUserId,
+              'requestedByUserName': actingUserName,
+              'viaAdminPasswordOverride': viaAdminPasswordOverride,
+              'shiftId': active?.id,
+              'shiftNumber': active?.shiftNumber,
+              'timestamp': now.toIso8601String(),
+              'reason': reason,
+            }),
+          ),
         ),
       );
-    }
+    });
 
-    // تحديث الوردية النشطة إن كانت مفتوحة لضمان تطابق العرضين (اليوم والوردية)
-    final active = activeShiftNotifier.value ?? await getActiveShift();
+    // تحديث الوردية النشطة إن كانت مفتوحة وكان الرصيد سالباً لإعادتها للصفر
     if (active != null && currentBal < 0) {
       final adjustedShift = ActiveShiftModel(
         id: active.id,
@@ -1190,20 +1288,15 @@ class ShiftManagerService {
       activeShiftNotifier.value = adjustedShift;
     }
 
-    try {
-      await db.into(db.auditLogs).insert(
-        AuditLogsCompanion.insert(
-          userId: drift.Value(actingUserId),
-          actionType: 'CASH_DRAWER_ZEROED',
-          targetTable: 'cash_drawer',
-          oldValue: drift.Value('{"drawerBalance":$currentBal}'),
-          newValue: drift.Value('{"drawerBalance":0.0,"withdrawn":$currentBal,"reason":"$reason","by":"$actingUserName"}'),
-        ),
-      );
-    } catch (_) {}
-
     AppRefreshBus.notify('cash_drawer_zeroed');
-    return (previousBalance: currentBal, withdrawnAmount: currentBal > 0 ? currentBal : 0.0, newBalance: 0.0);
+    return (
+      previousBalance: currentBal,
+      withdrawnAmount: currentBal > 0 ? currentBal : 0.0,
+      newBalance: 0.0,
+      approvedByAdminName: approvedByAdminName,
+      approvedByAdminId: approvedByAdminId,
+      shiftId: active?.id,
+    );
   }
 
   static Future<void> _recordOpeningVarianceAdjustment(ActiveShiftModel shift) async {

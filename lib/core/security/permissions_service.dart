@@ -58,9 +58,11 @@ class PermissionsService {
         effective.remove(permission);
       }
     });
-    // قفل أمني صارم: صلاحية تعديل الفواتير محصورة في المدير/المالك فقط ولا يمكن منحها لغيره
+    // قفل أمني صارم: الصلاحيات الحساسة الحصرية للمدير/المالك لا يمكن منحها لغيره أبداً
     if (!RoleGuard.isAdminRole(role)) {
       effective.remove(AppPermission.editInvoice);
+      effective.remove(AppPermission.zeroCashDrawer);
+      effective.remove(AppPermission.closeFiscalYear);
     }
     return effective;
   }
@@ -71,10 +73,13 @@ class PermissionsService {
     required bool granted,
     required int changedByUserId,
   }) async {
-    if (permission == AppPermission.editInvoice && granted) {
+    if ((permission == AppPermission.editInvoice ||
+            permission == AppPermission.zeroCashDrawer ||
+            permission == AppPermission.closeFiscalYear) &&
+        granted) {
       final targetUser = await (_db.select(_db.users)..where((u) => u.id.equals(userId))).getSingleOrNull();
       if (targetUser == null || !RoleGuard.isAdminRoleName(targetUser.role)) {
-        throw StateError('ممنوع أمنياً: صلاحية تعديل الفواتير محصورة في المدير/المالك فقط.');
+        throw StateError('ممنوع أمنياً: صلاحية (${RoleGuard.labelFor(permission)}) محصورة في المدير/المالك فقط.');
       }
     }
     final existing = await (_db.select(_db.userPermissions)
