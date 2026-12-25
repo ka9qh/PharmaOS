@@ -14,6 +14,7 @@ import 'package:pharmaos/core/security/password_hasher.dart';
 import 'package:pharmaos/core/security/role_guard.dart';
 import 'package:pharmaos/core/services/app_storage_paths.dart';
 import 'package:pharmaos/core/services/backup_offline_queue_service.dart';
+import 'package:pharmaos/core/services/hidden_backup_vault_service.dart';
 import 'package:pharmaos/core/services/shift_manager_service.dart';
 import 'package:pharmaos/core/services/supabase_cloud_backup_service.dart';
 import 'package:pharmaos/core/services/update_service.dart';
@@ -243,6 +244,41 @@ void main() {
         HttpOverrides.global = prevOverrides;
         await server.close(force: true);
       }
+    });
+
+    test('4. Hidden compressed permanent vault stores 20+ backups without pruning, deduplicates MD5 & restores after Desktop delete', () async {
+      final desktopSim = Directory(p.join(tempRoot.path, 'Desktop_PharmaOS_Backups'));
+      await desktopSim.create(recursive: true);
+
+      // أرشفة 20 نسخة مختلفة + 2 نسخة مكررة بنفس المحتوى
+      File? lastVaultZip;
+      for (int i = 1; i <= 20; i++) {
+        final f = File(p.join(desktopSim.path, 'backup_day_$i.pharmaos_backup'));
+        await f.writeAsBytes(utf8.encode('PHARMAOS_SNAPSHOT_PAYLOAD_DAY_$i' * 20));
+        lastVaultZip = await HiddenBackupVaultService.archiveBackupToHiddenVault(
+          f,
+          baseDirOverride: tempRoot,
+        );
+      }
+      // محاولة أرشفة نسخة مطابقة لليوم 20 (يجب منع التكرار بـ MD5!)
+      final dup = File(p.join(desktopSim.path, 'backup_day_20_dup.pharmaos_backup'));
+      await dup.writeAsBytes(utf8.encode('PHARMAOS_SNAPSHOT_PAYLOAD_DAY_20' * 20));
+      await HiddenBackupVaultService.archiveBackupToHiddenVault(dup, baseDirOverride: tempRoot);
+
+      expect(lastVaultZip, isNotNull);
+      expect(await lastVaultZip!.exists(), isTrue);
+
+      // حذف جميع الملفات من مجلد سطح المكتب الظاهر للعميل
+      await desktopSim.delete(recursive: true);
+
+      // التحقق أن جميع الـ 20 نسخة ما زالت محفوظة في الأرشيف المخفي المضغوط (بدون تكرار للنسخة 21) وقابلة للاستخراج!
+      final vaultEntries = await HiddenBackupVaultService.listVaultEntries(baseDirOverride: tempRoot);
+      expect(vaultEntries.length, 20);
+      final day1 = vaultEntries.firstWhere((e) => e.entryName == 'backup_day_1.pharmaos_backup');
+      final extracted = await HiddenBackupVaultService.extractEntryToTempFile(day1.virtualPath);
+      expect(extracted, isNotNull);
+      expect(await extracted!.readAsString(), 'PHARMAOS_SNAPSHOT_PAYLOAD_DAY_1' * 20);
+      await extracted.delete();
     });
   });
 }

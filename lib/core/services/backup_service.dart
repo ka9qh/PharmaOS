@@ -7,6 +7,7 @@ import '../database/app_database.dart';
 import '../di/service_locator.dart';
 import 'app_storage_paths.dart';
 import 'compact_backup_builder.dart';
+import 'hidden_backup_vault_service.dart';
 import 'license_service.dart';
 
 class BackupFileInfo {
@@ -37,9 +38,18 @@ class BackupFileInfo {
 }
 
 class BackupService {
+  /// المجلد الظاهر للعميل (Desktop\PharmaOS_Backups — يحفظ آخر 14 نسخة دوّارة ويحذف الأقدم)
   Future<Directory> _backupsDir() async {
-    // حفظ جميع النسخ الاحتياطية المحلية المضغوطة داخل المسار المخفي العميق في AppData
-    // C:\Users\<user>\AppData\Roaming\com.example\pharmaos\backups (آخر 14 نسخة دوّارة)
+    if (Platform.isWindows) {
+      final profile = Platform.environment['USERPROFILE'] ?? '';
+      if (profile.isNotEmpty) {
+        final desktopDir = Directory(p.join(profile, 'Desktop', 'PharmaOS_Backups'));
+        if (!await desktopDir.exists()) {
+          await desktopDir.create(recursive: true);
+        }
+        return desktopDir;
+      }
+    }
     return AppStoragePaths.getHiddenBackupsDir();
   }
 
@@ -91,39 +101,38 @@ class BackupService {
       );
     }
 
-    // 3. سياسة النسخ الدوّارة: الاحتفاظ بآخر 14 نسخة بتاريخ ووقت (عدم حذف النسخ السابقة!)
+    // 3. سياسة النسخ الظاهرة للعميل: الاحتفاظ بآخر 14 نسخة دوّارة في Desktop\PharmaOS_Backups وحذف الأقدم
     await CompactBackupBuilder.pruneRollingBackupsInDirectory(
       backupsDir,
       keepFile: backupFile,
       maxKeep: CompactBackupBuilder.defaultRollingKeepCount,
     );
 
+    // 4. الأرشفة الدائمة داخل الخزينة المخفية المضغوطة (AppData\...\backups\vault_YYYY_MM.zip — لا تُحذف أبداً!)
+    await HiddenBackupVaultService.archiveBackupToHiddenVault(backupFile);
+
     return backupFile.path;
   }
 
-  /// يسرد كل النسخ الاحتياطية المحلية الموجودة فعلياً على القرص (المخفية في AppData + أي نسخ قديمة على سطح المكتب)، الأحدث أولاً مع تفاصيل السجلات.
+  /// يسرد كل النسخ الاحتياطية المحلية (الـ 14 الظاهرة على سطح المكتب + جميع النسخ التاريخية في الأرشيف المخفي المضغوط).
   Future<List<BackupFileInfo>> listBackups({bool includeMetrics = true}) async {
     final dirsToScan = <({Directory dir, String source})>[];
     final primaryDir = await _backupsDir();
-    dirsToScan.add((dir: primaryDir, source: 'محلي مخفي (AppData)'));
+    dirsToScan.add((dir: primaryDir, source: 'محلي ظاهر (PharmaOS_Backups)'));
 
     try {
-      if (Platform.isWindows) {
-        final profile = Platform.environment['USERPROFILE'] ?? '';
-        if (profile.isNotEmpty) {
-          final legacyDesktopDir = Directory(p.join(profile, 'Desktop', 'PharmaOS_Backups'));
-          if (await legacyDesktopDir.exists()) {
-            dirsToScan.add((dir: legacyDesktopDir, source: 'نسخة سابقة (سطح المكتب)'));
-          }
-        }
+      final hiddenDir = await AppStoragePaths.getHiddenBackupsDir();
+      if (p.normalize(hiddenDir.path).toLowerCase() != p.normalize(primaryDir.path).toLowerCase() &&
+          await hiddenDir.exists()) {
+        dirsToScan.add((dir: hiddenDir, source: 'أرشيف مخفي (AppData)'));
       }
       final supportDir = await getApplicationSupportDirectory();
-      // إضافة نسخ الأمان التلقائية المحفوظة قبل الاستعادة داخل AppData
       dirsToScan.add((dir: supportDir, source: 'نسخة أمان تلقائية'));
     } catch (_) {}
 
     final infos = <BackupFileInfo>[];
     final seenPaths = <String>{};
+    final seenNames = <String>{};
 
     for (final entry in dirsToScan) {
       if (!await entry.dir.exists()) continue;
@@ -132,6 +141,7 @@ class BackupService {
         if (entity is! File) continue;
         final name = p.basename(entity.path);
         final lower = name.toLowerCase();
+        if (lower.startsWith('vault_') && lower.endsWith('.zip')) continue;
         if (isAppDataRoot && !lower.startsWith('pharmaos_safety_before_restore')) {
           continue;
         }
@@ -144,6 +154,7 @@ class BackupService {
         }
         final norm = p.normalize(entity.path).toLowerCase();
         if (!seenPaths.add(norm)) continue;
+        seenNames.add(lower);
 
         final stat = await entity.stat();
         BackupDataMetrics? metrics;
@@ -165,6 +176,23 @@ class BackupService {
         ));
       }
     }
+
+    // إضافة جميع النسخ التاريخية المحفوظة داخل الأرشيفات المخفية المضغوطة (حتى المحذوفة من سطح المكتب!)
+    try {
+      final vaultEntries = await HiddenBackupVaultService.listVaultEntries();
+      for (final ve in vaultEntries) {
+        if (seenNames.contains(ve.entryName.toLowerCase())) continue;
+        seenNames.add(ve.entryName.toLowerCase());
+        infos.add(BackupFileInfo(
+          fileName: ve.entryName,
+          filePath: ve.virtualPath,
+          sizeBytes: ve.uncompressedBytes,
+          createdAt: ve.modifiedAt,
+          sourceLabel: 'أرشيف مخفي مضغوط (دائم 🔒)',
+          branchLabel: 'محفوظ بالأرشيف المخفي',
+        ));
+      }
+    } catch (_) {}
 
     infos.sort((a, b) => b.createdAt.compareTo(a.createdAt));
     return infos;

@@ -15,6 +15,7 @@ import '../../features/ai/presentation/providers/ai_chat_provider.dart';
 import '../../features/ai/presentation/widgets/ai_chat_widget.dart';
 import '../../features/auth/presentation/providers/auth_provider.dart';
 import '../security/role_guard.dart';
+import '../services/connectivity_monitor_service.dart';
 
 class FloatingAiDialog extends ConsumerStatefulWidget {
   final String? initialMessage;
@@ -465,19 +466,52 @@ class _FloatingAiDialogState extends ConsumerState<FloatingAiDialog> {
                               ),
                             ],
                           ),
-                          const SizedBox(height: 2),
-                          const Row(
-                            children: [
-                              Icon(Icons.circle, size: 7, color: Color(0xFF10B981)),
-                              SizedBox(width: 4),
-                              Expanded(
-                                child: Text(
-                                  'تحليل صور الفواتير والكشوفات (حتى بخط اليد)، التعديل بالدردشة، والتنفيذ بعد موافقة المدير فقط',
-                                  overflow: TextOverflow.ellipsis,
-                                  style: TextStyle(color: Color(0xFF94A3B8), fontSize: 11),
+                          const SizedBox(height: 3),
+                          ValueListenableBuilder<bool>(
+                            valueListenable: ConnectivityMonitorService.isOnlineNotifier,
+                            builder: (_, isOnline, __) => Row(
+                              children: [
+                                Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                                  decoration: BoxDecoration(
+                                    color: isOnline
+                                        ? const Color(0xFF10B981).withValues(alpha: 0.2)
+                                        : const Color(0xFFF59E0B).withValues(alpha: 0.22),
+                                    borderRadius: BorderRadius.circular(8),
+                                    border: Border.all(
+                                      color: isOnline ? const Color(0xFF34D399) : const Color(0xFFFBBF24),
+                                    ),
+                                  ),
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Icon(
+                                        Icons.circle,
+                                        size: 7,
+                                        color: isOnline ? const Color(0xFF34D399) : const Color(0xFFFBBF24),
+                                      ),
+                                      const SizedBox(width: 4),
+                                      Text(
+                                        isOnline ? 'متصل بجيمناي مباشر (Gemini Live)' : 'وضع الأوفلاين (المساعد المحلي)',
+                                        style: TextStyle(
+                                          color: isOnline ? const Color(0xFF6EE7B7) : const Color(0xFFFDE68A),
+                                          fontSize: 10.5,
+                                          fontWeight: FontWeight.bold,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
                                 ),
-                              ),
-                            ],
+                                const SizedBox(width: 8),
+                                const Expanded(
+                                  child: Text(
+                                    'تحليل الفواتير والكشوفات (حتى بخط اليد) والاستشارات والتنفيذ بعد موافقة المدير',
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(color: Color(0xFF94A3B8), fontSize: 10.5),
+                                  ),
+                                ),
+                              ],
+                            ),
                           ),
                         ],
                       ),

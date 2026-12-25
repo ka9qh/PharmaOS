@@ -1103,171 +1103,201 @@ class _PosScreenState extends ConsumerState<PosScreen> {
         child: Scaffold(
         backgroundColor: const Color(0xFFF1F5F9),
         appBar: AppBar(
-          leading: IconButton(
-            tooltip: 'لوحة التحكم وبقية الشاشات',
-            icon: const Icon(Icons.dashboard_outlined),
-            onPressed: () {
-              if (Navigator.canPop(context)) {
-                Navigator.pop(context);
-              } else {
-                context.go('/dashboard');
-              }
-            },
+          automaticallyImplyLeading: false,
+          leadingWidth: 56,
+          titleSpacing: 6,
+          leading: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
+            child: Tooltip(
+              message: 'لوحة التحكم وبقية الأقسام',
+              child: Material(
+                color: const Color(0xFF6366F1).withValues(alpha: 0.12),
+                borderRadius: BorderRadius.circular(10),
+                child: InkWell(
+                  borderRadius: BorderRadius.circular(10),
+                  onTap: () {
+                    if (Navigator.canPop(context)) {
+                      Navigator.pop(context);
+                    } else {
+                      context.go('/dashboard');
+                    }
+                  },
+                  child: const Center(
+                    child: Icon(Icons.dashboard_rounded, color: Color(0xFF4F46E5), size: 22),
+                  ),
+                ),
+              ),
+            ),
           ),
           title: Row(
             children: [
+              // عنوان نقطة البيع على اليمين بمساحة مريحة ومستقلة تماماً عن الأزرار
               Container(
-                padding: const EdgeInsets.all(6),
+                padding: const EdgeInsets.all(5),
                 decoration: BoxDecoration(
-                  color: const Color(0xFF6366F1).withValues(alpha: 0.15),
+                  color: const Color(0xFF6366F1).withValues(alpha: 0.14),
                   borderRadius: BorderRadius.circular(8),
                 ),
-                child: const Icon(Icons.point_of_sale_rounded, color: Color(0xFF6366F1), size: 22),
+                child: const Icon(Icons.point_of_sale_rounded, color: Color(0xFF6366F1), size: 20),
               ),
-              const SizedBox(width: 10),
-              const Text('نقطة البيع (POS)', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 18)),
-            ],
-          ),
-          actions: [
-            const InternetStatusBadge(compact: true),
-            const SectionHelpButton(sectionKey: SectionHelpKey.pos),
-            // شارات الإحصائيات المباشرة
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-              decoration: BoxDecoration(
-                color: Colors.green.shade50,
-                borderRadius: BorderRadius.circular(16),
-                border: Border.all(color: Colors.green.shade200),
+              const SizedBox(width: 8),
+              const Text(
+                'نقطة البيع',
+                style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
               ),
-              child: Text(
-                'مبيعات اليوم: ${state.todaySalesTotal.toStringAsFixed(0)} ر.ي',
-                style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.green, fontSize: 12),
-              ),
-            ),
-            const SizedBox(width: 6),
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-              decoration: BoxDecoration(
-                color: Colors.orange.shade50,
-                borderRadius: BorderRadius.circular(16),
-                border: Border.all(color: Colors.orange.shade200),
-              ),
-              child: Text(
-                'مرتجعات اليوم: ${state.todayReturnsTotal.toStringAsFixed(0)} ر.ي',
-                style: TextStyle(fontWeight: FontWeight.bold, color: Colors.orange.shade900, fontSize: 12),
-              ),
-            ),
-            const SizedBox(width: 6),
-            InkWell(
-              borderRadius: BorderRadius.circular(16),
-              onTap: () async {
-                await CashDrawerBreakdownDialog.show(
-                  context,
-                  onRefresh: () => ref.read(posNotifierProvider.notifier).refreshStats(),
-                );
-                if (mounted) {
-                  ref.read(posNotifierProvider.notifier).refreshStats();
-                }
-              },
-              child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-                decoration: BoxDecoration(
-                  color: Colors.blue.shade50,
-                  borderRadius: BorderRadius.circular(16),
-                  border: Border.all(color: Colors.blue.shade300),
-                ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    const Icon(Icons.point_of_sale, size: 14, color: Color(0xFF0284C7)),
-                    const SizedBox(width: 4),
-                    Text(
-                      'درج الصيدلية: ${state.cashInDrawerTotal.toStringAsFixed(0)} ر.ي 🔍',
-                      style: TextStyle(fontWeight: FontWeight.bold, color: Colors.blue.shade900, fontSize: 12),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-            const SizedBox(width: 6),
-            // شارة الوردية / اليومية النشطة
-            FilledButton.tonalIcon(
-              style: FilledButton.styleFrom(
-                backgroundColor: _activeShift != null ? const Color(0xFF10B981).withValues(alpha: 0.15) : Colors.amber.shade100,
-                foregroundColor: _activeShift != null ? const Color(0xFF047857) : Colors.amber.shade900,
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-              ),
-              icon: Icon(_activeShift != null ? Icons.verified_user : Icons.warning_amber_rounded, size: 16),
-              label: Text(
-                _activeShift != null
-                    ? 'الوردية #${_activeShift!.id} (${_activeShift!.cashierName})'
-                    : 'بدء وردية جديدة',
-                style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12),
-              ),
-              onPressed: () => _checkAndPromptShift(forceDialog: true),
-            ),
-            const SizedBox(width: 6),
-            // زر إغلاق اليومية المباشر
-            FilledButton.tonalIcon(
-              style: FilledButton.styleFrom(
-                backgroundColor: const Color(0xFF8B5CF6).withValues(alpha: 0.15),
-                foregroundColor: const Color(0xFF6D28D9),
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-              ),
-              icon: const Icon(Icons.assessment_outlined, size: 16),
-              label: const Text('إغلاق اليومية', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12)),
-              onPressed: () async {
-                await PreExitShiftClosingDialog.show(
-                  context,
-                  isAppExitMode: false,
-                  onProceedToBackupAndExit: () {
-                    if (mounted) {
-                      _checkAndPromptShift(forceDialog: true);
-                    }
-                  },
-                );
-                if (mounted) {
-                  final currentShift = await ShiftManagerService.getOrAutoResumeTodayShift() ??
-                      await ShiftManagerService.getActiveShift();
-                  setState(() => _activeShift = currentShift);
-                  ref.read(posNotifierProvider.notifier).refreshStats();
-                }
-              },
-            ),
-            const SizedBox(width: 8),
-            // الساعة والوقت المباشر الدقيق بالثواني
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-              decoration: BoxDecoration(
-                color: const Color(0xFF0F172A),
-                borderRadius: BorderRadius.circular(10),
-                border: Border.all(color: const Color(0xFF334155)),
-              ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  const Icon(Icons.access_time_filled, color: Color(0xFF38BDF8), size: 14),
-                  const SizedBox(width: 6),
-                  Text(
-                    '${OfficialDateTimeService.formatDateArabicWithDay(_currentClock)} | ${OfficialDateTimeService.formatLiveTime(_currentClock)}',
-                    style: const TextStyle(
-                      color: Colors.white,
-                      fontFamily: 'monospace',
-                      fontSize: 11,
-                      fontWeight: FontWeight.bold,
+              const SizedBox(width: 14),
+              // جميع الأزرار والشارات مرتبة من اليسار وقابلة للتمرير السلس في الشاشات الصغيرة دون تغطية أي زر
+              Expanded(
+                child: Align(
+                  alignment: Alignment.centerLeft,
+                  child: SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const InternetStatusBadge(compact: true),
+                        const SizedBox(width: 4),
+                        const SectionHelpButton(sectionKey: SectionHelpKey.pos),
+                        const SizedBox(width: 4),
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+                          decoration: BoxDecoration(
+                            color: Colors.green.shade50,
+                            borderRadius: BorderRadius.circular(14),
+                            border: Border.all(color: Colors.green.shade200),
+                          ),
+                          child: Text(
+                            'المبيعات: ${state.todaySalesTotal.toStringAsFixed(0)} ر.ي',
+                            style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.green, fontSize: 11.5),
+                          ),
+                        ),
+                        const SizedBox(width: 5),
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+                          decoration: BoxDecoration(
+                            color: Colors.orange.shade50,
+                            borderRadius: BorderRadius.circular(14),
+                            border: Border.all(color: Colors.orange.shade200),
+                          ),
+                          child: Text(
+                            'المرتجع: ${state.todayReturnsTotal.toStringAsFixed(0)} ر.ي',
+                            style: TextStyle(fontWeight: FontWeight.bold, color: Colors.orange.shade900, fontSize: 11.5),
+                          ),
+                        ),
+                        const SizedBox(width: 5),
+                        InkWell(
+                          borderRadius: BorderRadius.circular(14),
+                          onTap: () async {
+                            await CashDrawerBreakdownDialog.show(
+                              context,
+                              onRefresh: () => ref.read(posNotifierProvider.notifier).refreshStats(),
+                            );
+                            if (mounted) {
+                              ref.read(posNotifierProvider.notifier).refreshStats();
+                            }
+                          },
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+                            decoration: BoxDecoration(
+                              color: Colors.blue.shade50,
+                              borderRadius: BorderRadius.circular(14),
+                              border: Border.all(color: Colors.blue.shade300),
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                const Icon(Icons.point_of_sale, size: 13, color: Color(0xFF0284C7)),
+                                const SizedBox(width: 4),
+                                Text(
+                                  'الدرج: ${state.cashInDrawerTotal.toStringAsFixed(0)} ر.ي 🔍',
+                                  style: TextStyle(fontWeight: FontWeight.bold, color: Colors.blue.shade900, fontSize: 11.5),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 5),
+                        FilledButton.tonalIcon(
+                          style: FilledButton.styleFrom(
+                            backgroundColor: _activeShift != null ? const Color(0xFF10B981).withValues(alpha: 0.15) : Colors.amber.shade100,
+                            foregroundColor: _activeShift != null ? const Color(0xFF047857) : Colors.amber.shade900,
+                            padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+                            visualDensity: VisualDensity.compact,
+                          ),
+                          icon: Icon(_activeShift != null ? Icons.verified_user : Icons.warning_amber_rounded, size: 14),
+                          label: Text(
+                            _activeShift != null
+                                ? 'وردية #${_activeShift!.shiftNumber} (${_activeShift!.cashierName})'
+                                : 'بدء وردية',
+                            style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 11.5),
+                          ),
+                          onPressed: () => _checkAndPromptShift(forceDialog: true),
+                        ),
+                        const SizedBox(width: 5),
+                        FilledButton.tonalIcon(
+                          style: FilledButton.styleFrom(
+                            backgroundColor: const Color(0xFF8B5CF6).withValues(alpha: 0.15),
+                            foregroundColor: const Color(0xFF6D28D9),
+                            padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+                            visualDensity: VisualDensity.compact,
+                          ),
+                          icon: const Icon(Icons.assessment_outlined, size: 14),
+                          label: const Text('إغلاق اليومية', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 11.5)),
+                          onPressed: () async {
+                            await PreExitShiftClosingDialog.show(
+                              context,
+                              isAppExitMode: false,
+                              onProceedToBackupAndExit: () {
+                                if (mounted) {
+                                  _checkAndPromptShift(forceDialog: true);
+                                }
+                              },
+                            );
+                            if (mounted) {
+                              final currentShift = await ShiftManagerService.getOrAutoResumeTodayShift() ??
+                                  await ShiftManagerService.getActiveShift();
+                              setState(() => _activeShift = currentShift);
+                              ref.read(posNotifierProvider.notifier).refreshStats();
+                            }
+                          },
+                        ),
+                        const SizedBox(width: 6),
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFF0F172A),
+                            borderRadius: BorderRadius.circular(10),
+                            border: Border.all(color: const Color(0xFF334155)),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              const Icon(Icons.access_time_filled, color: Color(0xFF38BDF8), size: 13),
+                              const SizedBox(width: 5),
+                              Text(
+                                '${OfficialDateTimeService.formatDateArabicWithDay(_currentClock)} | ${OfficialDateTimeService.formatLiveTime(_currentClock)}',
+                                style: const TextStyle(
+                                  color: Colors.white,
+                                  fontFamily: 'monospace',
+                                  fontSize: 10.5,
+                                  fontWeight: FontWeight.bold,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        IconButton(
+                          icon: const Icon(Icons.refresh, size: 19),
+                          tooltip: 'تحديث بيانات الدرج والمبيعات',
+                          onPressed: () => ref.read(posNotifierProvider.notifier).refreshStats(),
+                        ),
+                      ],
                     ),
                   ),
-                ],
+                ),
               ),
-            ),
-            const SizedBox(width: 6),
-            IconButton(
-              icon: const Icon(Icons.refresh, size: 20),
-              tooltip: 'تحديث بيانات الدرج والمبيعات',
-              onPressed: () => ref.read(posNotifierProvider.notifier).refreshStats(),
-            ),
-            const SizedBox(width: 10),
-          ],
+            ],
+          ),
         ),
         body: LayoutBuilder(
           builder: (context, constraints) {

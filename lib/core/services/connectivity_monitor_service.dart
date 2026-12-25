@@ -123,7 +123,7 @@ class ConnectivityMonitorService {
     syncBannerNotifier.value = BackupSyncBannerState(
       kind: BackupSyncBannerKind.uploading,
       title: 'جاري إكمال رفع آخر نسخة احتياطية للأمان...',
-      subtitle: 'يتم رفع أحدث نسخة فقط ($fileName) إلى السحابة وبوت تليجرام.',
+      subtitle: 'يتم رفع أحدث نسخة فقط ($fileName) إلى سوبا بيس (Supabase) للأمان.',
       timestamp: DateTime.now(),
     );
   }
@@ -135,20 +135,17 @@ class ConnectivityMonitorService {
   }) {
     _bannerDismissTimer?.cancel();
     isSyncingBackupNotifier.value = false;
-    final targets = <String>[
-      if (supabaseOk) 'سوبا بيس (آخر 3 أيام)',
-      if (telegramOk) 'بوت تليجرام',
-    ].join(' و');
+    final targetLabel = supabaseOk ? 'سوبا بيس (Supabase — آخر 3 أيام)' : 'الخزينة السحابية المشفرة';
     syncBannerNotifier.value = BackupSyncBannerState(
       kind: BackupSyncBannerKind.success,
-      title: 'تم رفع آخر نسخة احتياطية بنجاح للأمان ✅',
-      subtitle: 'تم تأمين النسخة ($fileName) على $targets.',
+      title: 'تم رفع آخر نسخة احتياطية إلى سوبا بيس للأمان ✅',
+      subtitle: 'تم تأمين النسخة ($fileName) على $targetLabel بنجاح.',
       timestamp: DateTime.now(),
     );
     try {
       OwnerFloatingNotification.show(
         title: 'تم رفع آخر نسخة احتياطية للأمان ✅',
-        message: 'تم تأمين النسخة ($fileName) على $targets بنجاح.',
+        message: 'تم تأمين النسخة ($fileName) على $targetLabel بنجاح.',
         icon: Icons.cloud_done_rounded,
         color: const Color(0xFF059669),
       );
@@ -168,21 +165,17 @@ class ConnectivityMonitorService {
   }) {
     _bannerDismissTimer?.cancel();
     isSyncingBackupNotifier.value = false;
-    final missing = <String>[
-      if (pendingSupabase) 'السحابة (Supabase)',
-      if (pendingTelegram) 'بوت تليجرام',
-    ].join(' و');
     syncBannerNotifier.value = BackupSyncBannerState(
       kind: BackupSyncBannerKind.needsInternet,
       title: 'اتصل بالإنترنت لإكمال رفع آخر نسخة احتياطية ⚠️',
       subtitle:
-          'تم حفظ النسخة محلياً بأمان ($fileName)، وتبقّى إكمال الرفع إلى $missing — سيستكمل النظام تلقائياً فور عودة الإنترنت من حيث توقف.',
+          'تم حفظ النسخة محلياً بأمان ($fileName)، وتبقّى إكمال الرفع إلى سوبا بيس (Supabase) — سيستكمل النظام تلقائياً فور عودة الإنترنت من حيث توقف.',
       timestamp: DateTime.now(),
     );
     try {
       OwnerFloatingNotification.show(
         title: 'اتصل بالإنترنت لإكمال رفع النسخة ⚠️',
-        message: 'تم حفظ النسخة محلياً بأمان — اتصل بالنت لاستكمال الرفع إلى $missing من حيث توقف.',
+        message: 'تم حفظ النسخة محلياً بأمان — اتصل بالنت لاستكمال الرفع إلى سوبا بيس من حيث توقف.',
         icon: Icons.wifi_off_rounded,
         color: const Color(0xFFD97706),
       );

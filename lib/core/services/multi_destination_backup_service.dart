@@ -24,6 +24,7 @@ import 'backup_offline_queue_service.dart';
 import 'license_service.dart';
 import 'compact_backup_builder.dart';
 import 'google_drive_service.dart';
+import 'hidden_backup_vault_service.dart';
 import 'supabase_cloud_backup_service.dart';
 
 class MultiBackupProgress {
@@ -235,8 +236,14 @@ class MultiDestinationBackupService {
         return err;
       }
 
-      // 2. إنشاء وتصدير النسخة المحلية المضغوطة داخل المسار المخفي العميق (آخر 14 يوماً دوّاراً + integrity_check + حارس منع الفارغة)
-      final hiddenBackupsDir = await AppStoragePaths.getHiddenBackupsDir();
+      // 2. إنشاء النسخة في المجلد الظاهر للعميل (Desktop\PharmaOS_Backups — آخر 14 نسخة دوّارة)
+      //    + أرشفتها دائماً في الملف المضغوط المخفي (AppData\...\backups\vault_YYYY_MM.zip — لا يُحذف أبداً!)
+      final visibleBackupsDir = Directory(Platform.isWindows
+          ? p.join(Platform.environment['USERPROFILE'] ?? '', 'Desktop', 'PharmaOS_Backups')
+          : (await AppStoragePaths.getHiddenBackupsDir()).path);
+      if (!await visibleBackupsDir.exists()) {
+        await visibleBackupsDir.create(recursive: true);
+      }
 
       final tenantCfg = await LicenseService.getTenantConfig();
       final pIdTag = tenantCfg.pharmacyId.trim().isNotEmpty && tenantCfg.pharmacyId.trim() != '0'
@@ -246,7 +253,7 @@ class MultiDestinationBackupService {
       final timeOnlyStr = '${now.hour.toString().padLeft(2, '0')}-${now.minute.toString().padLeft(2, '0')}-${now.second.toString().padLeft(2, '0')}';
       final backupFileName = 'نسخة_أمان_$safePharmacyName${pIdTag}_${dateOnlyStr}_$timeOnlyStr.pharmaos_backup';
 
-      final localBackupFile = File(p.join(hiddenBackupsDir.path, backupFileName));
+      final localBackupFile = File(p.join(visibleBackupsDir.path, backupFileName));
       // بناء نسخة احتياطية شاملة بعد دمج -wal و VACUUM INTO و PRAGMA integrity_check وحفظ user_version الحقيقي
       final compactStats = await CompactBackupBuilder.buildCompactBackup(
         sourceDbFile: sourceDb,
@@ -269,7 +276,7 @@ class MultiDestinationBackupService {
       // حارس الأمان الإلزامي: منع حفظ أو رفع نسخة فارغة فوق نسخة سابقة تحتوي بيانات حقيقية
       final emptyBlocked = await CompactBackupBuilder.shouldBlockEmptyOverwrite(
         candidateMetrics: metrics,
-        targetDir: hiddenBackupsDir,
+        targetDir: visibleBackupsDir,
         excludeFile: localBackupFile,
       );
       if (emptyBlocked) {
@@ -287,12 +294,15 @@ class MultiDestinationBackupService {
         return blockedProg;
       }
 
-      // الاحتفاظ بآخر 14 نسخة دوّارة فقط وحذف الأقدم تلقائياً داخل المسار المخفي
+      // 2.1 الاحتفاظ بآخر 14 نسخة دوّارة فقط في المجلد الظاهر للعميل (PharmaOS_Backups) وحذف الأقدم
       await CompactBackupBuilder.pruneRollingBackupsInDirectory(
-        hiddenBackupsDir,
+        visibleBackupsDir,
         keepFile: localBackupFile,
         maxKeep: CompactBackupBuilder.defaultRollingKeepCount,
       );
+
+      // 2.2 أرشفة دائمة ومضغوطة في الخزينة المخفية (AppData\...\backups\vault_YYYY_MM.zip) — لا تُحذف أبداً!
+      await HiddenBackupVaultService.archiveBackupToHiddenVault(localBackupFile);
 
       final sizeText = compactStats.compressedBytes >= 1024 * 1024
           ? '${compactStats.compressedMb.toStringAsFixed(2)} ميجابايت'
@@ -369,7 +379,7 @@ class MultiDestinationBackupService {
             internetAvailable: true,
             localPath: localBackupFile.path,
             metrics: metrics,
-            message: 'جاري رفع النسخة إلى سوبا بيس (آخر 3 أيام) وبوت تليجرام للأمان...',
+            message: 'جاري رفع النسخة الاحتياطية إلى سوبا بيس (Supabase) والخزينة السحابية...',
           ));
 
           final cloudFutures = <Future<void>>[];
@@ -492,10 +502,10 @@ class MultiDestinationBackupService {
         localPath: localBackupFile.path,
         metrics: metrics,
         message: isCloudOk
-            ? 'تم تأمين النسخة ورفعها لبوت تليجرام وسوبا بيس بنجاح 100% ✓\n$statsSummary'
-            : (vaultSent
-                ? 'تم تسليم النسخة لبوت تليجرام ✓ وسيُستكمل الرفع السحابي تلقائياً\n$statsSummary'
-                : 'تم حفظ النسخة محلياً في المسار المخفي — اتصل بالإنترنت لإكمال الرفع لبوت تليجرام ✓\n$statsSummary'),
+            ? 'تم تأمين النسخة ورفعها إلى سوبا بيس (Supabase) بنجاح 100% ✓\n$statsSummary'
+            : (supabaseSent || vaultSent
+                ? 'تم الرفع السحابي المبدئي ✓ وسيُستكمل التوثيق السحابي تلقائياً\n$statsSummary'
+                : 'تم حفظ النسخة محلياً (PharmaOS_Backups + الأرشيف المخفي) — اتصل بالإنترنت لإكمال الرفع إلى سوبا بيس ✓\n$statsSummary'),
       );
       onProgress?.call(finalProgress);
 

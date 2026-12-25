@@ -283,7 +283,7 @@ class _DailyClosingScreenState extends State<DailyClosingScreen> with SingleTick
     final backupRes = await MultiDestinationBackupService.performFullBackup(
       triggerReason: 'إغلاق اليومية الشامل من شاشة الإغلاق',
     );
-    if (onlineNow && !backupRes.telegramDone) {
+    if (onlineNow && !(backupRes.supabaseDone && backupRes.telegramDone)) {
       if (mounted) {
         setState(() => _isPerformingClosing = false);
         showDialog(
@@ -297,12 +297,12 @@ class _DailyClosingScreenState extends State<DailyClosingScreen> with SingleTick
                 children: [
                   Icon(Icons.warning_amber_rounded, color: Color(0xFFDC2626), size: 28),
                   SizedBox(width: 8),
-                  Expanded(child: Text('لم يصل تأكيد استلام النسخة في بوت تليجرام')),
+                  Expanded(child: Text('لم يصل تأكيد استلام النسخة في سوبا بيس')),
                 ],
               ),
               content: const Text(
-                'الإنترنت متصل حالياً ولكن لم يصل تأكيد وصول النسخة الاحتياطية إلى بوت تليجرام بعد.\n'
-                'لضمان أمان بيانات الصيدلية، لا يُعتمد إغلاق اليومية قبل تأكيد وصول النسخة للبوت. يرجى الضغط على «إعادة المحاولة الآن».',
+                'الإنترنت متصل حالياً ولكن لم يكتمل تأكيد رفع النسخة الاحتياطية إلى سوبا بيس (Supabase) بعد.\n'
+                'لضمان أمان بيانات الصيدلية، لا يُعتمد إغلاق اليومية قبل تأكيد وصول النسخة للسحابة. يرجى الضغط على «إعادة المحاولة الآن».',
               ),
               actions: [
                 TextButton(
@@ -312,7 +312,7 @@ class _DailyClosingScreenState extends State<DailyClosingScreen> with SingleTick
                 FilledButton.icon(
                   style: FilledButton.styleFrom(backgroundColor: const Color(0xFF059669)),
                   icon: const Icon(Icons.refresh_rounded, size: 18),
-                  label: const Text('إعادة المحاولة وإرسال للبوت الآن'),
+                  label: const Text('إعادة المحاولة والرفع إلى سوبا بيس الآن'),
                   onPressed: () {
                     Navigator.pop(ctx);
                     _performDailyClosing();
@@ -355,13 +355,15 @@ class _DailyClosingScreenState extends State<DailyClosingScreen> with SingleTick
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    backupRes.telegramDone
-                        ? '✅ تم تأكيد وصول النسخة الاحتياطية لبوت تليجرام وسوبا بيس (3 أيام) والمسار المخفي (14 يوماً).'
-                        : '⚠️ تم حفظ النسخة محلياً في المسار المخفي (أوفلاين) وسيتم رفعها تلقائياً لبوت تليجرام وسوبا بيس فور عودة الإنترنت.',
+                    (backupRes.supabaseDone && backupRes.telegramDone)
+                        ? '✅ تم تأكيد رفع النسخة الاحتياطية إلى سوبا بيس (Supabase — آخر 3 أيام) وحفظها محلياً في PharmaOS_Backups (14 يوماً) والأرشيف المخفي الدائم.'
+                        : '⚠️ تم حفظ النسخة محلياً في PharmaOS_Backups والأرشيف المخفي (أوفلاين) وسيتم رفعها تلقائياً إلى سوبا بيس فور عودة الإنترنت.',
                     style: TextStyle(
                       fontSize: 12.5,
                       fontWeight: FontWeight.bold,
-                      color: backupRes.telegramDone ? const Color(0xFF065F46) : const Color(0xFFB45309),
+                      color: (backupRes.supabaseDone && backupRes.telegramDone)
+                          ? const Color(0xFF065F46)
+                          : const Color(0xFFB45309),
                     ),
                   ),
                   const SizedBox(height: 8),

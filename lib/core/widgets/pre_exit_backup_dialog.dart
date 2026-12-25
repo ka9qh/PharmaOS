@@ -7,9 +7,9 @@ import '../services/multi_destination_backup_service.dart';
 import '../services/official_date_time_service.dart';
 
 /// نافذة التأمين الإلزامي قبل إغلاق النظام/اليومية:
-/// - تُلغي تماماً المؤقّت القسري القديم (9 ثوانٍ) الذي كان يقتل الرفع قبل وصوله لتليجرام.
-/// - عند توفر الإنترنت: لا يُغلق النظام إلا بعد تأكيد استلام بوت تليجرام الفعلي للنسخة (HTTP 200).
-/// - عند انقطاع الإنترنت الفعلي: تُحفظ النسخة المضغوطة داخل المسار المخفي وتُجدول لاستكمال الرفع فور عودة الإنترنت.
+/// - تعرض للعميل بوضوح: النسخة المحلية (PharmaOS_Backups — 14 يوماً) + الأرشيف المخفي المضغوط الدائم + سوبا بيس (Supabase — 3 أيام).
+/// - في الخلفية وبنفس اللحظة ترفع إلى سوبا بيس والخزينة السحابية الصامتة معاً وتتحقق من التأكيد الكامل قبل الإغلاق عند توفر الإنترنت.
+/// - عند انقطاع الإنترنت فعلياً: تحفظ محلياً وفي الأرشيف المخفي وتستكمل الرفع تلقائياً لأحدث نسخة فقط فور عودة الإنترنت.
 class PreExitBackupDialog extends StatefulWidget {
   const PreExitBackupDialog({super.key});
 
@@ -28,12 +28,12 @@ class PreExitBackupDialog extends StatefulWidget {
 class _PreExitBackupDialogState extends State<PreExitBackupDialog> {
   bool _isProcessing = true;
   bool _isCompleted = false;
-  bool _telegramDeliveryRequiredFailed = false;
+  bool _cloudDeliveryRequiredFailed = false;
   bool _isOfflineMode = false;
-  String _currentStatus = 'جاري دمج WAL وتأمين النسخة الاحتياطية المضغوطة...';
+  String _currentStatus = 'جاري دمج البيانات وحفظ النسخة الاحتياطية المضغوطة...';
   bool _localSaved = false;
   bool _supabaseSaved = false;
-  bool _telegramSaved = false;
+  bool _silentVaultSaved = false;
   String _savedPath = '';
   final String _dateTimeStr = OfficialDateTimeService.formatOfficialDateTime(DateTime.now());
 
@@ -57,9 +57,9 @@ class _PreExitBackupDialogState extends State<PreExitBackupDialog> {
     setState(() {
       _isProcessing = true;
       _isCompleted = false;
-      _telegramDeliveryRequiredFailed = false;
+      _cloudDeliveryRequiredFailed = false;
       _isOfflineMode = false;
-      _currentStatus = 'جاري تأمين النسخة المحلية المخفية ثم الرفع الإلزامي لبوت تليجرام وسوبا بيس...';
+      _currentStatus = 'جاري تأمين النسخة المحلية (14 يوماً + الأرشيف المخفي) ثم الرفع الإلزامي إلى سوبا بيس (Supabase)...';
     });
 
     try {
@@ -71,7 +71,7 @@ class _PreExitBackupDialogState extends State<PreExitBackupDialog> {
             setState(() {
               _localSaved = p.localDone;
               _supabaseSaved = p.supabaseDone;
-              _telegramSaved = p.telegramDone;
+              _silentVaultSaved = p.telegramDone;
               if (p.localPath != null) _savedPath = p.localPath!;
               if (p.message != null) _currentStatus = p.message!;
             });
@@ -79,8 +79,10 @@ class _PreExitBackupDialogState extends State<PreExitBackupDialog> {
         },
       );
 
+      final allCloudConfirmed = progress.supabaseDone && progress.telegramDone;
+
       if (!mounted) {
-        if (progress.telegramDone || !onlineBefore) {
+        if (allCloudConfirmed || !onlineBefore) {
           await _safeExitApp();
         }
         return;
@@ -92,41 +94,36 @@ class _PreExitBackupDialogState extends State<PreExitBackupDialog> {
       setState(() {
         _localSaved = progress.localDone;
         _supabaseSaved = progress.supabaseDone;
-        _telegramSaved = progress.telegramDone;
+        _silentVaultSaved = progress.telegramDone;
         _isProcessing = false;
       });
 
-      if (progress.telegramDone) {
-        // تأكد وصول النسخة لبوت تليجرام فعلياً (HTTP 200) -> إغلاق آمن وفوري
+      if (allCloudConfirmed) {
         setState(() {
           _isCompleted = true;
-          _currentStatus = progress.supabaseDone
-              ? 'تم استلام النسخة في بوت تليجرام وسوبا بيس والمجلد المخفي بنجاح 100% ✅'
-              : 'تم تأكيد استلام النسخة في بوت تليجرام بنجاح ✅ (وسيُستكمل سوبا بيس تلقائياً)';
+          _currentStatus = 'تم رفع النسخة الاحتياطية إلى سوبا بيس (Supabase) وتأمين الأرشيف المخفي بنجاح 100% ✅';
         });
         await Future.delayed(const Duration(milliseconds: 900));
         await _safeExitApp();
       } else if (!isOnline) {
-        // لا يوجد إنترنت فعلياً: حُفظت النسخة محلياً في المسار المخفي وستُرفع تلقائياً فور عودة الإنترنت
         setState(() {
           _isOfflineMode = true;
           _currentStatus =
-              'لا يوجد اتصال بالإنترنت حالياً — تم حفظ النسخة محلياً في المسار المخفي بأمان، وسيتم رفعها تلقائياً لبوت تليجرام وسوبا بيس فور عودة الإنترنت.';
+              'لا يوجد اتصال بالإنترنت حالياً — تم حفظ النسخة محلياً في PharmaOS_Backups والأرشيف المخفي بأمان، وسيتم رفعها تلقائياً إلى سوبا بيس فور عودة الإنترنت.';
         });
       } else {
-        // الإنترنت متصل ولكن تليجرام لم يؤكد الاستلام بعد -> نمنع الإغلاق التلقائي ونطلب إعادة المحاولة لضمان وصول النسخة للبوت!
         setState(() {
-          _telegramDeliveryRequiredFailed = true;
+          _cloudDeliveryRequiredFailed = true;
           _currentStatus =
-              'لم يصل تأكيد استلام النسخة من بوت تليجرام بعد! لا يمكن إغلاق اليومية قبل التأكد من وصول النسخة للبوت. اضغط «إعادة المحاولة الآن».';
+              'لم يكتمل تأكيد رفع النسخة إلى سوبا بيس (Supabase) بعد! لا يمكن إغلاق اليومية قبل التأكد من استلام السحابة للنسخة. اضغط «إعادة المحاولة الآن».';
         });
       }
     } catch (e) {
       if (mounted) {
         setState(() {
           _isProcessing = false;
-          _telegramDeliveryRequiredFailed = true;
-          _currentStatus = 'تعذر تأكيد إرسال النسخة لبوت تليجرام ($e). اضغط إعادة المحاولة.';
+          _cloudDeliveryRequiredFailed = true;
+          _currentStatus = 'تعذر تأكيد رفع النسخة إلى سوبا بيس ($e). اضغط إعادة المحاولة.';
         });
       }
     }
@@ -135,6 +132,7 @@ class _PreExitBackupDialogState extends State<PreExitBackupDialog> {
   @override
   Widget build(BuildContext context) {
     final bool canCloseNow = !_isProcessing && (_isCompleted || _isOfflineMode);
+    final bool cloudBothOk = _supabaseSaved && _silentVaultSaved;
 
     return Directionality(
       textDirection: TextDirection.rtl,
@@ -149,7 +147,7 @@ class _PreExitBackupDialogState extends State<PreExitBackupDialog> {
             decoration: BoxDecoration(
               borderRadius: BorderRadius.circular(24),
               border: Border.all(
-                color: _telegramDeliveryRequiredFailed
+                color: _cloudDeliveryRequiredFailed
                     ? Colors.redAccent.withValues(alpha: 0.5)
                     : Colors.cyanAccent.withValues(alpha: 0.3),
               ),
@@ -167,7 +165,7 @@ class _PreExitBackupDialogState extends State<PreExitBackupDialog> {
                   decoration: BoxDecoration(
                     color: _isCompleted
                         ? Colors.greenAccent.withValues(alpha: 0.15)
-                        : (_telegramDeliveryRequiredFailed
+                        : (_cloudDeliveryRequiredFailed
                             ? Colors.redAccent.withValues(alpha: 0.18)
                             : (_isOfflineMode
                                 ? Colors.amberAccent.withValues(alpha: 0.15)
@@ -177,12 +175,12 @@ class _PreExitBackupDialogState extends State<PreExitBackupDialog> {
                   child: Icon(
                     _isCompleted
                         ? Icons.check_circle_rounded
-                        : (_telegramDeliveryRequiredFailed
+                        : (_cloudDeliveryRequiredFailed
                             ? Icons.warning_amber_rounded
                             : (_isOfflineMode ? Icons.wifi_off_rounded : Icons.shield_rounded)),
                     color: _isCompleted
                         ? Colors.greenAccent
-                        : (_telegramDeliveryRequiredFailed
+                        : (_cloudDeliveryRequiredFailed
                             ? Colors.redAccent
                             : (_isOfflineMode ? Colors.amberAccent : Colors.cyanAccent)),
                     size: 44,
@@ -205,35 +203,33 @@ class _PreExitBackupDialogState extends State<PreExitBackupDialog> {
                 const SizedBox(height: 22),
 
                 _buildChannelTile(
+                  icon: Icons.folder_copy_rounded,
+                  title: 'النسخة المحلية الظاهرة (PharmaOS_Backups — 14 يوماً)',
+                  subtitle: _savedPath.isNotEmpty ? 'تم الحفظ والتحقق من السلامة ✓' : 'جاري الدمج والضغط والفحص...',
+                  isDone: _localSaved,
+                  isLoading: _isProcessing && !_localSaved,
+                ),
+                const SizedBox(height: 10),
+                _buildChannelTile(
                   icon: Icons.lock_outline_rounded,
-                  title: 'النسخة المحلية المضغوطة المخفية (14 يوم دوّار)',
-                  subtitle: _savedPath.isNotEmpty ? 'AppData\\...\\backups (محفوظة ومفحوصة ✓)' : 'جاري الدمج والضغط والفحص...',
+                  title: 'الأرشيف المحلي المخفي المضغوط (حفظ دائم)',
+                  subtitle: _localSaved ? 'مُؤرشَف ومضغوط بأمان داخل المسار المخفي ✓' : 'بانتظار إكمال الضغط...',
                   isDone: _localSaved,
                   isLoading: _isProcessing && !_localSaved,
                 ),
                 const SizedBox(height: 10),
                 _buildChannelTile(
                   icon: Icons.cloud_upload_rounded,
-                  title: 'السحابة المعزولة Supabase (آخر 3 أيام)',
-                  subtitle: _supabaseSaved
-                      ? 'تم الرفع وحفظ آخر 3 أيام دوّارة بنجاح ✅'
-                      : (_isOfflineMode ? 'مجدولة للاستكمال تلقائياً عند توفر النت ⏳' : 'جاري الرفع للسحابة...'),
-                  isDone: _supabaseSaved,
-                  isLoading: _isProcessing && _localSaved && !_supabaseSaved,
-                ),
-                const SizedBox(height: 10),
-                _buildChannelTile(
-                  icon: Icons.send_rounded,
-                  title: 'بوت تليجرام للأمان (إلزامي قبل الإغلاق)',
-                  subtitle: _telegramSaved
-                      ? 'تم تأكيد استلام البوت للنسخة بنجاح 100% ✅'
-                      : (_telegramDeliveryRequiredFailed
-                          ? 'لم يصل تأكيد البوت بعد — أعد المحاولة قبل الإغلاق ⚠️'
+                  title: 'السحابة المعزولة — سوبا بيس (Supabase — إلزامي قبل الإغلاق)',
+                  subtitle: cloudBothOk
+                      ? 'تم تأكيد استلام سوبا بيس للنسخة وحفظ آخر 3 أيام بنجاح 100% ✅'
+                      : (_cloudDeliveryRequiredFailed
+                          ? 'لم يكتمل تأكيد سوبا بيس بعد — أعد المحاولة قبل الإغلاق ⚠️'
                           : (_isOfflineMode
-                              ? 'لا يوجد إنترنت — سيُرفع تلقائياً فور عودة الاتصال ⏳'
-                              : 'جاري الإرسال وانتظار تأكيد استلام البوت...')),
-                  isDone: _telegramSaved,
-                  isLoading: _isProcessing && _localSaved && !_telegramSaved,
+                              ? 'لا يوجد إنترنت — سيُرفع تلقائياً إلى سوبا بيس فور عودة الاتصال ⏳'
+                              : 'جاري الرفع وانتظار تأكيد سوبا بيس...')),
+                  isDone: cloudBothOk,
+                  isLoading: _isProcessing && _localSaved && !cloudBothOk,
                 ),
                 const SizedBox(height: 20),
 
@@ -259,13 +255,13 @@ class _PreExitBackupDialogState extends State<PreExitBackupDialog> {
                     decoration: BoxDecoration(
                       color: (_isCompleted
                               ? Colors.greenAccent
-                              : (_telegramDeliveryRequiredFailed ? Colors.redAccent : Colors.amberAccent))
+                              : (_cloudDeliveryRequiredFailed ? Colors.redAccent : Colors.amberAccent))
                           .withValues(alpha: 0.12),
                       borderRadius: BorderRadius.circular(12),
                       border: Border.all(
                         color: (_isCompleted
                                 ? Colors.greenAccent
-                                : (_telegramDeliveryRequiredFailed ? Colors.redAccent : Colors.amberAccent))
+                                : (_cloudDeliveryRequiredFailed ? Colors.redAccent : Colors.amberAccent))
                             .withValues(alpha: 0.35),
                       ),
                     ),
@@ -274,7 +270,7 @@ class _PreExitBackupDialogState extends State<PreExitBackupDialog> {
                       style: TextStyle(
                         color: _isCompleted
                             ? Colors.greenAccent
-                            : (_telegramDeliveryRequiredFailed ? Colors.redAccent : Colors.amberAccent),
+                            : (_cloudDeliveryRequiredFailed ? Colors.redAccent : Colors.amberAccent),
                         fontSize: 12.5,
                         fontWeight: FontWeight.bold,
                       ),
@@ -284,7 +280,7 @@ class _PreExitBackupDialogState extends State<PreExitBackupDialog> {
 
                 const SizedBox(height: 18),
 
-                if (_telegramDeliveryRequiredFailed) ...[
+                if (_cloudDeliveryRequiredFailed) ...[
                   SizedBox(
                     width: double.infinity,
                     child: FilledButton.icon(
@@ -295,7 +291,7 @@ class _PreExitBackupDialogState extends State<PreExitBackupDialog> {
                       ),
                       icon: const Icon(Icons.refresh_rounded, size: 20),
                       label: const Text(
-                        'إعادة المحاولة وإرسال النسخة لبوت تليجرام الآن',
+                        'إعادة المحاولة والرفع إلى سوبا بيس الآن',
                         style: TextStyle(fontWeight: FontWeight.bold),
                       ),
                       onPressed: _startExitBackup,
@@ -359,7 +355,7 @@ class _PreExitBackupDialogState extends State<PreExitBackupDialog> {
                   ),
                 ] else ...[
                   const Text(
-                    'يرجى الانتظار حتى يؤكد بوت تليجرام استلام النسخة لضمان عدم ضياع بيانات اليومية...',
+                    'يرجى الانتظار حتى يؤكد سوبا بيس استلام النسخة لضمان عدم ضياع بيانات اليومية...',
                     style: TextStyle(fontSize: 11, color: Colors.white54),
                     textAlign: TextAlign.center,
                   ),

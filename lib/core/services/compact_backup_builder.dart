@@ -7,6 +7,7 @@ import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 import 'package:sqlite3/sqlite3.dart';
 import '../database/app_database.dart';
+import 'hidden_backup_vault_service.dart';
 import '../di/service_locator.dart';
 
 class BackupDataMetrics {
@@ -779,7 +780,20 @@ class CompactBackupBuilder {
     bool preserveMasterCatalog = true,
     bool runAutoMigrationToLatest = true,
   }) async {
-    if (!await backupFile.exists()) {
+    File effectiveBackupFile = backupFile;
+    File? extractedVaultTemp;
+    if (HiddenBackupVaultService.isVaultVirtualPath(backupFile.path)) {
+      extractedVaultTemp = await HiddenBackupVaultService.extractEntryToTempFile(backupFile.path);
+      if (extractedVaultTemp == null || !await extractedVaultTemp.exists()) {
+        return RestoreBackupResult(
+          success: false,
+          message: 'تعذر استخراج النسخة من الأرشيف المخفي المضغوط: ${backupFile.path}',
+        );
+      }
+      effectiveBackupFile = extractedVaultTemp;
+    }
+
+    if (!await effectiveBackupFile.exists()) {
       return RestoreBackupResult(
         success: false,
         message: 'ملف النسخة الاحتياطية غير موجود في المسار: ${backupFile.path}',
@@ -792,7 +806,7 @@ class CompactBackupBuilder {
     );
 
     try {
-      final rawBytes = await backupFile.readAsBytes();
+      final rawBytes = await effectiveBackupFile.readAsBytes();
       if (rawBytes.length < 16) {
         return const RestoreBackupResult(
           success: false,
@@ -983,6 +997,12 @@ class CompactBackupBuilder {
         success: false,
         message: 'تعذر استعادة النسخة الاحتياطية — السبب التفصيلي: $e',
       );
+    } finally {
+      if (extractedVaultTemp != null) {
+        try {
+          if (await extractedVaultTemp.exists()) await extractedVaultTemp.delete();
+        } catch (_) {}
+      }
     }
   }
 }

@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../providers/ai_chat_provider.dart';
 import '../widgets/ai_chat_widget.dart';
+import '../../../../core/services/connectivity_monitor_service.dart';
 
 class AiChatScreen extends ConsumerStatefulWidget {
   const AiChatScreen({super.key});
@@ -92,24 +93,37 @@ class _AiChatScreenState extends ConsumerState<AiChatScreen> {
           elevation: 1,
           backgroundColor: Colors.white,
           foregroundColor: const Color(0xFF0F172A),
-          title: const Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                'المستشار الطبي والصيدلاني الذكي',
-                style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
-              ),
-              Row(
-                children: [
-                  Icon(Icons.circle, size: 8, color: Color(0xFF10B981)),
-                  SizedBox(width: 4),
-                  Text(
-                    'متصل بالمخزون وقاعدة البيانات الحية (Gemini 3.8 Flash)',
-                    style: TextStyle(fontSize: 11, color: Color(0xFF0D9488), fontWeight: FontWeight.w500),
-                  ),
-                ],
-              ),
-            ],
+          title: ValueListenableBuilder<bool>(
+            valueListenable: ConnectivityMonitorService.isOnlineNotifier,
+            builder: (_, isOnline, __) => Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  'المستشار الطبي والصيدلاني الذكي',
+                  style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+                ),
+                Row(
+                  children: [
+                    Icon(
+                      Icons.circle,
+                      size: 8,
+                      color: isOnline ? const Color(0xFF10B981) : const Color(0xFFF59E0B),
+                    ),
+                    const SizedBox(width: 5),
+                    Text(
+                      isOnline
+                          ? 'متصل بجيمناي مباشر (Gemini Live) + المخزون الحي'
+                          : 'وضع الأوفلاين (المساعد الذكي المحلي + المخزون الحي)',
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        color: isOnline ? const Color(0xFF0D9488) : const Color(0xFFB45309),
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
           ),
           actions: [
             IconButton(
